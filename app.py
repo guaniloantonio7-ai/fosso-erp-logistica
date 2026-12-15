@@ -1,4 +1,5 @@
 import os
+import re
 from datetime import date
 import pandas as pd
 import streamlit as st
@@ -9,11 +10,11 @@ from db import (
     METODOS_PAGO,
     ESTADOS_PAGO,
     RUBROS,
+    normalizar_semana,
     obtener_eerr,
     obtener_catalogo as _obtener_catalogo_bd,
     cargar_catalogo_masivo,
     obtener_proveedores_pedidos as _obtener_proveedores_bd,
-    obtener_ultimo_pedido_proveedor,
     guardar_orden_pedido,
     guardar_presupuesto_filas,
     consultar_presupuestos as _consultar_presupuestos_bd,
@@ -33,6 +34,13 @@ from exportadores import (
 )
 
 st.set_page_config(page_title="FOSSO - ERP (Logística)", layout="wide")
+
+
+def _sanitizar_semana_key(key_name: str):
+    actual = st.session_state.get(key_name, "")
+    limpio = normalizar_semana(actual)
+    if actual != limpio:
+        st.session_state[key_name] = limpio
 
 
 def localizar_logo() -> str | None:
@@ -64,13 +72,20 @@ def get_proveedores_cached():
 
 @st.cache_data(ttl=120, show_spinner=False)
 def get_semanas_cached():
-    return _obtener_semanas_bd()
+    semanas_raw = _obtener_semanas_bd()
+    limpias = []
+    for s in semanas_raw:
+        n = normalizar_semana(s)
+        if n and n not in limpias:
+            limpias.append(n)
+    return limpias
 
 
 @st.cache_data(ttl=60, show_spinner=False)
 def get_presupuestos_cached(semana, proveedor, centro_costo, metodo_pago, estado_pago):
+    sem_filtro = normalizar_semana(semana) if semana and semana != "Todas" else semana
     return _consultar_presupuestos_bd(
-        semana=semana,
+        semana=sem_filtro,
         proveedor=proveedor,
         centro_costo=centro_costo,
         metodo_pago=metodo_pago,
@@ -85,7 +100,6 @@ def limpiar_caches_bd():
     get_presupuestos_cached.clear()
 
 
-# Estilo corporativo FOSSO + transición suave sin parpadeo brusco
 st.markdown(
     """
     <style>
@@ -96,7 +110,6 @@ st.markdown(
             background-color: #E9F2EC;
             border-right: 2px solid #C7DDD0;
         }
-        /* Reduce el efecto translucido/apagado durante re-cálculos rápidos */
         [data-testid="stAppViewBlockContainer"] {
             transition: opacity 0.08s ease-in-out !important;
         }
@@ -316,11 +329,17 @@ if modulo == "Orden de pedido":
         fecha_pedido = st.date_input("Fecha pedido", value=date.today())
     with c5:
         st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
-        semana_abastece = st.text_input("Semana que abastece", placeholder="Ej. Semana 51")
+        semana_raw = st.text_input(
+            "Semana (solo N°)",
+            placeholder="Ej. 49 o 50",
+            key="sem_ord_input",
+            on_change=_sanitizar_semana_key,
+            args=("sem_ord_input",),
+        )
+        semana_abastece = normalizar_semana(semana_raw)
 
     observaciones = st.text_input("Observaciones", placeholder="Indicaciones de entrega o despacho")
 
-    # Fila compacta y unida para seleccionar/agregar insumos sin recargar la página entera
     st.markdown("**Seleccionar o agregar insumo**")
     f_hist, f_ins, f_und, f_cnt, f_btn = st.columns([2.2, 2.3, 1.2, 1.1, 1.0])
     with f_hist:
@@ -442,8 +461,8 @@ if modulo == "Orden de pedido":
         btn_g, btn_l = st.columns([2, 1])
         with btn_g:
             if st.button("Guardar orden de pedido", type="primary", use_container_width=True):
-                if not proveedor.strip() or not semana_abastece.strip() or df_ped_vista.empty:
-                    st.error("Ingresa proveedor, semana que abastece y al menos un ítem.")
+                if not proveedor.strip() or not semana_abastece or df_ped_vista.empty:
+                    st.error("Ingresa proveedor, número de semana (ej. 49 o 50) y al menos un ítem.")
                 else:
                     items_limpios = [
                         {
@@ -463,8 +482,8 @@ if modulo == "Orden de pedido":
                         items=items_limpios,
                     )
                     limpiar_caches_bd()
-                    st.session_state.mensaje_sap = f"Orden {cod} guardada correctamente"
-                    st.success(f"Orden de pedido **{cod}** guardada.")
+                    st.session_state.mensaje_sap = f"Orden {cod} guardada (Semana {semana_abastece})"
+                    st.success(f"Orden de pedido **{cod}** guardada (Semana **{semana_abastece}**).")
                     subtitulo = (
                         f"Proveedor: {proveedor} | Fundo / Centro de costo: {centro_costo} | "
                         f"Fecha: {fecha_pedido} | Semana: {semana_abastece}"
@@ -511,7 +530,15 @@ elif modulo == "Presupuestos":
     st.subheader("1. Datos generales (Fechas, Pago, Fundo / Centro de Costo y Proveedor)")
     p1, p2, p3, p4 = st.columns(4)
     with p1:
-        semana_pres = st.text_input("Semana que abastece", value=st.session_state.ia_semana, placeholder="Ej. Semana 51")
+        sem_pres_raw = st.text_input(
+            "Semana (solo N°)",
+            value=normalizar_semana(st.session_state.ia_semana),
+            placeholder="Ej. 49 o 50",
+            key="sem_pres_input",
+            on_change=_sanitizar_semana_key,
+            args=("sem_pres_input",),
+        )
+        semana_pres = normalizar_semana(sem_pres_raw)
         fecha_pedido_p = st.date_input("Fecha de pedido", value=date.today(), key="fp_pres")
     with p2:
         estado_pago = st.selectbox("Estado de pago", ESTADOS_PAGO)
@@ -542,6 +569,7 @@ elif modulo == "Presupuestos":
             if resultado.get("proveedor_detectado"):
                 st.session_state.ia_proveedor = str(resultado["proveedor_detectado"]).strip()
 
+            sem_ia_num = semana_pres or normalizar_semana(st.session_state.ia_semana) or "0"
             nuevos = []
             for it in resultado.get("items", []):
                 rubro_det = it.get("rubro_sugerido") if it.get("rubro_sugerido") in RUBROS else "Insumos menores"
@@ -549,7 +577,7 @@ elif modulo == "Presupuestos":
                 prec = float(it.get("precio") or 0)
                 desc = float(it.get("descuento") or 0)
                 nuevos.append({
-                    "semana_abastece": semana_pres.strip() or st.session_state.ia_semana or "Sin semana",
+                    "semana_abastece": sem_ia_num,
                     "proveedor": proveedor_p or st.session_state.ia_proveedor or "",
                     "numero_factura": numero_factura.strip() or st.session_state.ia_factura_num or "",
                     "insumo": it.get("insumo", ""),
@@ -569,10 +597,18 @@ elif modulo == "Presupuestos":
             st.error(str(e))
 
     if archivo_subido or st.session_state.items_presupuesto:
-        st.markdown("**Editar Semana, Proveedor y Número de factura antes de guardar:**")
+        st.markdown("**Editar Semana (solo N°), Proveedor y Número de factura antes de guardar:**")
         e_c1, e_c2, e_c3, e_c4 = st.columns([1.3, 2, 1.5, 1.2])
         with e_c1:
-            sem_ed = st.text_input("Semana (editable)", value=semana_pres, placeholder="Ej. Semana 51", key="sem_ed_ia")
+            sem_ed_raw = st.text_input(
+                "Semana (solo N°)",
+                value=semana_pres,
+                placeholder="Ej. 49 o 50",
+                key="sem_ed_ia",
+                on_change=_sanitizar_semana_key,
+                args=("sem_ed_ia",),
+            )
+            sem_ed = normalizar_semana(sem_ed_raw)
         with e_c2:
             prov_ed = st.text_input("Proveedor (editable)", value=proveedor_p, placeholder="Ej. MAKRO", key="prov_ed_ia")
         with e_c3:
@@ -580,12 +616,12 @@ elif modulo == "Presupuestos":
         with e_c4:
             st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
             if st.button("Aplicar a todos los ítems", use_container_width=True):
-                st.session_state.ia_semana = sem_ed.strip()
+                st.session_state.ia_semana = sem_ed
                 st.session_state.ia_proveedor = prov_ed.strip()
                 st.session_state.ia_factura_num = fac_ed.strip()
                 for fila in st.session_state.items_presupuesto:
-                    if sem_ed.strip():
-                        fila["semana_abastece"] = sem_ed.strip()
+                    if sem_ed:
+                        fila["semana_abastece"] = sem_ed
                     if prov_ed.strip():
                         fila["proveedor"] = prov_ed.strip()
                     if fac_ed.strip():
@@ -616,7 +652,7 @@ elif modulo == "Presupuestos":
     if st.button("Añadir ítem al presupuesto"):
         if ins_p.strip():
             st.session_state.items_presupuesto.append({
-                "semana_abastece": semana_pres.strip() or "Sin semana",
+                "semana_abastece": semana_pres or "0",
                 "proveedor": proveedor_p.strip(),
                 "numero_factura": numero_factura.strip(),
                 "insumo": ins_p.strip(),
@@ -642,7 +678,7 @@ elif modulo == "Presupuestos":
                 filas_a_guardar = []
                 for _, row in df_edit.dropna(subset=["insumo"]).iterrows():
                     rub_actual = row["rubro"] if row["rubro"] in RUBROS else "Insumos menores"
-                    sem_final = str(row.get("semana_abastece") or semana_pres or "Sin semana").strip()
+                    sem_final = normalizar_semana(row.get("semana_abastece")) or semana_pres or "0"
                     prov_final = str(row.get("proveedor") or proveedor_p or "").strip()
                     fac_final = str(row.get("numero_factura") or numero_factura or "").strip()
                     filas_a_guardar.append({
@@ -712,6 +748,7 @@ elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
 
     if registros:
         df_reg = pd.DataFrame(registros)
+        df_reg["semana_abastece"] = df_reg["semana_abastece"].apply(normalizar_semana)
 
         m1, m2, m3, m4 = st.columns(4)
         total_general = float(df_reg["total"].sum()) if "total" in df_reg else 0.0
@@ -788,12 +825,12 @@ elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
                         st.warning("Marca la casilla de confirmación primero.")
 
             with tab_del2:
-                sem_del = st.selectbox("Semana a eliminar", semanas_bd if semanas_bd else ["Sin semana"], key="del_sem_lista")
+                sem_del = st.selectbox("Semana a eliminar", semanas_bd if semanas_bd else ["0"], key="del_sem_lista")
                 prov_sem_del = st.selectbox("Alcance de proveedor", ["Todos"] + todos_proveedores, key="del_prov_sem")
                 conf_sem = st.checkbox("Confirmo eliminar toda esta lista / semana filtrada", key="conf_del_sem")
                 if st.button("Eliminar lista / semana", type="primary", key="btn_del_sem"):
                     if conf_sem:
-                        eliminar_presupuestos_por_semana(sem_del, prov_sem_del)
+                        eliminar_presupuestos_por_semana(normalizar_semana(sem_del), prov_sem_del)
                         limpiar_caches_bd()
                         st.session_state.mensaje_sap = f"Lista eliminada: Semana {sem_del} ({prov_sem_del})"
                         st.success("Lista / semana eliminada de la base de datos.")
@@ -830,7 +867,7 @@ elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
             st.download_button(
                 "Descargar Excel formato FOSSO (.xlsx)",
                 data=excel_formato_fosso,
-                file_name=f"presupuesto_{f_cc}_{col_prov_export}_{f_sem}".replace(" ", "_") + ".xlsx",
+                file_name=f"presupuesto_{f_cc}_{col_prov_export}_sem{f_sem}".replace(" ", "_") + ".xlsx",
                 mime=EXCEL_MIME,
                 type="primary",
                 use_container_width=True,
