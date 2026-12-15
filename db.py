@@ -229,7 +229,6 @@ RUBROS = [
 
 
 def normalizar_semana(valor: str) -> str:
-    """Extrae solo el número de semana (ej. '49', '50'), bloqueando texto como 'SEM' o 'Semana'."""
     if valor is None:
         return ""
     m = re.search(r"\d+", str(valor).strip())
@@ -390,45 +389,92 @@ def guardar_orden_pedido(
         conn.close()
 
 
+def _tiene_columna_documentos(cur) -> bool:
+    cur.execute(
+        """
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_name = 'presupuestos' AND column_name = 'documentos_respaldo'
+        """
+    )
+    return cur.fetchone() is not None
+
+
 def guardar_presupuesto_filas(filas: list):
     conn = get_connection()
     try:
         with conn.cursor() as cur:
+            soporta_docs = _tiene_columna_documentos(cur)
             for f in filas:
                 eerr = obtener_eerr(f["rubro"])
                 sem_limpia = normalizar_semana(f["semana_abastece"])
                 estado_p = f.get("estado_pago") or "Pendiente"
                 metodo_p = "" if estado_p == "Pendiente" else (f.get("metodo_pago") or "")
                 total = round((float(f["cantidad"]) * float(f["precio"])) - float(f["descuento"]), 2)
-                cur.execute(
-                    """
-                    INSERT INTO presupuestos (
-                        semana_abastece, fecha_pedido, fecha_pago, estado_pago, metodo_pago,
-                        numero_factura, centro_costo, rubro, clasificacion_eerr,
-                        proveedor, insumo, unidad, cantidad, precio, descuento, total, archivo_factura_url
+                docs_txt = f.get("documentos_respaldo") or ""
+
+                if soporta_docs:
+                    cur.execute(
+                        """
+                        INSERT INTO presupuestos (
+                            semana_abastece, fecha_pedido, fecha_pago, estado_pago, metodo_pago,
+                            numero_factura, centro_costo, rubro, clasificacion_eerr,
+                            proveedor, insumo, unidad, cantidad, precio, descuento, total,
+                            archivo_factura_url, documentos_respaldo
+                        )
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        """,
+                        (
+                            sem_limpia,
+                            f["fecha_pedido"],
+                            f["fecha_pago"] if estado_p == "Cancelado" else None,
+                            estado_p,
+                            metodo_p,
+                            f["numero_factura"],
+                            f["centro_costo"],
+                            f["rubro"],
+                            eerr,
+                            f["proveedor"],
+                            f["insumo"],
+                            f["unidad"],
+                            f["cantidad"],
+                            f["precio"],
+                            f["descuento"],
+                            total,
+                            f.get("archivo_factura_url"),
+                            docs_txt,
+                        ),
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                    """,
-                    (
-                        sem_limpia,
-                        f["fecha_pedido"],
-                        f["fecha_pago"] if estado_p == "Cancelado" else None,
-                        estado_p,
-                        metodo_p,
-                        f["numero_factura"],
-                        f["centro_costo"],
-                        f["rubro"],
-                        eerr,
-                        f["proveedor"],
-                        f["insumo"],
-                        f["unidad"],
-                        f["cantidad"],
-                        f["precio"],
-                        f["descuento"],
-                        total,
-                        f.get("archivo_factura_url"),
-                    ),
-                )
+                else:
+                    cur.execute(
+                        """
+                        INSERT INTO presupuestos (
+                            semana_abastece, fecha_pedido, fecha_pago, estado_pago, metodo_pago,
+                            numero_factura, centro_costo, rubro, clasificacion_eerr,
+                            proveedor, insumo, unidad, cantidad, precio, descuento, total, archivo_factura_url
+                        )
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        """,
+                        (
+                            sem_limpia,
+                            f["fecha_pedido"],
+                            f["fecha_pago"] if estado_p == "Cancelado" else None,
+                            estado_p,
+                            metodo_p,
+                            f["numero_factura"],
+                            f["centro_costo"],
+                            f["rubro"],
+                            eerr,
+                            f["proveedor"],
+                            f["insumo"],
+                            f["unidad"],
+                            f["cantidad"],
+                            f["precio"],
+                            f["descuento"],
+                            total,
+                            f.get("archivo_factura_url"),
+                        ),
+                    )
                 actualizar_catalogo_insumo(f["insumo"], f["unidad"], f["rubro"], f["precio"])
         conn.commit()
     finally:
