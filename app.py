@@ -21,6 +21,7 @@ from db import (
 )
 from ia_factura import analizar_factura_con_ia
 from exportadores import (
+    EXCEL_MIME,
     df_a_excel_bytes,
     tabla_a_pdf_bytes,
     orden_a_imagen_bytes,
@@ -112,6 +113,12 @@ if "items_presupuesto" not in st.session_state:
     st.session_state.items_presupuesto = []
 if "mensaje_sap" not in st.session_state:
     st.session_state.mensaje_sap = "Listo | Conexión activa con base central"
+if "ia_semana" not in st.session_state:
+    st.session_state.ia_semana = ""
+if "ia_proveedor" not in st.session_state:
+    st.session_state.ia_proveedor = ""
+if "ia_factura_num" not in st.session_state:
+    st.session_state.ia_factura_num = ""
 
 
 def _fmt_soles(val) -> str:
@@ -350,6 +357,7 @@ if modulo == "Orden de pedido":
                             "Descargar Excel (.xlsx)",
                             data=df_a_excel_bytes(df_ped_vista, "OrdenPedido"),
                             file_name=f"{cod}.xlsx",
+                            mime=EXCEL_MIME,
                             use_container_width=True,
                         )
                     with d2:
@@ -385,21 +393,22 @@ elif modulo == "Presupuestos":
     st.subheader("1. Datos generales (Fechas, Pago, Fundo / Centro de Costo y Proveedor)")
     p1, p2, p3, p4 = st.columns(4)
     with p1:
-        semana_pres = st.text_input("Semana que abastece", placeholder="Ej. Semana 51")
+        semana_pres = st.text_input("Semana que abastece", value=st.session_state.ia_semana, placeholder="Ej. Semana 51")
         fecha_pedido_p = st.date_input("Fecha de pedido", value=date.today(), key="fp_pres")
     with p2:
         estado_pago = st.selectbox("Estado de pago", ESTADOS_PAGO)
         fecha_pago_p = st.date_input("Fecha de pago", value=date.today())
     with p3:
         metodo_pago = st.selectbox("Método de pago", METODOS_PAGO)
-        numero_factura = st.text_input("Número de factura", placeholder="Ej. FA16-01905659")
+        numero_factura = st.text_input("Número de factura", value=st.session_state.ia_factura_num, placeholder="Ej. FA16-01905659")
     with p4:
         centro_costo_p = st.selectbox("Fundo / Centro de costo", CENTROS_COSTO, key="cc_pres")
         modo_prov_p = st.selectbox("Proveedor (modo)", ["Seleccionar de lista", "Escribir otro"])
         if modo_prov_p == "Seleccionar de lista":
-            proveedor_p = st.selectbox("Proveedor", todos_proveedores, key="prov_sel")
+            idx_prov = todos_proveedores.index(st.session_state.ia_proveedor) if st.session_state.ia_proveedor in todos_proveedores else 0
+            proveedor_p = st.selectbox("Proveedor", todos_proveedores, index=idx_prov, key="prov_sel")
         else:
-            proveedor_p = st.text_input("Proveedor", placeholder="Nombre del proveedor", key="prov_txt")
+            proveedor_p = st.text_input("Proveedor", value=st.session_state.ia_proveedor, placeholder="Nombre del proveedor", key="prov_txt")
 
     st.divider()
     st.subheader("2. Analizar factura con IA (Foto o PDF)")
@@ -409,6 +418,12 @@ elif modulo == "Presupuestos":
         try:
             with st.spinner("Analizando factura y cruzando con insumos históricos..."):
                 resultado = analizar_factura_con_ia(archivo_subido.getvalue(), mime, catalogo)
+
+            if resultado.get("numero_factura"):
+                st.session_state.ia_factura_num = str(resultado["numero_factura"]).strip()
+            if resultado.get("proveedor_detectado"):
+                st.session_state.ia_proveedor = str(resultado["proveedor_detectado"]).strip()
+
             nuevos = []
             for it in resultado.get("items", []):
                 rubro_det = it.get("rubro_sugerido") if it.get("rubro_sugerido") in RUBROS else "Insumos menores"
@@ -416,7 +431,9 @@ elif modulo == "Presupuestos":
                 prec = float(it.get("precio") or 0)
                 desc = float(it.get("descuento") or 0)
                 nuevos.append({
-                    "proveedor": proveedor_p or resultado.get("proveedor_detectado", ""),
+                    "semana_abastece": semana_pres.strip() or st.session_state.ia_semana or "Sin semana",
+                    "proveedor": proveedor_p or st.session_state.ia_proveedor or "",
+                    "numero_factura": numero_factura.strip() or st.session_state.ia_factura_num or "",
                     "insumo": it.get("insumo", ""),
                     "unidad": it.get("unidad", "und"),
                     "cantidad": cant,
@@ -427,11 +444,38 @@ elif modulo == "Presupuestos":
                     "total": round((cant * prec) - desc, 2),
                 })
             st.session_state.items_presupuesto.extend(nuevos)
-            st.session_state.mensaje_sap = f"IA extrajo {len(nuevos)} ítems de la factura"
-            st.success(f"Se transcribieron {len(nuevos)} ítems. Edítalos abajo y guarda.")
+            st.session_state.mensaje_sap = f"IA extrajo {len(nuevos)} ítems — revisa y edita semana, proveedor y factura"
+            st.rerun()
         except Exception as e:
             st.session_state.mensaje_sap = "Error en análisis IA de factura"
             st.error(str(e))
+
+    # Campos editables rápidos tras cargar / analizar factura
+    if archivo_subido or st.session_state.items_presupuesto:
+        st.markdown("**Ajustar datos de la factura antes de guardar (Semana, Proveedor y N° de factura):**")
+        e_c1, e_c2, e_c3, e_c4 = st.columns([1.3, 2, 1.5, 1.2])
+        with e_c1:
+            sem_ed = st.text_input("Semana (editable)", value=semana_pres, placeholder="Ej. Semana 51", key="sem_ed_ia")
+        with e_c2:
+            prov_ed = st.text_input("Proveedor (editable)", value=proveedor_p, placeholder="Ej. MAKRO", key="prov_ed_ia")
+        with e_c3:
+            fac_ed = st.text_input("N° de factura (editable)", value=numero_factura, placeholder="Ej. FA16-01905659", key="fac_ed_ia")
+        with e_c4:
+            st.write("")
+            st.write("")
+            if st.button("Aplicar a todos los ítems", use_container_width=True):
+                st.session_state.ia_semana = sem_ed.strip()
+                st.session_state.ia_proveedor = prov_ed.strip()
+                st.session_state.ia_factura_num = fac_ed.strip()
+                for fila in st.session_state.items_presupuesto:
+                    if sem_ed.strip():
+                        fila["semana_abastece"] = sem_ed.strip()
+                    if prov_ed.strip():
+                        fila["proveedor"] = prov_ed.strip()
+                    if fac_ed.strip():
+                        fila["numero_factura"] = fac_ed.strip()
+                st.session_state.mensaje_sap = "Semana, proveedor y N° de factura aplicados a los ítems"
+                st.rerun()
 
     st.subheader("3. Ítems del presupuesto (edición rápida)")
     r1, r2, r3, r4, r5, r6 = st.columns([2.5, 1.2, 1.2, 1.3, 1.3, 2])
@@ -456,7 +500,9 @@ elif modulo == "Presupuestos":
     if st.button("Añadir ítem al presupuesto"):
         if ins_p.strip():
             st.session_state.items_presupuesto.append({
+                "semana_abastece": semana_pres.strip() or "Sin semana",
                 "proveedor": proveedor_p.strip(),
+                "numero_factura": numero_factura.strip(),
                 "insumo": ins_p.strip(),
                 "unidad": und_p.strip(),
                 "cantidad": float(cant_p),
@@ -481,16 +527,19 @@ elif modulo == "Presupuestos":
                 filas_a_guardar = []
                 for _, row in df_edit.dropna(subset=["insumo"]).iterrows():
                     rub_actual = row["rubro"] if row["rubro"] in RUBROS else "Insumos menores"
+                    sem_final = str(row.get("semana_abastece") or semana_pres or "Sin semana").strip()
+                    prov_final = str(row.get("proveedor") or proveedor_p or "").strip()
+                    fac_final = str(row.get("numero_factura") or numero_factura or "").strip()
                     filas_a_guardar.append({
-                        "semana_abastece": semana_pres.strip() or "Sin semana",
+                        "semana_abastece": sem_final,
                         "fecha_pedido": fecha_pedido_p,
                         "fecha_pago": fecha_pago_p if estado_pago == "Cancelado" else None,
                         "estado_pago": estado_pago,
                         "metodo_pago": metodo_pago,
-                        "numero_factura": numero_factura.strip(),
+                        "numero_factura": fac_final,
                         "centro_costo": centro_costo_p,
                         "rubro": rub_actual,
-                        "proveedor": str(row.get("proveedor") or proveedor_p).strip(),
+                        "proveedor": prov_final,
                         "insumo": str(row["insumo"]).strip(),
                         "unidad": str(row["unidad"]).strip(),
                         "cantidad": float(row["cantidad"]),
@@ -500,12 +549,18 @@ elif modulo == "Presupuestos":
                     })
                 guardar_presupuesto_filas(filas_a_guardar)
                 st.session_state.items_presupuesto = []
+                st.session_state.ia_semana = ""
+                st.session_state.ia_proveedor = ""
+                st.session_state.ia_factura_num = ""
                 st.session_state.mensaje_sap = "Presupuesto guardado y catálogo actualizado"
                 st.success("Presupuesto guardado y catálogo retroalimentado.")
                 st.rerun()
         with pl_col:
             if st.button("Limpiar presupuesto", use_container_width=True):
                 st.session_state.items_presupuesto = []
+                st.session_state.ia_semana = ""
+                st.session_state.ia_proveedor = ""
+                st.session_state.ia_factura_num = ""
                 st.session_state.mensaje_sap = "Lista de presupuesto limpiada"
                 st.rerun()
 
@@ -542,7 +597,6 @@ elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
     if registros:
         df_reg = pd.DataFrame(registros)
 
-        # Métricas superiores tipo tablero
         m1, m2, m3, m4 = st.columns(4)
         total_general = float(df_reg["total"].sum()) if "total" in df_reg else 0.0
         total_pendiente = (
@@ -564,7 +618,6 @@ elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
         with m4:
             st.metric("Pendiente", _fmt_soles(total_pendiente))
 
-        # Vista tipo hoja de cálculo limpia
         col_prov_cab = f_prov if f_prov != "Todos" else "PROVEEDOR"
         df_hoja = pd.DataFrame({
             "ID": df_reg["id"],
@@ -612,6 +665,7 @@ elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
                 "Descargar Excel formato FOSSO (.xlsx)",
                 data=excel_formato_fosso,
                 file_name=f"presupuesto_{f_cc}_{col_prov_export}_{f_sem}".replace(" ", "_") + ".xlsx",
+                mime=EXCEL_MIME,
                 type="primary",
                 use_container_width=True,
             )
@@ -620,6 +674,7 @@ elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
                 "Exportar tabla completa a Excel (.xlsx)",
                 data=df_a_excel_bytes(df_reg, "Presupuestos_Full"),
                 file_name="presupuestos_fosso_completo.xlsx",
+                mime=EXCEL_MIME,
                 use_container_width=True,
             )
         with e3:
