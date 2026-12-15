@@ -161,28 +161,32 @@ PROVEEDORES_MAESTROS = [
     "KALIDAD",
     "PESCADO MOCUPE",
     "RAVINES ARROZ",
-    "CHARLY",
     "MOLINO",
     "WILLIAMS MENESTRAS",
     "FRIGONOR",
     "MENESTRAS CIX",
     "SUPERAVE",
-    "HUEVOS",
+    "NASARIO",
     "HALEMA TRUX",
     "HALEMA CIX",
-    "OTROS",
     "SANTA ISABEL",
     "INVERSIONES",
     "REGINA C",
     "VERDURAS",
     "FLETE",
     "UCEDA",
-    "GTH",
     "BODE",
     "JOSAB",
     "SALDAÑA",
     "OVOFRESH",
+    "CRISTIAN HERRERA",
+    "SOLORGAR",
+    "PROLANOR",
+    "YERIKA",
+    "CRAJ",
 ]
+
+PROVEEDORES_EXCLUIDOS = {"GTH", "GTAH", "OTROS", "CHARLY", "HUEVOS"}
 
 CENTROS_COSTO = [
     "ACP",
@@ -349,38 +353,11 @@ def obtener_proveedores_pedidos():
       conn.close()
   except Exception:
     bd_provs = []
-  return list(dict.fromkeys(PROVEEDORES_MAESTROS + bd_provs))
 
-
-def obtener_ultimo_pedido_proveedor(proveedor: str):
-  conn = get_connection()
-  try:
-    with conn.cursor() as cur:
-      cur.execute(
-          """
-                SELECT id, codigo_orden, fecha_pedido, semana_abastece, tipo_pedido, centro_costo
-                FROM ordenes_pedido
-                WHERE proveedor = %s
-                ORDER BY id DESC LIMIT 1
-                """,
-          (proveedor,),
-      )
-      orden = cur.fetchone()
-      if not orden:
-        return None, []
-      cur.execute(
-          """
-                SELECT insumo, unidad, cantidad
-                FROM ordenes_pedido_detalle
-                WHERE orden_id = %s
-                ORDER BY id ASC
-                """,
-          (orden["id"],),
-      )
-      detalles = cur.fetchall()
-      return orden, detalles
-  finally:
-    conn.close()
+  filtrados_bd = [
+      p for p in bd_provs if p.strip().upper() not in PROVEEDORES_EXCLUIDOS
+  ]
+  return list(dict.fromkeys(PROVEEDORES_MAESTROS + filtrados_bd))
 
 
 def guardar_orden_pedido(
@@ -442,6 +419,10 @@ def guardar_presupuesto_filas(filas: list):
       for f in filas:
         eerr = obtener_eerr(f["rubro"])
         sem_limpia = normalizar_semana(f["semana_abastece"])
+        estado_p = f.get("estado_pago") or "Pendiente"
+        metodo_p = (
+            "" if estado_p == "Pendiente" else (f.get("metodo_pago") or "")
+        )
         total = round(
             (float(f["cantidad"]) * float(f["precio"]))
             - float(f["descuento"]),
@@ -459,9 +440,9 @@ def guardar_presupuesto_filas(filas: list):
             (
                 sem_limpia,
                 f["fecha_pedido"],
-                f["fecha_pago"],
-                f["estado_pago"],
-                f["metodo_pago"],
+                f["fecha_pago"] if estado_p == "Cancelado" else None,
+                estado_p,
+                metodo_p,
                 f["numero_factura"],
                 f["centro_costo"],
                 f["rubro"],
@@ -479,6 +460,29 @@ def guardar_presupuesto_filas(filas: list):
         actualizar_catalogo_insumo(
             f["insumo"], f["unidad"], f["rubro"], f["precio"]
         )
+    conn.commit()
+  finally:
+    conn.close()
+
+
+def actualizar_pago_presupuesto_bd(
+    presupuesto_id: int, nuevo_estado: str, nuevo_metodo: str, fecha_pago_val
+):
+  metodo_final = "" if nuevo_estado == "Pendiente" else (nuevo_metodo or "")
+  fecha_final = fecha_pago_val if nuevo_estado == "Cancelado" else None
+  conn = get_connection()
+  try:
+    with conn.cursor() as cur:
+      cur.execute(
+          """
+                UPDATE presupuestos
+                SET estado_pago = %s,
+                    metodo_pago = %s,
+                    fecha_pago = %s
+                WHERE id = %s
+                """,
+          (nuevo_estado, metodo_final, fecha_final, int(presupuesto_id)),
+      )
     conn.commit()
   finally:
     conn.close()
