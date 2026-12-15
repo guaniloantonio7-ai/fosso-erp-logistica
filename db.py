@@ -1,3 +1,4 @@
+import math
 import os
 import re
 import psycopg2
@@ -241,6 +242,24 @@ def obtener_eerr(rubro: str) -> str:
     return "Costo de ventas - Materia prima"
 
 
+def _a_float_seguro(val, defecto: float = 0.0) -> float:
+    if val is None:
+        return defecto
+    if isinstance(val, (int, float)):
+        num = float(val)
+        return defecto if (math.isnan(num) or math.isinf(num)) else num
+    txt = str(val).strip().replace("S/", "").replace("s/", "").replace(" ", "")
+    if "," in txt and "." in txt:
+        txt = txt.replace(",", "")
+    elif "," in txt:
+        txt = txt.replace(",", ".")
+    try:
+        num = float(txt)
+        return defecto if (math.isnan(num) or math.isinf(num)) else num
+    except ValueError:
+        return defecto
+
+
 def get_connection():
     db_url = st.secrets.get("DATABASE_URL") or os.getenv("DATABASE_URL")
     if not db_url:
@@ -252,7 +271,9 @@ def actualizar_catalogo_insumo(insumo: str, unidad: str, rubro: str, precio: flo
     insumo_limpio = (insumo or "").strip()
     if not insumo_limpio:
         return
-    eerr = obtener_eerr(rubro)
+    rubro_limpio = rubro if rubro in RUBROS else "Insumos menores"
+    eerr = obtener_eerr(rubro_limpio)
+    precio_seg = max(0.0, _a_float_seguro(precio, 0.0))
     conn = get_connection()
     try:
         with conn.cursor() as cur:
@@ -267,7 +288,7 @@ def actualizar_catalogo_insumo(insumo: str, unidad: str, rubro: str, precio: flo
                     ultimo_precio = CASE WHEN EXCLUDED.ultimo_precio > 0 THEN EXCLUDED.ultimo_precio ELSE catalogo_insumos.ultimo_precio END,
                     actualizado_en = CURRENT_TIMESTAMP
                 """,
-                (insumo_limpio, (unidad or "und").strip(), rubro, eerr, precio),
+                (insumo_limpio, (unidad or "und").strip() or "und", rubro_limpio, eerr, precio_seg),
             )
         conn.commit()
     finally:
@@ -285,11 +306,11 @@ def cargar_catalogo_masivo(filas: list):
                 insumo = str(f.get("insumo") or "").strip()
                 if not insumo:
                     continue
-                unidad = str(f.get("unidad") or "und").strip()
+                unidad = str(f.get("unidad") or "und").strip() or "und"
                 rubro = str(f.get("rubro") or "Insumos menores").strip()
                 if rubro not in RUBROS:
                     rubro = "Insumos menores"
-                precio = float(f.get("precio") or 0.0)
+                precio = max(0.0, _a_float_seguro(f.get("precio"), 0.0))
                 eerr = obtener_eerr(rubro)
                 cur.execute(
                     """
@@ -356,7 +377,7 @@ def guardar_orden_pedido(
     observaciones: str,
     items: list,
 ):
-    sem_limpia = normalizar_semana(semana_abastece)
+    sem_limpia = normalizar_semana(semana_abastece) or "0"
     conn = get_connection()
     try:
         with conn.cursor() as cur:
@@ -370,19 +391,32 @@ def guardar_orden_pedido(
                 VALUES (%s, %s, %s, %s, %s, %s, %s)
                 RETURNING id
                 """,
-                (codigo, proveedor.strip(), tipo_pedido.strip(), centro_costo, fecha_pedido, sem_limpia, observaciones.strip()),
+                (
+                    codigo,
+                    (proveedor or "").strip() or "GENERAL",
+                    (tipo_pedido or "General").strip(),
+                    centro_costo,
+                    fecha_pedido,
+                    sem_limpia,
+                    (observaciones or "").strip(),
+                ),
             )
             orden_id = cur.fetchone()["id"]
 
             for it in items:
+                cant_seg = max(0.0, _a_float_seguro(it.get("cantidad"), 0.0))
+                und_seg = (it.get("unidad") or "und").strip() or "und"
+                ins_seg = (it.get("insumo") or "").strip()
+                if not ins_seg:
+                    continue
                 cur.execute(
                     """
                     INSERT INTO ordenes_pedido_detalle (orden_id, insumo, unidad, cantidad)
                     VALUES (%s, %s, %s, %s)
                     """,
-                    (orden_id, it["insumo"].strip(), it["unidad"].strip(), it["cantidad"]),
+                    (orden_id, ins_seg, und_seg, cant_seg),
                 )
-                actualizar_catalogo_insumo(it["insumo"], it["unidad"], tipo_pedido or "Insumos menores", 0.0)
+                actualizar_catalogo_insumo(ins_seg, und_seg, tipo_pedido or "Insumos menores", 0.0)
         conn.commit()
         return codigo
     finally:
@@ -406,84 +440,109 @@ def guardar_presupuesto_filas(filas: list):
         with conn.cursor() as cur:
             soporta_docs = _tiene_columna_documentos(cur)
             for f in filas:
-                eerr = obtener_eerr(f["rubro"])
-                sem_limpia = normalizar_semana(f["semana_abastece"])
-                estado_p = f.get("estado_pago") or "Pendiente"
-                metodo_p = "" if estado_p == "Pendiente" else (f.get("metodo_pago") or "")
-                total = round((float(f["cantidad"]) * float(f["precio"])) - float(f["descuento"]), 2)
-                docs_txt = f.get("documentos_respaldo") or ""
+                ins_limpio = str(f.get("insumo") or "").strip()
+                if not ins_limpio:
+                    continue
 
-                if soporta_docs:
-                    cur.execute(
-                        """
-                        INSERT INTO presupuestos (
-                            semana_abastece, fecha_pedido, fecha_pago, estado_pago, metodo_pago,
-                            numero_factura, centro_costo, rubro, clasificacion_eerr,
-                            proveedor, insumo, unidad, cantidad, precio, descuento, total,
-                            archivo_factura_url, documentos_respaldo
-                        )
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                        """,
-                        (
-                            sem_limpia,
-                            f["fecha_pedido"],
-                            f["fecha_pago"] if estado_p == "Cancelado" else None,
-                            estado_p,
-                            metodo_p,
-                            f["numero_factura"],
-                            f["centro_costo"],
-                            f["rubro"],
-                            eerr,
-                            f["proveedor"],
-                            f["insumo"],
-                            f["unidad"],
-                            f["cantidad"],
-                            f["precio"],
-                            f["descuento"],
-                            total,
-                            f.get("archivo_factura_url"),
-                            docs_txt,
-                        ),
-                    )
+                rub_limpio = str(f.get("rubro") or "Insumos menores").strip()
+                if rub_limpio not in RUBROS:
+                    rub_limpio = "Insumos menores"
+                eerr = obtener_eerr(rub_limpio)
+
+                sem_limpia = normalizar_semana(f.get("semana_abastece")) or "0"
+
+                estado_raw = str(f.get("estado_pago") or "Pendiente").strip()
+                estado_p = estado_raw if estado_raw in ESTADOS_PAGO else "Pendiente"
+
+                metodo_raw = str(f.get("metodo_pago") or "").strip()
+                if estado_p == "Pendiente":
+                    metodo_p = ""
                 else:
-                    cur.execute(
-                        """
-                        INSERT INTO presupuestos (
-                            semana_abastece, fecha_pedido, fecha_pago, estado_pago, metodo_pago,
-                            numero_factura, centro_costo, rubro, clasificacion_eerr,
-                            proveedor, insumo, unidad, cantidad, precio, descuento, total, archivo_factura_url
+                    metodo_p = metodo_raw if metodo_raw in METODOS_PAGO else (METODOS_PAGO[0] if METODOS_PAGO else "")
+
+                cant = max(0.0, _a_float_seguro(f.get("cantidad"), 0.0))
+                prec = max(0.0, _a_float_seguro(f.get("precio"), 0.0))
+                desc = max(0.0, _a_float_seguro(f.get("descuento"), 0.0))
+                total = round((cant * prec) - desc, 2)
+
+                und_limpia = str(f.get("unidad") or "und").strip() or "und"
+                prov_limpio = str(f.get("proveedor") or "").strip()
+                fac_limpia = str(f.get("numero_factura") or "").strip()
+                cc_limpio = str(f.get("centro_costo") or CENTROS_COSTO[0]).strip()
+                if cc_limpio not in CENTROS_COSTO:
+                    cc_limpio = CENTROS_COSTO[0]
+
+                docs_txt = str(f.get("documentos_respaldo") or "")
+                fecha_ped = f.get("fecha_pedido")
+                fecha_pag = f.get("fecha_pago") if estado_p == "Cancelado" else None
+
+                params_base = (
+                    sem_limpia,
+                    fecha_ped,
+                    fecha_pag,
+                    estado_p,
+                    metodo_p,
+                    fac_limpia,
+                    cc_limpio,
+                    rub_limpio,
+                    eerr,
+                    prov_limpio,
+                    ins_limpio,
+                    und_limpia,
+                    cant,
+                    prec,
+                    desc,
+                    total,
+                    f.get("archivo_factura_url"),
+                )
+
+                try:
+                    if soporta_docs:
+                        cur.execute(
+                            """
+                            INSERT INTO presupuestos (
+                                semana_abastece, fecha_pedido, fecha_pago, estado_pago, metodo_pago,
+                                numero_factura, centro_costo, rubro, clasificacion_eerr,
+                                proveedor, insumo, unidad, cantidad, precio, descuento, total,
+                                archivo_factura_url, documentos_respaldo
+                            )
+                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            """,
+                            params_base + (docs_txt,),
                         )
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                        """,
-                        (
-                            sem_limpia,
-                            f["fecha_pedido"],
-                            f["fecha_pago"] if estado_p == "Cancelado" else None,
-                            estado_p,
-                            metodo_p,
-                            f["numero_factura"],
-                            f["centro_costo"],
-                            f["rubro"],
-                            eerr,
-                            f["proveedor"],
-                            f["insumo"],
-                            f["unidad"],
-                            f["cantidad"],
-                            f["precio"],
-                            f["descuento"],
-                            total,
-                            f.get("archivo_factura_url"),
-                        ),
-                    )
-                actualizar_catalogo_insumo(f["insumo"], f["unidad"], f["rubro"], f["precio"])
+                    else:
+                        cur.execute(
+                            """
+                            INSERT INTO presupuestos (
+                                semana_abastece, fecha_pedido, fecha_pago, estado_pago, metodo_pago,
+                                numero_factura, centro_costo, rubro, clasificacion_eerr,
+                                proveedor, insumo, unidad, cantidad, precio, descuento, total, archivo_factura_url
+                            )
+                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            """,
+                            params_base,
+                        )
+                except psycopg2.errors.CheckViolation as exc:
+                    restriccion = exc.diag.constraint_name or "CHECK"
+                    raise RuntimeError(
+                        f"Error de validación en base de datos (regla {restriccion}) al guardar '{ins_limpio}' "
+                        f"[estado={estado_p}, metodo={metodo_p!r}, cant={cant}, precio={prec}, desc={desc}, total={total}]."
+                    ) from exc
+
+                actualizar_catalogo_insumo(ins_limpio, und_limpia, rub_limpio, prec)
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
 
 def actualizar_pago_presupuesto_bd(presupuesto_id: int, nuevo_estado: str, nuevo_metodo: str, fecha_pago_val):
-    metodo_final = "" if nuevo_estado == "Pendiente" else (nuevo_metodo or "")
-    fecha_final = fecha_pago_val if nuevo_estado == "Cancelado" else None
+    estado_limpio = nuevo_estado if nuevo_estado in ESTADOS_PAGO else "Pendiente"
+    metodo_raw = (nuevo_metodo or "").strip()
+    metodo_final = "" if estado_limpio == "Pendiente" else (metodo_raw if metodo_raw in METODOS_PAGO else METODOS_PAGO[0])
+    fecha_final = fecha_pago_val if estado_limpio == "Cancelado" else None
     conn = get_connection()
     try:
         with conn.cursor() as cur:
@@ -495,7 +554,7 @@ def actualizar_pago_presupuesto_bd(presupuesto_id: int, nuevo_estado: str, nuevo
                     fecha_pago = %s
                 WHERE id = %s
                 """,
-                (nuevo_estado, metodo_final, fecha_final, int(presupuesto_id)),
+                (estado_limpio, metodo_final, fecha_final, int(presupuesto_id)),
             )
         conn.commit()
     finally:
