@@ -1,4 +1,6 @@
+import io
 import os
+import zipfile
 from datetime import date
 import pandas as pd
 import streamlit as st
@@ -33,6 +35,15 @@ from exportadores import (
 )
 
 st.set_page_config(page_title="FOSSO - ERP (Logística)", layout="wide")
+
+TIPOS_RESPALDO = [
+    ("orden_compra", "Orden de compra"),
+    ("cotizacion", "Cotización"),
+    ("voucher", "Voucher"),
+    ("comprobante_pago", "Comprobante de pago"),
+    ("guia", "Guía"),
+    ("detraccion", "Detracción"),
+]
 
 
 def _sanitizar_semana_key(key_name: str):
@@ -97,6 +108,149 @@ def limpiar_caches_bd():
     get_proveedores_cached.clear()
     get_semanas_cached.clear()
     get_presupuestos_cached.clear()
+
+
+def _construir_resumen_respaldo(docs_dict: dict) -> str:
+    partes = []
+    for clave, etiqueta in TIPOS_RESPALDO:
+        archivos = docs_dict.get(clave) or []
+        if archivos:
+            nombres = ", ".join(a["nombre"] for a in archivos)
+            partes.append(f"{etiqueta}: {nombres}")
+    return " | ".join(partes) if partes else "Sin documentos adjuntos"
+
+
+def _excel_detallado_con_respaldo_bytes(
+    df_reg: pd.DataFrame,
+    respaldos_guardados: list,
+    f_sem: str,
+    f_cc: str,
+    f_prov: str,
+) -> bytes:
+    out = io.BytesIO()
+    mapa_respaldo = {}
+    for item in respaldos_guardados:
+        clave = (
+            normalizar_semana(item.get("semana")),
+            str(item.get("centro_costo") or "").strip(),
+            str(item.get("proveedor") or "").strip().upper(),
+            str(item.get("numero_factura") or "").strip().upper(),
+        )
+        mapa_respaldo[clave] = item
+
+    filas_detalle = []
+    for _, r in df_reg.iterrows():
+        sem_n = normalizar_semana(r.get("semana_abastece"))
+        cc_v = str(r.get("centro_costo") or "").strip()
+        prov_v = str(r.get("proveedor") or "").strip()
+        fac_v = str(r.get("numero_factura") or "").strip()
+
+        doc_bd = str(r.get("documentos_respaldo") or "").strip()
+        info_ses = mapa_respaldo.get((sem_n, cc_v, prov_v.upper(), fac_v.upper())) or mapa_respaldo.get(
+            (sem_n, cc_v, prov_v.upper(), "")
+        )
+
+        if info_ses:
+            ocs = ", ".join(a["nombre"] for a in info_ses["docs"].get("orden_compra", [])) or "—"
+            cots = ", ".join(a["nombre"] for a in info_ses["docs"].get("cotizacion", [])) or "—"
+            vouch = ", ".join(a["nombre"] for a in info_ses["docs"].get("voucher", [])) or "—"
+            comps = ", ".join(a["nombre"] for a in info_ses["docs"].get("comprobante_pago", [])) or "—"
+            guias = ", ".join(a["nombre"] for a in info_ses["docs"].get("guia", [])) or "—"
+            dets = ", ".join(a["nombre"] for a in info_ses["docs"].get("detraccion", [])) or "—"
+            resumen = info_ses.get("resumen") or doc_bd or "—"
+        else:
+            ocs = cots = vouch = comps = guias = dets = "—"
+            resumen = doc_bd or r.get("archivo_factura_url") or "—"
+
+        filas_detalle.append({
+            "ID": r.get("id"),
+            "SEMANA": sem_n,
+            "FUNDO / CC": cc_v,
+            "PROVEEDOR": prov_v,
+            "N° FACTURA": fac_v,
+            "RUBRO": r.get("rubro"),
+            "CLASIFICACIÓN EERR": r.get("clasificacion_eerr"),
+            "INSUMO": r.get("insumo"),
+            "UNIDAD": r.get("unidad"),
+            "CANTIDAD": float(r.get("cantidad") or 0),
+            "PRECIO UNIT. (S/)": float(r.get("precio") or 0),
+            "DESCUENTO (S/)": float(r.get("descuento") or 0),
+            "TOTAL (S/)": float(r.get("total") or 0),
+            "ESTADO PAGO": r.get("estado_pago"),
+            "MÉTODO PAGO": r.get("metodo_pago") or "Pendiente / Sin asignar",
+            "ORDEN DE COMPRA": ocs,
+            "COTIZACIÓN": cots,
+            "VOUCHER": vouch,
+            "COMPROBANTE DE PAGO": comps,
+            "GUÍA": guias,
+            "DETRACCIÓN": dets,
+            "RESUMEN RESPALDO": resumen,
+        })
+
+    df_det = pd.DataFrame(filas_detalle)
+
+    filas_matriz = []
+    if respaldos_guardados:
+        for item in respaldos_guardados:
+            if f_sem != "Todas" and normalizar_semana(item.get("semana")) != normalizar_semana(f_sem):
+                continue
+            if f_cc != "Todos" and str(item.get("centro_costo") or "") != f_cc:
+                continue
+            if f_prov != "Todos" and str(item.get("proveedor") or "").upper() != f_prov.upper():
+                continue
+            d = item.get("docs") or {}
+            filas_matriz.append({
+                "SEMANA": normalizar_semana(item.get("semana")),
+                "FUNDO / CC": item.get("centro_costo"),
+                "PROVEEDOR": item.get("proveedor"),
+                "N° FACTURA": item.get("numero_factura"),
+                "FECHA REGISTRO": item.get("fecha_registro"),
+                "ORDEN DE COMPRA": ", ".join(a["nombre"] for a in d.get("orden_compra", [])) or "NO ADJ.",
+                "COTIZACIÓN": ", ".join(a["nombre"] for a in d.get("cotizacion", [])) or "NO ADJ.",
+                "VOUCHER": ", ".join(a["nombre"] for a in d.get("voucher", [])) or "NO ADJ.",
+                "COMPROBANTE DE PAGO": ", ".join(a["nombre"] for a in d.get("comprobante_pago", [])) or "NO ADJ.",
+                "GUÍA": ", ".join(a["nombre"] for a in d.get("guia", [])) or "NO ADJ.",
+                "DETRACCIÓN": ", ".join(a["nombre"] for a in d.get("detraccion", [])) or "NO ADJ.",
+            })
+    df_mat = pd.DataFrame(filas_matriz)
+
+    with pd.ExcelWriter(out, engine="openpyxl") as writer:
+        df_det.to_excel(writer, sheet_name="Detalle_y_Respaldo", index=False)
+        if not df_mat.empty:
+            df_mat.to_excel(writer, sheet_name="Matriz_Documentos", index=False)
+    return out.getvalue()
+
+
+def _zip_excel_y_adjuntos_bytes(
+    excel_bytes: bytes,
+    nombre_excel: str,
+    respaldos_guardados: list,
+    f_sem: str,
+    f_cc: str,
+    f_prov: str,
+) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(nombre_excel, excel_bytes)
+        for item in respaldos_guardados:
+            if f_sem != "Todas" and normalizar_semana(item.get("semana")) != normalizar_semana(f_sem):
+                continue
+            if f_cc != "Todos" and str(item.get("centro_costo") or "") != f_cc:
+                continue
+            if f_prov != "Todos" and str(item.get("proveedor") or "").upper() != f_prov.upper():
+                continue
+            carpeta = (
+                f"Sem{normalizar_semana(item.get('semana')) or '0'}_"
+                f"{item.get('centro_costo') or 'CC'}_"
+                f"{item.get('proveedor') or 'PROV'}_"
+                f"{item.get('numero_factura') or 'SIN_FAC'}"
+            ).replace("/", "-").replace(" ", "_")
+            for clave, etiqueta in TIPOS_RESPALDO:
+                for idx_a, arch in enumerate((item.get("docs") or {}).get(clave) or [], start=1):
+                    nombre_limpio = arch["nombre"].replace("/", "-").replace("\\", "-")
+                    ruta_zip = f"{carpeta}/{etiqueta}/{idx_a:02d}_{nombre_limpio}"
+                    zf.writestr(ruta_zip, arch["bytes"])
+    return buf.getvalue()
 
 
 st.markdown(
@@ -169,6 +323,8 @@ if "items_pedido" not in st.session_state:
     st.session_state.items_pedido = []
 if "items_presupuesto" not in st.session_state:
     st.session_state.items_presupuesto = []
+if "respaldos_guardados" not in st.session_state:
+    st.session_state.respaldos_guardados = []
 if "mensaje_sap" not in st.session_state:
     st.session_state.mensaje_sap = "Listo | Conexión activa con base central"
 if "ia_semana" not in st.session_state:
@@ -615,7 +771,75 @@ elif modulo == "Presupuestos":
                 st.session_state.mensaje_sap = "Semana, proveedor y N° de factura aplicados a los ítems"
                 st.rerun()
 
-    st.subheader("3. Ítems del presupuesto (edición rápida)")
+    st.divider()
+    st.subheader("3. Documentos de respaldo de la compra (opcionales, puedes adjuntar todos o los que apliquen)")
+    st.caption("Adjunta uno o varios archivos por documento (PDF, imagen o Excel) para respaldar la factura y exportarlos en el paquete detallado.")
+
+    docs_subidos_actuales = {}
+    d_col1, d_col2, d_col3 = st.columns(3)
+    with d_col1:
+        f_oc = st.file_uploader(
+            "Orden de compra",
+            type=["pdf", "png", "jpg", "jpeg", "xlsx", "xls"],
+            accept_multiple_files=True,
+            key="doc_orden_compra",
+        )
+        f_comp = st.file_uploader(
+            "Comprobante de pago",
+            type=["pdf", "png", "jpg", "jpeg", "xlsx", "xls"],
+            accept_multiple_files=True,
+            key="doc_comprobante_pago",
+        )
+    with d_col2:
+        f_cot = st.file_uploader(
+            "Cotización",
+            type=["pdf", "png", "jpg", "jpeg", "xlsx", "xls"],
+            accept_multiple_files=True,
+            key="doc_cotizacion",
+        )
+        f_guia = st.file_uploader(
+            "Guía",
+            type=["pdf", "png", "jpg", "jpeg", "xlsx", "xls"],
+            accept_multiple_files=True,
+            key="doc_guia",
+        )
+    with d_col3:
+        f_vouch = st.file_uploader(
+            "Voucher",
+            type=["pdf", "png", "jpg", "jpeg", "xlsx", "xls"],
+            accept_multiple_files=True,
+            key="doc_voucher",
+        )
+        f_det = st.file_uploader(
+            "Detracción",
+            type=["pdf", "png", "jpg", "jpeg", "xlsx", "xls"],
+            accept_multiple_files=True,
+            key="doc_detraccion",
+        )
+
+    mapa_uploads = {
+        "orden_compra": f_oc,
+        "cotizacion": f_cot,
+        "voucher": f_vouch,
+        "comprobante_pago": f_comp,
+        "guia": f_guia,
+        "detraccion": f_det,
+    }
+    estado_chips = []
+    for clave, etiqueta in TIPOS_RESPALDO:
+        lista_up = mapa_uploads.get(clave) or []
+        docs_subidos_actuales[clave] = [
+            {"nombre": up.name, "bytes": up.getvalue()} for up in lista_up
+        ]
+        if lista_up:
+            estado_chips.append(f"**{etiqueta}**: {len(lista_up)} archivo(s)")
+        else:
+            estado_chips.append(f"~~{etiqueta}~~")
+    st.markdown("Checklist de respaldo: " + " &nbsp;|&nbsp; ".join(estado_chips))
+    resumen_respaldo_actual = _construir_resumen_respaldo(docs_subidos_actuales)
+
+    st.divider()
+    st.subheader("4. Ítems del presupuesto (edición rápida)")
 
     if "ins_p_input_v4" not in st.session_state:
         st.session_state["ins_p_input_v4"] = ""
@@ -718,13 +942,24 @@ elif modulo == "Presupuestos":
         )
         pg_col, pl_col = st.columns([2, 1])
         with pg_col:
-            if st.button("Guardar presupuesto en base central", type="primary", use_container_width=True):
+            if st.button("Guardar presupuesto y respaldo en base central", type="primary", use_container_width=True):
                 filas_a_guardar = []
+                sem_grupo = semana_pres or "0"
+                prov_grupo = (proveedor_p or "").strip()
+                fac_grupo = (numero_factura or "").strip()
+
                 for _, row in df_edit.dropna(subset=["insumo"]).iterrows():
                     rub_actual = row["rubro"] if row["rubro"] in RUBROS else "Insumos menores"
-                    sem_final = normalizar_semana(row.get("semana_abastece")) or semana_pres or "0"
-                    prov_final = str(row.get("proveedor") or proveedor_p or "").strip()
-                    fac_final = str(row.get("numero_factura") or numero_factura or "").strip()
+                    sem_final = normalizar_semana(row.get("semana_abastece")) or sem_grupo
+                    prov_final = str(row.get("proveedor") or prov_grupo or "").strip()
+                    fac_final = str(row.get("numero_factura") or fac_grupo or "").strip()
+                    if not sem_grupo and sem_final:
+                        sem_grupo = sem_final
+                    if not prov_grupo and prov_final:
+                        prov_grupo = prov_final
+                    if not fac_grupo and fac_final:
+                        fac_grupo = fac_final
+
                     filas_a_guardar.append({
                         "semana_abastece": sem_final,
                         "fecha_pedido": fecha_pedido_p,
@@ -741,15 +976,29 @@ elif modulo == "Presupuestos":
                         "precio": float(row["precio"]),
                         "descuento": float(row.get("descuento") or 0),
                         "archivo_factura_url": archivo_subido.name if archivo_subido else None,
+                        "documentos_respaldo": resumen_respaldo_actual,
                     })
+
                 guardar_presupuesto_filas(filas_a_guardar)
+
+                if any(docs_subidos_actuales.values()):
+                    st.session_state.respaldos_guardados.append({
+                        "semana": sem_grupo,
+                        "centro_costo": centro_costo_p,
+                        "proveedor": prov_grupo,
+                        "numero_factura": fac_grupo,
+                        "fecha_registro": str(date.today()),
+                        "docs": docs_subidos_actuales,
+                        "resumen": resumen_respaldo_actual,
+                    })
+
                 limpiar_caches_bd()
                 st.session_state.items_presupuesto = []
                 st.session_state.ia_semana = ""
                 st.session_state.ia_proveedor = ""
                 st.session_state.ia_factura_num = ""
-                st.session_state.mensaje_sap = "Presupuesto guardado y catálogo actualizado"
-                st.success("Presupuesto guardado y catálogo retroalimentado.")
+                st.session_state.mensaje_sap = "Presupuesto y documentos de respaldo guardados"
+                st.success("Presupuesto guardado con su respaldo documental.")
                 st.rerun()
         with pl_col:
             if st.button("Limpiar presupuesto", use_container_width=True):
@@ -922,18 +1171,53 @@ elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
             proveedor_titulo=col_prov_export,
             sheet_name="Presupuesto_FOSSO",
         )
+        nombre_det_xlsx = f"presupuesto_detallado_respaldo_{f_cc}_{col_prov_export}_sem{f_sem}".replace(" ", "_") + ".xlsx"
+        excel_detallado_bytes = _excel_detallado_con_respaldo_bytes(
+            df_reg=df_reg,
+            respaldos_guardados=st.session_state.respaldos_guardados,
+            f_sem=f_sem,
+            f_cc=f_cc,
+            f_prov=f_prov,
+        )
+        zip_paquete_bytes = _zip_excel_y_adjuntos_bytes(
+            excel_bytes=excel_detallado_bytes,
+            nombre_excel=nombre_det_xlsx,
+            respaldos_guardados=st.session_state.respaldos_guardados,
+            f_sem=f_sem,
+            f_cc=f_cc,
+            f_prov=f_prov,
+        )
 
+        st.markdown("**Exportación de presupuesto y respaldo documental**")
         e1, e2, e3 = st.columns(3)
         with e1:
             st.download_button(
-                "Descargar Excel formato FOSSO (.xlsx)",
-                data=excel_formato_fosso,
-                file_name=f"presupuesto_{f_cc}_{col_prov_export}_sem{f_sem}".replace(" ", "_") + ".xlsx",
+                "Excel detallado + respaldo (.xlsx)",
+                data=excel_detallado_bytes,
+                file_name=nombre_det_xlsx,
                 mime=EXCEL_MIME,
                 type="primary",
                 use_container_width=True,
             )
         with e2:
+            st.download_button(
+                "Paquete ZIP (Excel + adjuntos)",
+                data=zip_paquete_bytes,
+                file_name=f"expediente_respaldo_{f_cc}_{col_prov_export}_sem{f_sem}".replace(" ", "_") + ".zip",
+                mime="application/zip",
+                use_container_width=True,
+            )
+        with e3:
+            st.download_button(
+                "Descargar Excel formato FOSSO (.xlsx)",
+                data=excel_formato_fosso,
+                file_name=f"presupuesto_{f_cc}_{col_prov_export}_sem{f_sem}".replace(" ", "_") + ".xlsx",
+                mime=EXCEL_MIME,
+                use_container_width=True,
+            )
+
+        e4, e5 = st.columns(2)
+        with e4:
             st.download_button(
                 "Exportar tabla completa a Excel (.xlsx)",
                 data=df_a_excel_bytes(df_reg, "Presupuestos_Full"),
@@ -941,7 +1225,7 @@ elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
                 mime=EXCEL_MIME,
                 use_container_width=True,
             )
-        with e3:
+        with e5:
             st.download_button(
                 "Exportar presupuestos a PDF (.pdf)",
                 data=tabla_a_pdf_bytes(
