@@ -1,4 +1,5 @@
 import os
+import re
 import psycopg2
 from psycopg2.extras import RealDictCursor
 import streamlit as st
@@ -222,6 +223,14 @@ RUBROS = [
 ]
 
 
+def normalizar_semana(valor: str) -> str:
+  """Extrae solo el número de semana (ej. '49', '50'), bloqueando texto como 'SEM' o 'Semana'."""
+  if valor is None:
+    return ""
+  m = re.search(r"\d+", str(valor).strip())
+  return m.group(0) if m else ""
+
+
 def obtener_eerr(rubro: str) -> str:
   if rubro == "Gas de cocina":
     return "Costo de ventas - CIF"
@@ -383,6 +392,7 @@ def guardar_orden_pedido(
     observaciones: str,
     items: list,
 ):
+  sem_limpia = normalizar_semana(semana_abastece)
   conn = get_connection()
   try:
     with conn.cursor() as cur:
@@ -402,7 +412,7 @@ def guardar_orden_pedido(
               tipo_pedido.strip(),
               centro_costo,
               fecha_pedido,
-              semana_abastece.strip(),
+              sem_limpia,
               observaciones.strip(),
           ),
       )
@@ -431,6 +441,7 @@ def guardar_presupuesto_filas(filas: list):
     with conn.cursor() as cur:
       for f in filas:
         eerr = obtener_eerr(f["rubro"])
+        sem_limpia = normalizar_semana(f["semana_abastece"])
         total = round(
             (float(f["cantidad"]) * float(f["precio"]))
             - float(f["descuento"]),
@@ -446,7 +457,7 @@ def guardar_presupuesto_filas(filas: list):
                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
             (
-                f["semana_abastece"],
+                sem_limpia,
                 f["fecha_pedido"],
                 f["fecha_pago"],
                 f["estado_pago"],
@@ -483,8 +494,9 @@ def consultar_presupuestos(
   query = "SELECT * FROM presupuestos WHERE 1=1"
   params = []
   if semana and semana != "Todas":
-    query += " AND semana_abastece = %s"
-    params.append(semana)
+    sem_num = normalizar_semana(semana)
+    query += " AND REGEXP_REPLACE(COALESCE(semana_abastece, ''), '[^0-9]', '', 'g') = %s"
+    params.append(sem_num)
   if proveedor and proveedor != "Todos":
     query += " AND proveedor = %s"
     params.append(proveedor)
@@ -517,11 +529,12 @@ def obtener_semanas_presupuestos():
             "SELECT DISTINCT semana_abastece FROM presupuestos ORDER BY"
             " semana_abastece DESC"
         )
-        return [
-            r["semana_abastece"]
-            for r in cur.fetchall()
-            if r["semana_abastece"]
-        ]
+        semanas = []
+        for r in cur.fetchall():
+          n = normalizar_semana(r["semana_abastece"])
+          if n and n not in semanas:
+            semanas.append(n)
+        return semanas
     finally:
       conn.close()
   except Exception:
@@ -561,21 +574,28 @@ def eliminar_presupuesto_por_id(registro_id: int):
 
 
 def eliminar_presupuestos_por_semana(semana: str, proveedor: str = "Todos"):
-  sem = (semana or "").strip()
-  if not sem:
+  sem_num = normalizar_semana(semana)
+  if not sem_num:
     return
   conn = get_connection()
   try:
     with conn.cursor() as cur:
       if proveedor and proveedor != "Todos":
         cur.execute(
-            "DELETE FROM presupuestos WHERE semana_abastece = %s AND proveedor ="
-            " %s",
-            (sem, proveedor),
+            """
+                    DELETE FROM presupuestos
+                    WHERE REGEXP_REPLACE(COALESCE(semana_abastece, ''), '[^0-9]', '', 'g') = %s
+                      AND proveedor = %s
+                    """,
+            (sem_num, proveedor),
         )
       else:
         cur.execute(
-            "DELETE FROM presupuestos WHERE semana_abastece = %s", (sem,)
+            """
+                    DELETE FROM presupuestos
+                    WHERE REGEXP_REPLACE(COALESCE(semana_abastece, ''), '[^0-9]', '', 'g') = %s
+                    """,
+            (sem_num,),
         )
     conn.commit()
   finally:
