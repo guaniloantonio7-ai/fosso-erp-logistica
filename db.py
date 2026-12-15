@@ -224,45 +224,41 @@ RUBROS = [
     "Productos de limpieza",
     "Servicios por terceros",
     "Utensilios de cocina",
-    "Verduras y frutas",
+    "Verduras, frutas y tubérculos",
 ]
 
 
 def normalizar_semana(valor: str) -> str:
-  """Extrae solo el número de semana (ej. '49', '50'), bloqueando texto como 'SEM' o 'Semana'."""
-  if valor is None:
-    return ""
-  m = re.search(r"\d+", str(valor).strip())
-  return m.group(0) if m else ""
+    """Extrae solo el número de semana (ej. '49', '50'), bloqueando texto como 'SEM' o 'Semana'."""
+    if valor is None:
+        return ""
+    m = re.search(r"\d+", str(valor).strip())
+    return m.group(0) if m else ""
 
 
 def obtener_eerr(rubro: str) -> str:
-  if rubro == "Gas de cocina":
-    return "Costo de ventas - CIF"
-  return "Costo de ventas - Materia prima"
+    if rubro == "Gas de cocina":
+        return "Costo de ventas - CIF"
+    return "Costo de ventas - Materia prima"
 
 
 def get_connection():
-  db_url = st.secrets.get("DATABASE_URL") or os.getenv("DATABASE_URL")
-  if not db_url:
-    raise RuntimeError(
-        "Falta DATABASE_URL en .streamlit/secrets.toml o variables de entorno."
-    )
-  return psycopg2.connect(db_url, cursor_factory=RealDictCursor)
+    db_url = st.secrets.get("DATABASE_URL") or os.getenv("DATABASE_URL")
+    if not db_url:
+        raise RuntimeError("Falta DATABASE_URL en .streamlit/secrets.toml o variables de entorno.")
+    return psycopg2.connect(db_url, cursor_factory=RealDictCursor)
 
 
-def actualizar_catalogo_insumo(
-    insumo: str, unidad: str, rubro: str, precio: float = 0.0
-):
-  insumo_limpio = (insumo or "").strip()
-  if not insumo_limpio:
-    return
-  eerr = obtener_eerr(rubro)
-  conn = get_connection()
-  try:
-    with conn.cursor() as cur:
-      cur.execute(
-          """
+def actualizar_catalogo_insumo(insumo: str, unidad: str, rubro: str, precio: float = 0.0):
+    insumo_limpio = (insumo or "").strip()
+    if not insumo_limpio:
+        return
+    eerr = obtener_eerr(rubro)
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
                 INSERT INTO catalogo_insumos (insumo, unidad, rubro, clasificacion_eerr, ultimo_precio, actualizado_en)
                 VALUES (%s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
                 ON CONFLICT (insumo) DO UPDATE SET
@@ -272,32 +268,32 @@ def actualizar_catalogo_insumo(
                     ultimo_precio = CASE WHEN EXCLUDED.ultimo_precio > 0 THEN EXCLUDED.ultimo_precio ELSE catalogo_insumos.ultimo_precio END,
                     actualizado_en = CURRENT_TIMESTAMP
                 """,
-          (insumo_limpio, (unidad or "und").strip(), rubro, eerr, precio),
-      )
-    conn.commit()
-  finally:
-    conn.close()
+                (insumo_limpio, (unidad or "und").strip(), rubro, eerr, precio),
+            )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def cargar_catalogo_masivo(filas: list):
-  if not filas:
-    return 0
-  insertados = 0
-  conn = get_connection()
-  try:
-    with conn.cursor() as cur:
-      for f in filas:
-        insumo = str(f.get("insumo") or "").strip()
-        if not insumo:
-          continue
-        unidad = str(f.get("unidad") or "und").strip()
-        rubro = str(f.get("rubro") or "Insumos menores").strip()
-        if rubro not in RUBROS:
-          rubro = "Insumos menores"
-        precio = float(f.get("precio") or 0.0)
-        eerr = obtener_eerr(rubro)
-        cur.execute(
-            """
+    if not filas:
+        return 0
+    insertados = 0
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            for f in filas:
+                insumo = str(f.get("insumo") or "").strip()
+                if not insumo:
+                    continue
+                unidad = str(f.get("unidad") or "und").strip()
+                rubro = str(f.get("rubro") or "Insumos menores").strip()
+                if rubro not in RUBROS:
+                    rubro = "Insumos menores"
+                precio = float(f.get("precio") or 0.0)
+                eerr = obtener_eerr(rubro)
+                cur.execute(
+                    """
                     INSERT INTO catalogo_insumos (insumo, unidad, rubro, clasificacion_eerr, ultimo_precio, actualizado_en)
                     VALUES (%s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
                     ON CONFLICT (insumo) DO UPDATE SET
@@ -307,58 +303,49 @@ def cargar_catalogo_masivo(filas: list):
                         ultimo_precio = CASE WHEN EXCLUDED.ultimo_precio > 0 THEN EXCLUDED.ultimo_precio ELSE catalogo_insumos.ultimo_precio END,
                         actualizado_en = CURRENT_TIMESTAMP
                     """,
-            (insumo, unidad, rubro, eerr, precio),
-        )
-        insertados += 1
-    conn.commit()
-  finally:
-    conn.close()
-  return insertados
+                    (insumo, unidad, rubro, eerr, precio),
+                )
+                insertados += 1
+        conn.commit()
+    finally:
+        conn.close()
+    return insertados
 
 
 def obtener_catalogo():
-  try:
-    conn = get_connection()
     try:
-      with conn.cursor() as cur:
-        cur.execute("SELECT * FROM catalogo_insumos ORDER BY insumo ASC")
-        rows = cur.fetchall()
-    finally:
-      conn.close()
-  except Exception:
-    rows = []
+        conn = get_connection()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT * FROM catalogo_insumos ORDER BY insumo ASC")
+                rows = cur.fetchall()
+        finally:
+            conn.close()
+    except Exception:
+        rows = []
 
-  mapa = {}
-  for nom in INSUMOS_MAESTROS:
-    mapa[nom] = {
-        "insumo": nom,
-        "unidad": "und",
-        "rubro": "Insumos menores",
-        "ultimo_precio": 0.0,
-    }
-  for r in rows:
-    mapa[r["insumo"]] = dict(r)
-  return list(mapa.values())
+    mapa = {}
+    for nom in INSUMOS_MAESTROS:
+        mapa[nom] = {"insumo": nom, "unidad": "und", "rubro": "Insumos menores", "ultimo_precio": 0.0}
+    for r in rows:
+        mapa[r["insumo"]] = dict(r)
+    return list(mapa.values())
 
 
 def obtener_proveedores_pedidos():
-  try:
-    conn = get_connection()
     try:
-      with conn.cursor() as cur:
-        cur.execute(
-            "SELECT DISTINCT proveedor FROM ordenes_pedido ORDER BY proveedor ASC"
-        )
-        bd_provs = [r["proveedor"] for r in cur.fetchall() if r["proveedor"]]
-    finally:
-      conn.close()
-  except Exception:
-    bd_provs = []
+        conn = get_connection()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT DISTINCT proveedor FROM ordenes_pedido ORDER BY proveedor ASC")
+                bd_provs = [r["proveedor"] for r in cur.fetchall() if r["proveedor"]]
+        finally:
+            conn.close()
+    except Exception:
+        bd_provs = []
 
-  filtrados_bd = [
-      p for p in bd_provs if p.strip().upper() not in PROVEEDORES_EXCLUIDOS
-  ]
-  return list(dict.fromkeys(PROVEEDORES_MAESTROS + filtrados_bd))
+    filtrados_bd = [p for p in bd_provs if p.strip().upper() not in PROVEEDORES_EXCLUIDOS]
+    return list(dict.fromkeys(PROVEEDORES_MAESTROS + filtrados_bd))
 
 
 def guardar_orden_pedido(
@@ -370,67 +357,51 @@ def guardar_orden_pedido(
     observaciones: str,
     items: list,
 ):
-  sem_limpia = normalizar_semana(semana_abastece)
-  conn = get_connection()
-  try:
-    with conn.cursor() as cur:
-      cur.execute("SELECT COUNT(*) AS total FROM ordenes_pedido")
-      num = cur.fetchone()["total"] + 1
-      codigo = f"OP-{fecha_pedido.year}-{num:04d}"
+    sem_limpia = normalizar_semana(semana_abastece)
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) AS total FROM ordenes_pedido")
+            num = cur.fetchone()["total"] + 1
+            codigo = f"OP-{fecha_pedido.year}-{num:04d}"
 
-      cur.execute(
-          """
+            cur.execute(
+                """
                 INSERT INTO ordenes_pedido (codigo_orden, proveedor, tipo_pedido, centro_costo, fecha_pedido, semana_abastece, observaciones)
                 VALUES (%s, %s, %s, %s, %s, %s, %s)
                 RETURNING id
                 """,
-          (
-              codigo,
-              proveedor.strip(),
-              tipo_pedido.strip(),
-              centro_costo,
-              fecha_pedido,
-              sem_limpia,
-              observaciones.strip(),
-          ),
-      )
-      orden_id = cur.fetchone()["id"]
+                (codigo, proveedor.strip(), tipo_pedido.strip(), centro_costo, fecha_pedido, sem_limpia, observaciones.strip()),
+            )
+            orden_id = cur.fetchone()["id"]
 
-      for it in items:
-        cur.execute(
-            """
+            for it in items:
+                cur.execute(
+                    """
                     INSERT INTO ordenes_pedido_detalle (orden_id, insumo, unidad, cantidad)
                     VALUES (%s, %s, %s, %s)
                     """,
-            (orden_id, it["insumo"].strip(), it["unidad"].strip(), it["cantidad"]),
-        )
-        actualizar_catalogo_insumo(
-            it["insumo"], it["unidad"], tipo_pedido or "Insumos menores", 0.0
-        )
-    conn.commit()
-    return codigo
-  finally:
-    conn.close()
+                    (orden_id, it["insumo"].strip(), it["unidad"].strip(), it["cantidad"]),
+                )
+                actualizar_catalogo_insumo(it["insumo"], it["unidad"], tipo_pedido or "Insumos menores", 0.0)
+        conn.commit()
+        return codigo
+    finally:
+        conn.close()
 
 
 def guardar_presupuesto_filas(filas: list):
-  conn = get_connection()
-  try:
-    with conn.cursor() as cur:
-      for f in filas:
-        eerr = obtener_eerr(f["rubro"])
-        sem_limpia = normalizar_semana(f["semana_abastece"])
-        estado_p = f.get("estado_pago") or "Pendiente"
-        metodo_p = (
-            "" if estado_p == "Pendiente" else (f.get("metodo_pago") or "")
-        )
-        total = round(
-            (float(f["cantidad"]) * float(f["precio"]))
-            - float(f["descuento"]),
-            2,
-        )
-        cur.execute(
-            """
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            for f in filas:
+                eerr = obtener_eerr(f["rubro"])
+                sem_limpia = normalizar_semana(f["semana_abastece"])
+                estado_p = f.get("estado_pago") or "Pendiente"
+                metodo_p = "" if estado_p == "Pendiente" else (f.get("metodo_pago") or "")
+                total = round((float(f["cantidad"]) * float(f["precio"])) - float(f["descuento"]), 2)
+                cur.execute(
+                    """
                     INSERT INTO presupuestos (
                         semana_abastece, fecha_pedido, fecha_pago, estado_pago, metodo_pago,
                         numero_factura, centro_costo, rubro, clasificacion_eerr,
@@ -438,170 +409,157 @@ def guardar_presupuesto_filas(filas: list):
                     )
                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
-            (
-                sem_limpia,
-                f["fecha_pedido"],
-                f["fecha_pago"] if estado_p == "Cancelado" else None,
-                estado_p,
-                metodo_p,
-                f["numero_factura"],
-                f["centro_costo"],
-                f["rubro"],
-                eerr,
-                f["proveedor"],
-                f["insumo"],
-                f["unidad"],
-                f["cantidad"],
-                f["precio"],
-                f["descuento"],
-                total,
-                f.get("archivo_factura_url"),
-            ),
-        )
-        actualizar_catalogo_insumo(
-            f["insumo"], f["unidad"], f["rubro"], f["precio"]
-        )
-    conn.commit()
-  finally:
-    conn.close()
+                    (
+                        sem_limpia,
+                        f["fecha_pedido"],
+                        f["fecha_pago"] if estado_p == "Cancelado" else None,
+                        estado_p,
+                        metodo_p,
+                        f["numero_factura"],
+                        f["centro_costo"],
+                        f["rubro"],
+                        eerr,
+                        f["proveedor"],
+                        f["insumo"],
+                        f["unidad"],
+                        f["cantidad"],
+                        f["precio"],
+                        f["descuento"],
+                        total,
+                        f.get("archivo_factura_url"),
+                    ),
+                )
+                actualizar_catalogo_insumo(f["insumo"], f["unidad"], f["rubro"], f["precio"])
+        conn.commit()
+    finally:
+        conn.close()
 
 
-def actualizar_pago_presupuesto_bd(
-    presupuesto_id: int, nuevo_estado: str, nuevo_metodo: str, fecha_pago_val
-):
-  metodo_final = "" if nuevo_estado == "Pendiente" else (nuevo_metodo or "")
-  fecha_final = fecha_pago_val if nuevo_estado == "Cancelado" else None
-  conn = get_connection()
-  try:
-    with conn.cursor() as cur:
-      cur.execute(
-          """
+def actualizar_pago_presupuesto_bd(presupuesto_id: int, nuevo_estado: str, nuevo_metodo: str, fecha_pago_val):
+    metodo_final = "" if nuevo_estado == "Pendiente" else (nuevo_metodo or "")
+    fecha_final = fecha_pago_val if nuevo_estado == "Cancelado" else None
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
                 UPDATE presupuestos
                 SET estado_pago = %s,
                     metodo_pago = %s,
                     fecha_pago = %s
                 WHERE id = %s
                 """,
-          (nuevo_estado, metodo_final, fecha_final, int(presupuesto_id)),
-      )
-    conn.commit()
-  finally:
-    conn.close()
+                (nuevo_estado, metodo_final, fecha_final, int(presupuesto_id)),
+            )
+        conn.commit()
+    finally:
+        conn.close()
 
 
-def consultar_presupuestos(
-    semana=None,
-    proveedor=None,
-    centro_costo=None,
-    metodo_pago=None,
-    estado_pago=None,
-):
-  query = "SELECT * FROM presupuestos WHERE 1=1"
-  params = []
-  if semana and semana != "Todas":
-    sem_num = normalizar_semana(semana)
-    query += " AND REGEXP_REPLACE(COALESCE(semana_abastece, ''), '[^0-9]', '', 'g') = %s"
-    params.append(sem_num)
-  if proveedor and proveedor != "Todos":
-    query += " AND proveedor = %s"
-    params.append(proveedor)
-  if centro_costo and centro_costo != "Todos":
-    query += " AND centro_costo = %s"
-    params.append(centro_costo)
-  if metodo_pago and metodo_pago != "Todos":
-    query += " AND metodo_pago = %s"
-    params.append(metodo_pago)
-  if estado_pago and estado_pago != "Todos":
-    query += " AND estado_pago = %s"
-    params.append(estado_pago)
-  query += " ORDER BY id DESC"
+def consultar_presupuestos(semana=None, proveedor=None, centro_costo=None, metodo_pago=None, estado_pago=None):
+    query = "SELECT * FROM presupuestos WHERE 1=1"
+    params = []
+    if semana and semana != "Todas":
+        sem_num = normalizar_semana(semana)
+        query += " AND REGEXP_REPLACE(COALESCE(semana_abastece, ''), '[^0-9]', '', 'g') = %s"
+        params.append(sem_num)
+    if proveedor and proveedor != "Todos":
+        query += " AND proveedor = %s"
+        params.append(proveedor)
+    if centro_costo and centro_costo != "Todos":
+        query += " AND centro_costo = %s"
+        params.append(centro_costo)
+    if metodo_pago and metodo_pago != "Todos":
+        query += " AND metodo_pago = %s"
+        params.append(metodo_pago)
+    if estado_pago and estado_pago != "Todos":
+        query += " AND estado_pago = %s"
+        params.append(estado_pago)
+    query += " ORDER BY id DESC"
 
-  conn = get_connection()
-  try:
-    with conn.cursor() as cur:
-      cur.execute(query, params)
-      return cur.fetchall()
-  finally:
-    conn.close()
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(query, params)
+            return cur.fetchall()
+    finally:
+        conn.close()
 
 
 def obtener_semanas_presupuestos():
-  try:
-    conn = get_connection()
     try:
-      with conn.cursor() as cur:
-        cur.execute(
-            "SELECT DISTINCT semana_abastece FROM presupuestos ORDER BY"
-            " semana_abastece DESC"
-        )
-        semanas = []
-        for r in cur.fetchall():
-          n = normalizar_semana(r["semana_abastece"])
-          if n and n not in semanas:
-            semanas.append(n)
-        return semanas
-    finally:
-      conn.close()
-  except Exception:
-    return []
+        conn = get_connection()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT DISTINCT semana_abastece FROM presupuestos ORDER BY semana_abastece DESC")
+                semanas = []
+                for r in cur.fetchall():
+                    n = normalizar_semana(r["semana_abastece"])
+                    if n and n not in semanas:
+                        semanas.append(n)
+                return semanas
+        finally:
+            conn.close()
+    except Exception:
+        return []
 
 
 def eliminar_proveedor_bd(proveedor: str, eliminar_registros: bool = False):
-  prov = (proveedor or "").strip()
-  if not prov:
-    return
-  conn = get_connection()
-  try:
-    with conn.cursor() as cur:
-      if eliminar_registros:
-        cur.execute(
-            """
+    prov = (proveedor or "").strip()
+    if not prov:
+        return
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            if eliminar_registros:
+                cur.execute(
+                    """
                     DELETE FROM ordenes_pedido_detalle
                     WHERE orden_id IN (SELECT id FROM ordenes_pedido WHERE proveedor = %s)
                     """,
-            (prov,),
-        )
-        cur.execute("DELETE FROM ordenes_pedido WHERE proveedor = %s", (prov,))
-        cur.execute("DELETE FROM presupuestos WHERE proveedor = %s", (prov,))
-    conn.commit()
-  finally:
-    conn.close()
+                    (prov,),
+                )
+                cur.execute("DELETE FROM ordenes_pedido WHERE proveedor = %s", (prov,))
+                cur.execute("DELETE FROM presupuestos WHERE proveedor = %s", (prov,))
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def eliminar_presupuesto_por_id(registro_id: int):
-  conn = get_connection()
-  try:
-    with conn.cursor() as cur:
-      cur.execute("DELETE FROM presupuestos WHERE id = %s", (int(registro_id),))
-    conn.commit()
-  finally:
-    conn.close()
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM presupuestos WHERE id = %s", (int(registro_id),))
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def eliminar_presupuestos_por_semana(semana: str, proveedor: str = "Todos"):
-  sem_num = normalizar_semana(semana)
-  if not sem_num:
-    return
-  conn = get_connection()
-  try:
-    with conn.cursor() as cur:
-      if proveedor and proveedor != "Todos":
-        cur.execute(
-            """
+    sem_num = normalizar_semana(semana)
+    if not sem_num:
+        return
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            if proveedor and proveedor != "Todos":
+                cur.execute(
+                    """
                     DELETE FROM presupuestos
                     WHERE REGEXP_REPLACE(COALESCE(semana_abastece, ''), '[^0-9]', '', 'g') = %s
                       AND proveedor = %s
                     """,
-            (sem_num, proveedor),
-        )
-      else:
-        cur.execute(
-            """
+                    (sem_num, proveedor),
+                )
+            else:
+                cur.execute(
+                    """
                     DELETE FROM presupuestos
                     WHERE REGEXP_REPLACE(COALESCE(semana_abastece, ''), '[^0-9]', '', 'g') = %s
                     """,
-            (sem_num,),
-        )
-    conn.commit()
-  finally:
-    conn.close()
+                    (sem_num,),
+                )
+        conn.commit()
+    finally:
+        conn.close()
