@@ -3,6 +3,10 @@ import os
 import zipfile
 from datetime import date
 import pandas as pd
+import openpyxl
+from openpyxl.drawing.image import Image as XLImage
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
 import streamlit as st
 
 from db import (
@@ -120,14 +124,13 @@ def _construir_resumen_respaldo(docs_dict: dict) -> str:
     return " | ".join(partes) if partes else "Sin documentos adjuntos"
 
 
-def _excel_detallado_con_respaldo_bytes(
+def _construir_filas_respaldo(
     df_reg: pd.DataFrame,
     respaldos_guardados: list,
     f_sem: str,
     f_cc: str,
     f_prov: str,
-) -> bytes:
-    out = io.BytesIO()
+) -> list[dict]:
     mapa_respaldo = {}
     for item in respaldos_guardados:
         clave = (
@@ -163,61 +166,226 @@ def _excel_detallado_con_respaldo_bytes(
             resumen = doc_bd or r.get("archivo_factura_url") or "—"
 
         filas_detalle.append({
-            "ID": r.get("id"),
             "SEMANA": sem_n,
             "FUNDO / CC": cc_v,
             "PROVEEDOR": prov_v,
-            "N° FACTURA": fac_v,
-            "RUBRO": r.get("rubro"),
-            "CLASIFICACIÓN EERR": r.get("clasificacion_eerr"),
             "INSUMO": r.get("insumo"),
             "UNIDAD": r.get("unidad"),
-            "CANTIDAD": float(r.get("cantidad") or 0),
-            "PRECIO UNIT. (S/)": float(r.get("precio") or 0),
-            "DESCUENTO (S/)": float(r.get("descuento") or 0),
-            "TOTAL (S/)": float(r.get("total") or 0),
-            "ESTADO PAGO": r.get("estado_pago"),
-            "MÉTODO PAGO": r.get("metodo_pago") or "Pendiente / Sin asignar",
-            "ORDEN DE COMPRA": ocs,
-            "COTIZACIÓN": cots,
-            "VOUCHER": vouch,
-            "COMPROBANTE DE PAGO": comps,
-            "GUÍA": guias,
-            "DETRACCIÓN": dets,
-            "RESUMEN RESPALDO": resumen,
+            "CANTIDAD": round(float(r.get("cantidad") or 0), 3),
+            "PRECIO": round(float(r.get("precio") or 0), 2),
+            "DESCUENTO": round(float(r.get("descuento") or 0), 2),
+            "TOTAL": round(float(r.get("total") or 0), 2),
+            "ESTADO PAGO": r.get("estado_pago") or "Pendiente",
+            "MÉTODO PAGO": r.get("metodo_pago") or "",
+            "RUBRO": r.get("rubro") or "",
+            "EERR": r.get("clasificacion_eerr") or "",
+            "N° FACTURA": fac_v or "—",
+            "RESPALDO ADJUNTOS": resumen,
+            "O.C. / COT. / VOU. / COMP. / GUÍA / DET.": (
+                f"OC: {ocs} | Cot: {cots} | Vou: {vouch} | Comp: {comps} | Guía: {guias} | Det: {dets}"
+            ),
+        })
+    return filas_detalle
+
+
+def _escribir_hoja_estilizada(
+    ws,
+    titulo: str,
+    subtitulo: str,
+    filas_dict: list[dict],
+    logo_path: str | None = None,
+):
+    ws.views.sheetView[0].showGridLines = True
+
+    verde_fosso = PatternFill(start_color="1B6B3A", end_color="1B6B3A", fill_type="solid")
+    fila_par = PatternFill(start_color="F6FAF7", end_color="F6FAF7", fill_type="solid")
+    fila_impar = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
+    fila_total = PatternFill(start_color="E8F3EC", end_color="E8F3EC", fill_type="solid")
+
+    fuente_titulo = Font(name="Calibri", size=18, bold=True, color="111827")
+    fuente_sub = Font(name="Calibri", size=11, bold=False, color="1F2937")
+    fuente_cab = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+    fuente_dato = Font(name="Calibri", size=10, bold=False, color="111827")
+    fuente_total = Font(name="Calibri", size=10, bold=True, color="14532D")
+
+    borde_suave = Border(
+        left=Side(style="thin", color="CBD5E1"),
+        right=Side(style="thin", color="CBD5E1"),
+        top=Side(style="thin", color="CBD5E1"),
+        bottom=Side(style="thin", color="CBD5E1"),
+    )
+    borde_cab = Border(
+        left=Side(style="thin", color="14532D"),
+        right=Side(style="thin", color="14532D"),
+        top=Side(style="medium", color="14532D"),
+        bottom=Side(style="medium", color="14532D"),
+    )
+
+    fila_inicio_encabezado = 1
+    if logo_path and os.path.exists(logo_path):
+        try:
+            img = XLImage(logo_path)
+            img.width = 140
+            img.height = 52
+            ws.add_image(img, "A1")
+            fila_inicio_encabezado = 4
+        except Exception:
+            fila_inicio_encabezado = 1
+
+    if not filas_dict:
+        ws.cell(row=fila_inicio_encabezado, column=1, value=titulo).font = fuente_titulo
+        ws.cell(row=fila_inicio_encabezado + 1, column=1, value=subtitulo).font = fuente_sub
+        ws.cell(row=fila_inicio_encabezado + 3, column=1, value="Sin registros para mostrar.").font = fuente_dato
+        return
+
+    columnas = list(filas_dict[0].keys())
+    num_cols = len(columnas)
+    ultima_col_letra = get_column_letter(num_cols)
+
+    ws.merge_cells(f"A{fila_inicio_encabezado}:{ultima_col_letra}{fila_inicio_encabezado}")
+    c_tit = ws.cell(row=fila_inicio_encabezado, column=1, value=titulo)
+    c_tit.font = fuente_titulo
+    c_tit.alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[fila_inicio_encabezado].height = 28
+
+    fila_sub = fila_inicio_encabezado + 1
+    ws.merge_cells(f"A{fila_sub}:{ultima_col_letra}{fila_sub}")
+    c_sub = ws.cell(row=fila_sub, column=1, value=subtitulo)
+    c_sub.font = fuente_sub
+    c_sub.alignment = Alignment(horizontal="left", vertical="center")
+    ws.row_dimensions[fila_sub].height = 20
+
+    fila_cab = fila_sub + 2
+    ws.row_dimensions[fila_cab].height = 26
+    for idx_col, col_name in enumerate(columnas, start=1):
+        cell = ws.cell(row=fila_cab, column=idx_col, value=col_name)
+        cell.fill = verde_fosso
+        cell.font = fuente_cab
+        cell.border = borde_cab
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+    cols_num_3 = {"CANTIDAD"}
+    cols_num_2 = {"PRECIO", "DESCUENTO", "TOTAL"}
+    cols_centradas = {"SEMANA", "FUNDO / CC", "UNIDAD", "ESTADO PAGO", "N° FACTURA"}
+
+    fila_actual = fila_cab + 1
+    for idx_fila, fila in enumerate(filas_dict):
+        fill_row = fila_par if idx_fila % 2 == 1 else fila_impar
+        ws.row_dimensions[fila_actual].height = 22
+        for idx_col, col_name in enumerate(columnas, start=1):
+            val = fila.get(col_name)
+            cell = ws.cell(row=fila_actual, column=idx_col, value=val)
+            cell.fill = fill_row
+            cell.font = fuente_dato
+            cell.border = borde_suave
+
+            if col_name in cols_num_3:
+                cell.number_format = "#,##0.000"
+                cell.alignment = Alignment(horizontal="right", vertical="center")
+            elif col_name in cols_num_2:
+                cell.number_format = "#,##0.00"
+                cell.alignment = Alignment(horizontal="right", vertical="center")
+            elif col_name in cols_centradas:
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            else:
+                cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=False)
+        fila_actual += 1
+
+    # Fila de totales al pie de la tabla principal si existen las columnas numéricas
+    if "TOTAL" in columnas:
+        ws.row_dimensions[fila_actual].height = 24
+        for idx_col, col_name in enumerate(columnas, start=1):
+            cell = ws.cell(row=fila_actual, column=idx_col)
+            cell.fill = fila_total
+            cell.font = fuente_total
+            cell.border = borde_cab
+            if idx_col == 1:
+                cell.value = "TOTAL"
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            elif col_name in {"CANTIDAD", "PRECIO", "DESCUENTO", "TOTAL"}:
+                letra_col = get_column_letter(idx_col)
+                primera_fila_datos = fila_cab + 1
+                ultima_fila_datos = fila_actual - 1
+                cell.value = f"=SUM({letra_col}{primera_fila_datos}:{letra_col}{ultima_fila_datos})"
+                cell.number_format = "#,##0.000" if col_name == "CANTIDAD" else "#,##0.00"
+                cell.alignment = Alignment(horizontal="right", vertical="center")
+
+    for idx_col, col_name in enumerate(columnas, start=1):
+        letra_col = get_column_letter(idx_col)
+        max_len = len(str(col_name))
+        for fila in filas_dict:
+            v_str = str(fila.get(col_name) or "")
+            if len(v_str) > max_len:
+                max_len = len(v_str)
+        if col_name in {"RESPALDO ADJUNTOS", "O.C. / COT. / VOU. / COMP. / GUÍA / DET."}:
+            ancho = min(max(max_len + 4, 28), 55)
+        else:
+            ancho = min(max(max_len + 4, 11), 36)
+        ws.column_dimensions[letra_col].width = ancho
+
+
+def _excel_detallado_con_respaldo_bytes(
+    df_reg: pd.DataFrame,
+    respaldos_guardados: list,
+    f_sem: str,
+    f_cc: str,
+    f_prov: str,
+) -> bytes:
+    wb = openpyxl.Workbook()
+    ws_det = wb.active
+    ws_det.title = "Reporte Presupuesto"
+
+    filas_detalle = _construir_filas_respaldo(
+        df_reg=df_reg,
+        respaldos_guardados=respaldos_guardados,
+        f_sem=f_sem,
+        f_cc=f_cc,
+        f_prov=f_prov,
+    )
+    subtitulo = f"Semana: {f_sem} | Fundo/CC: {f_cc} | Proveedor: {f_prov}"
+    _escribir_hoja_estilizada(
+        ws=ws_det,
+        titulo="Reporte de presupuestos - FOSSO",
+        subtitulo=subtitulo,
+        filas_dict=filas_detalle,
+        logo_path=LOGO_PATH,
+    )
+
+    filas_respaldo = []
+    for item in respaldos_guardados:
+        if f_sem != "Todas" and normalizar_semana(item.get("semana")) != normalizar_semana(f_sem):
+            continue
+        if f_cc != "Todos" and str(item.get("centro_costo") or "") != f_cc:
+            continue
+        if f_prov != "Todos" and str(item.get("proveedor") or "").upper() != f_prov.upper():
+            continue
+        d = item.get("docs") or {}
+        filas_respaldo.append({
+            "SEMANA": normalizar_semana(item.get("semana")),
+            "FUNDO / CC": item.get("centro_costo"),
+            "PROVEEDOR": item.get("proveedor"),
+            "N° FACTURA": item.get("numero_factura"),
+            "FECHA REGISTRO": item.get("fecha_registro"),
+            "ORDEN DE COMPRA": ", ".join(a["nombre"] for a in d.get("orden_compra", [])) or "—",
+            "COTIZACIÓN": ", ".join(a["nombre"] for a in d.get("cotizacion", [])) or "—",
+            "VOUCHER": ", ".join(a["nombre"] for a in d.get("voucher", [])) or "—",
+            "COMPROBANTE DE PAGO": ", ".join(a["nombre"] for a in d.get("comprobante_pago", [])) or "—",
+            "GUÍA": ", ".join(a["nombre"] for a in d.get("guia", [])) or "—",
+            "DETRACCIÓN": ", ".join(a["nombre"] for a in d.get("detraccion", [])) or "—",
         })
 
-    df_det = pd.DataFrame(filas_detalle)
+    if filas_respaldo:
+        ws_resp = wb.create_sheet(title="Documentos de Respaldo")
+        _escribir_hoja_estilizada(
+            ws=ws_resp,
+            titulo="Respaldo documental - FOSSO",
+            subtitulo=subtitulo,
+            filas_dict=filas_respaldo,
+            logo_path=LOGO_PATH,
+        )
 
-    filas_matriz = []
-    if respaldos_guardados:
-        for item in respaldos_guardados:
-            if f_sem != "Todas" and normalizar_semana(item.get("semana")) != normalizar_semana(f_sem):
-                continue
-            if f_cc != "Todos" and str(item.get("centro_costo") or "") != f_cc:
-                continue
-            if f_prov != "Todos" and str(item.get("proveedor") or "").upper() != f_prov.upper():
-                continue
-            d = item.get("docs") or {}
-            filas_matriz.append({
-                "SEMANA": normalizar_semana(item.get("semana")),
-                "FUNDO / CC": item.get("centro_costo"),
-                "PROVEEDOR": item.get("proveedor"),
-                "N° FACTURA": item.get("numero_factura"),
-                "FECHA REGISTRO": item.get("fecha_registro"),
-                "ORDEN DE COMPRA": ", ".join(a["nombre"] for a in d.get("orden_compra", [])) or "NO ADJ.",
-                "COTIZACIÓN": ", ".join(a["nombre"] for a in d.get("cotizacion", [])) or "NO ADJ.",
-                "VOUCHER": ", ".join(a["nombre"] for a in d.get("voucher", [])) or "NO ADJ.",
-                "COMPROBANTE DE PAGO": ", ".join(a["nombre"] for a in d.get("comprobante_pago", [])) or "NO ADJ.",
-                "GUÍA": ", ".join(a["nombre"] for a in d.get("guia", [])) or "NO ADJ.",
-                "DETRACCIÓN": ", ".join(a["nombre"] for a in d.get("detraccion", [])) or "NO ADJ.",
-            })
-    df_mat = pd.DataFrame(filas_matriz)
-
-    with pd.ExcelWriter(out, engine="openpyxl") as writer:
-        df_det.to_excel(writer, sheet_name="Detalle_y_Respaldo", index=False)
-        if not df_mat.empty:
-            df_mat.to_excel(writer, sheet_name="Matriz_Documentos", index=False)
+    out = io.BytesIO()
+    wb.save(out)
     return out.getvalue()
 
 
@@ -636,7 +804,7 @@ if modulo == "Orden de pedido":
                 st.rerun()
 
     if st.session_state.items_pedido:
-        st.caption("Edición directa en tabla: modifica celdas o agrega/elimina filas antes de guardar.")
+        st.caption("Edición directa en tabla: modifica celdas o usa el ícono de basurero a la izquierda para eliminar filas.")
         df_edit_ped = st.data_editor(
             pd.DataFrame(st.session_state.items_pedido),
             num_rows="dynamic",
@@ -644,26 +812,6 @@ if modulo == "Orden de pedido":
             key="editor_pedido",
         )
         st.session_state.items_pedido = df_edit_ped.dropna(subset=["insumo"]).to_dict("records")
-
-        if st.session_state.items_pedido:
-            opciones_borrar = [
-                f"#{idx + 1} — {it.get('insumo', '')} ({it.get('cantidad', '')} {it.get('unidad', '')})"
-                for idx, it in enumerate(st.session_state.items_pedido)
-            ]
-            b_sel, b_btn = st.columns([3.5, 1.5])
-            with b_sel:
-                idx_a_borrar = st.selectbox(
-                    "Eliminar un solo insumo de la lista",
-                    options=list(range(len(opciones_borrar))),
-                    format_func=lambda i: opciones_borrar[i],
-                    key="sel_borrar_un_insumo_ord",
-                )
-            with b_btn:
-                st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
-                if st.button("Quitar este insumo", use_container_width=True, key="btn_quitar_un_insumo_ord"):
-                    quitado = st.session_state.items_pedido.pop(idx_a_borrar)
-                    st.session_state.mensaje_sap = f"Quitado de la orden: {quitado.get('insumo', '')}"
-                    st.rerun()
 
         df_ped_vista = pd.DataFrame(st.session_state.items_pedido)
         if not df_ped_vista.empty:
@@ -685,45 +833,48 @@ if modulo == "Orden de pedido":
                         }
                         for _, r in pd.DataFrame(st.session_state.items_pedido).iterrows()
                     ]
-                    cod = guardar_orden_pedido(
-                        proveedor=proveedor,
-                        tipo_pedido=tipo_pedido,
-                        centro_costo=centro_costo,
-                        fecha_pedido=fecha_pedido,
-                        semana_abastece=semana_abastece,
-                        observaciones=observaciones,
-                        items=items_limpios,
-                    )
-                    limpiar_caches_bd()
-                    st.session_state.mensaje_sap = f"Orden {cod} guardada (Semana {semana_abastece})"
-                    st.success(f"Orden de pedido **{cod}** guardada (Semana **{semana_abastece}**).")
-                    subtitulo = (
-                        f"Proveedor: {proveedor} | Fundo / Centro de costo: {centro_costo} | "
-                        f"Fecha: {fecha_pedido} | Semana: {semana_abastece}"
-                    )
-                    d1, d2, d3 = st.columns(3)
-                    with d1:
-                        st.download_button(
-                            "Descargar Excel (.xlsx)",
-                            data=df_a_excel_bytes(df_ped_vista, "OrdenPedido"),
-                            file_name=f"{cod}.xlsx",
-                            mime=EXCEL_MIME,
-                            use_container_width=True,
+                    try:
+                        cod = guardar_orden_pedido(
+                            proveedor=proveedor,
+                            tipo_pedido=tipo_pedido,
+                            centro_costo=centro_costo,
+                            fecha_pedido=fecha_pedido,
+                            semana_abastece=semana_abastece,
+                            observaciones=observaciones,
+                            items=items_limpios,
                         )
-                    with d2:
-                        st.download_button(
-                            "Descargar PDF (.pdf)",
-                            data=tabla_a_pdf_bytes(f"Orden de pedido - {cod}", subtitulo, df_ped_vista, False, LOGO_PATH),
-                            file_name=f"{cod}.pdf",
-                            use_container_width=True,
+                        limpiar_caches_bd()
+                        st.session_state.mensaje_sap = f"Orden {cod} guardada (Semana {semana_abastece})"
+                        st.success(f"Orden de pedido **{cod}** guardada (Semana **{semana_abastece}**).")
+                        subtitulo = (
+                            f"Proveedor: {proveedor} | Fundo / Centro de costo: {centro_costo} | "
+                            f"Fecha: {fecha_pedido} | Semana: {semana_abastece}"
                         )
-                    with d3:
-                        st.download_button(
-                            "Descargar Imagen (.png)",
-                            data=orden_a_imagen_bytes(f"Orden de pedido - {cod}", subtitulo, df_ped_vista),
-                            file_name=f"{cod}.png",
-                            use_container_width=True,
-                        )
+                        d1, d2, d3 = st.columns(3)
+                        with d1:
+                            st.download_button(
+                                "Descargar Excel (.xlsx)",
+                                data=df_a_excel_bytes(df_ped_vista, "OrdenPedido"),
+                                file_name=f"{cod}.xlsx",
+                                mime=EXCEL_MIME,
+                                use_container_width=True,
+                            )
+                        with d2:
+                            st.download_button(
+                                "Descargar PDF (.pdf)",
+                                data=tabla_a_pdf_bytes(f"Orden de pedido - {cod}", subtitulo, df_ped_vista, False, LOGO_PATH),
+                                file_name=f"{cod}.pdf",
+                                use_container_width=True,
+                            )
+                        with d3:
+                            st.download_button(
+                                "Descargar Imagen (.png)",
+                                data=orden_a_imagen_bytes(f"Orden de pedido - {cod}", subtitulo, df_ped_vista),
+                                file_name=f"{cod}.png",
+                                use_container_width=True,
+                            )
+                    except Exception as e:
+                        st.error(str(e))
         with btn_l:
             if st.button("Limpiar orden", use_container_width=True):
                 st.session_state.items_pedido = []
@@ -1015,6 +1166,8 @@ elif modulo == "Presupuestos":
             use_container_width=True,
             key="editor_presupuesto",
         )
+        st.session_state.items_presupuesto = df_edit.dropna(subset=["insumo"]).to_dict("records")
+
         pg_col, pl_col = st.columns([2, 1])
         with pg_col:
             if st.button("Guardar presupuesto y respaldo en base central", type="primary", use_container_width=True):
@@ -1023,7 +1176,7 @@ elif modulo == "Presupuestos":
                 prov_grupo = (proveedor_p or "").strip()
                 fac_grupo = (numero_factura or "").strip()
 
-                for _, row in df_edit.dropna(subset=["insumo"]).iterrows():
+                for _, row in pd.DataFrame(st.session_state.items_presupuesto).dropna(subset=["insumo"]).iterrows():
                     rub_actual = row["rubro"] if row["rubro"] in RUBROS else "Insumos menores"
                     sem_final = normalizar_semana(row.get("semana_abastece")) or sem_grupo
                     prov_final = str(row.get("proveedor") or prov_grupo or "").strip()
@@ -1047,34 +1200,38 @@ elif modulo == "Presupuestos":
                         "proveedor": prov_final,
                         "insumo": str(row["insumo"]).strip(),
                         "unidad": str(row["unidad"]).strip(),
-                        "cantidad": float(row["cantidad"]),
-                        "precio": float(row["precio"]),
-                        "descuento": float(row.get("descuento") or 0),
+                        "cantidad": row.get("cantidad"),
+                        "precio": row.get("precio"),
+                        "descuento": row.get("descuento") or 0,
                         "archivo_factura_url": archivo_subido.name if archivo_subido else None,
                         "documentos_respaldo": resumen_respaldo_actual,
                     })
 
-                guardar_presupuesto_filas(filas_a_guardar)
+                try:
+                    guardar_presupuesto_filas(filas_a_guardar)
 
-                if any(docs_subidos_actuales.values()):
-                    st.session_state.respaldos_guardados.append({
-                        "semana": sem_grupo,
-                        "centro_costo": centro_costo_p,
-                        "proveedor": prov_grupo,
-                        "numero_factura": fac_grupo,
-                        "fecha_registro": str(date.today()),
-                        "docs": docs_subidos_actuales,
-                        "resumen": resumen_respaldo_actual,
-                    })
+                    if any(docs_subidos_actuales.values()):
+                        st.session_state.respaldos_guardados.append({
+                            "semana": sem_grupo,
+                            "centro_costo": centro_costo_p,
+                            "proveedor": prov_grupo,
+                            "numero_factura": fac_grupo,
+                            "fecha_registro": str(date.today()),
+                            "docs": docs_subidos_actuales,
+                            "resumen": resumen_respaldo_actual,
+                        })
 
-                limpiar_caches_bd()
-                st.session_state.items_presupuesto = []
-                st.session_state.ia_semana = ""
-                st.session_state.ia_proveedor = ""
-                st.session_state.ia_factura_num = ""
-                st.session_state.mensaje_sap = "Presupuesto y documentos de respaldo guardados"
-                st.success("Presupuesto guardado con su respaldo documental.")
-                st.rerun()
+                    limpiar_caches_bd()
+                    st.session_state.items_presupuesto = []
+                    st.session_state.ia_semana = ""
+                    st.session_state.ia_proveedor = ""
+                    st.session_state.ia_factura_num = ""
+                    st.session_state.mensaje_sap = "Presupuesto y documentos de respaldo guardados"
+                    st.success("Presupuesto guardado con su respaldo documental.")
+                    st.rerun()
+                except Exception as e:
+                    st.session_state.mensaje_sap = "Error al guardar presupuesto en base de datos"
+                    st.error(str(e))
         with pl_col:
             if st.button("Limpiar presupuesto", use_container_width=True):
                 st.session_state.items_presupuesto = []
@@ -1246,7 +1403,7 @@ elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
             proveedor_titulo=col_prov_export,
             sheet_name="Presupuesto_FOSSO",
         )
-        nombre_det_xlsx = f"presupuesto_detallado_respaldo_{f_cc}_{col_prov_export}_sem{f_sem}".replace(" ", "_") + ".xlsx"
+        nombre_det_xlsx = f"reporte_presupuesto_fosso_{f_cc}_{col_prov_export}_sem{f_sem}".replace(" ", "_") + ".xlsx"
         excel_detallado_bytes = _excel_detallado_con_respaldo_bytes(
             df_reg=df_reg,
             respaldos_guardados=st.session_state.respaldos_guardados,
