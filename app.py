@@ -693,7 +693,7 @@ elif modulo == "Presupuestos":
     with r5:
         desc_p = st.number_input("Descuento", min_value=0.0, value=0.0, step=0.5, key="desc_p_input_v4")
     with r6:
-        rub_def = dato_hist.get("rubro") if dato_hist.get("rubro") in RUBROS else "Verduras y frutas"
+        rub_def = dato_hist.get("rubro") if dato_hist.get("rubro") in RUBROS else "Verduras, frutas y tubérculos"
         rub_p = st.selectbox("Rubro", RUBROS, index=RUBROS.index(rub_def), key="rub_p_input_v4")
         eerr_p = obtener_eerr(rub_p)
         st.caption(f"Clasificación EERR: **{eerr_p}**")
