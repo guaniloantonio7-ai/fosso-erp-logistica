@@ -1,0 +1,7 @@
+streamlit
+pandas
+psycopg2-binary
+openpyxl
+reportlab
+pillow
+google-genai
