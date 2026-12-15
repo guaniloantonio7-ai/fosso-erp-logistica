@@ -3,6 +3,37 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 import streamlit as st
 
+PROVEEDORES_MAESTROS = [
+    "MAKRO",
+    "QPOLLO",
+    "AGUSTIN",
+    "GAS NORTE",
+    "KALIDAD",
+    "PESCADO MOCUPE",
+    "RAVINES ARROZ",
+    "CHARLY",
+    "MOLINO",
+    "WILLIAMS MENESTRAS",
+    "FRIGONOR",
+    "MENESTRAS CIX",
+    "SUPERAVE",
+    "HUEVOS",
+    "HALEMA TRUX",
+    "HALEMA CIX",
+    "OTROS",
+    "SANTA ISABEL",
+    "INVERSIONES",
+    "REGINA C",
+    "VERDURAS",
+    "FLETE",
+    "UCEDA",
+    "GTH",
+    "BODE",
+    "JOSAB",
+    "SALDAÑA",
+    "OVOFRESH",
+]
+
 CENTROS_COSTO = [
     "ACP",
     "ALAYA",
@@ -102,9 +133,11 @@ def obtener_proveedores_pedidos():
       cur.execute(
           "SELECT DISTINCT proveedor FROM ordenes_pedido ORDER BY proveedor ASC"
       )
-      return [r["proveedor"] for r in cur.fetchall()]
+      bd_provs = [r["proveedor"] for r in cur.fetchall() if r["proveedor"]]
   finally:
     conn.close()
+  combinados = list(dict.fromkeys(PROVEEDORES_MAESTROS + bd_provs))
+  return combinados
 
 
 def obtener_ultimo_pedido_proveedor(proveedor: str):
@@ -238,13 +271,20 @@ def guardar_presupuesto_filas(filas: list):
 
 
 def consultar_presupuestos(
-    semana=None, centro_costo=None, metodo_pago=None, estado_pago=None
+    semana=None,
+    proveedor=None,
+    centro_costo=None,
+    metodo_pago=None,
+    estado_pago=None,
 ):
   query = "SELECT * FROM presupuestos WHERE 1=1"
   params = []
   if semana and semana != "Todas":
     query += " AND semana_abastece = %s"
     params.append(semana)
+  if proveedor and proveedor != "Todos":
+    query += " AND proveedor = %s"
+    params.append(proveedor)
   if centro_costo and centro_costo != "Todos":
     query += " AND centro_costo = %s"
     params.append(centro_costo)
@@ -261,5 +301,20 @@ def consultar_presupuestos(
     with conn.cursor() as cur:
       cur.execute(query, params)
       return cur.fetchall()
+  finally:
+    conn.close()
+
+
+def obtener_semanas_presupuestos():
+  conn = get_connection()
+  try:
+    with conn.cursor() as cur:
+      cur.execute(
+          "SELECT DISTINCT semana_abastece FROM presupuestos ORDER BY"
+          " semana_abastece DESC"
+      )
+      return [
+          r["semana_abastece"] for r in cur.fetchall() if r["semana_abastece"]
+      ]
   finally:
     conn.close()
