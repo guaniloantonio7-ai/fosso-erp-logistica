@@ -1,54 +1,81 @@
 import os
 from datetime import date
-from exportadores import df_a_excel_bytes, orden_a_imagen_bytes, presupuesto_a_excel_formato_fosso, tabla_a_pdf_bytes
-from ia_factura import analizar_factura_con_ia
 import pandas as pd
 import streamlit as st
+
 from db import (
-    CENTROS_COSTO,
-    ESTADOS_PAGO,
-    METODOS_PAGO,
     PROVEEDORES_MAESTROS,
+    CENTROS_COSTO,
+    METODOS_PAGO,
+    ESTADOS_PAGO,
     RUBROS,
-    consultar_presupuestos,
-    get_connection,
+    obtener_eerr,
+    obtener_catalogo,
+    obtener_proveedores_pedidos,
+    obtener_ultimo_pedido_proveedor,
     guardar_orden_pedido,
     guardar_presupuesto_filas,
-    obtener_catalogo,
-    obtener_eerr,
-    obtener_proveedores_pedidos,
+    consultar_presupuestos,
     obtener_semanas_presupuestos,
-    obtener_ultimo_pedido_proveedor,
+    get_connection,
+)
+from ia_factura import analizar_factura_con_ia
+from exportadores import (
+    df_a_excel_bytes,
+    tabla_a_pdf_bytes,
+    orden_a_imagen_bytes,
+    presupuesto_a_excel_formato_fosso,
 )
 
 st.set_page_config(page_title="FOSSO - ERP (Logística)", layout="wide")
 
 
 def localizar_logo() -> str | None:
-  for cand in [
-      "logo_fosso.png",
-      "Logotipo FGSSG con emblema verde y naranja.png",
-      "Logo FCSSG con emblema verde y naranja.png",
-  ]:
-    if os.path.exists(cand):
-      return cand
-  for arch in os.listdir("."):
-    if arch.lower().endswith((".png", ".jpg", ".jpeg")) and "logo" in arch.lower():
-      return arch
-  return None
+    for cand in [
+        "logo_fosso.png",
+        "Logotipo FGSSG con emblema verde y naranja.png",
+        "Logo FCSSG con emblema verde y naranja.png",
+    ]:
+        if os.path.exists(cand):
+            return cand
+    for arch in os.listdir("."):
+        if arch.lower().endswith((".png", ".jpg", ".jpeg")) and "logo" in arch.lower():
+            return arch
+    return None
 
 
 LOGO_PATH = localizar_logo()
 
+# Estilo corporativo FOSSO (verde #1B6B3A y naranja #F27D16)
 st.markdown(
     """
     <style>
         .stApp {
-            background-color: #F7FAF8;
+            background-color: #F4F7F5;
         }
         [data-testid="stSidebar"] {
-            background-color: #EEF5F0;
-            border-right: 2px solid #D4E4DA;
+            background-color: #E9F2EC;
+            border-right: 2px solid #C7DDD0;
+        }
+        .sap-topbar {
+            background: linear-gradient(90deg, #1B6B3A 0%, #14532D 100%);
+            color: #FFFFFF;
+            padding: 10px 16px;
+            border-radius: 6px;
+            border-bottom: 3px solid #F27D16;
+            margin-bottom: 12px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .sap-statusbar {
+            background-color: #FFFFFF;
+            border: 1px solid #D3E2D9;
+            border-left: 5px solid #F27D16;
+            border-radius: 6px;
+            padding: 8px 14px;
+            margin-bottom: 14px;
+            font-size: 0.9rem;
         }
         .stButton > button[kind="primary"],
         .stFormSubmitButton > button[kind="primary"] {
@@ -56,25 +83,20 @@ st.markdown(
             border-color: #1B6B3A !important;
             color: #FFFFFF !important;
             font-weight: 600;
+            border-radius: 4px;
         }
         .stButton > button[kind="primary"]:hover,
         .stFormSubmitButton > button[kind="primary"]:hover {
             background-color: #124A28 !important;
             border-color: #124A28 !important;
         }
+        .stButton > button {
+            border-radius: 4px;
+            border-color: #B8CEC1;
+        }
         .stButton > button:hover {
             border-color: #F27D16 !important;
             color: #1B6B3A !important;
-        }
-        .fosso-banner {
-            border-left: 6px solid #F27D16;
-            background-color: #FFFFFF;
-            padding: 12px 16px;
-            border-radius: 6px;
-            margin-bottom: 12px;
-            border-top: 1px solid #E2ECE6;
-            border-right: 1px solid #E2ECE6;
-            border-bottom: 1px solid #E2ECE6;
         }
     </style>
     """,
@@ -82,540 +104,481 @@ st.markdown(
 )
 
 if "entro_erp" not in st.session_state:
-  st.session_state.entro_erp = False
+    st.session_state.entro_erp = False
+if "modulo_activo" not in st.session_state:
+    st.session_state.modulo_activo = "Orden de pedido"
 if "items_pedido" not in st.session_state:
-  st.session_state.items_pedido = []
+    st.session_state.items_pedido = []
 if "items_presupuesto" not in st.session_state:
-  st.session_state.items_presupuesto = []
+    st.session_state.items_presupuesto = []
+if "mensaje_sap" not in st.session_state:
+    st.session_state.mensaje_sap = "Listo | Conexión activa con base central"
 
 
-def actualizar_estado_pago_bd(
-    presupuesto_id: int, nuevo_estado: str, fecha_pago_val
-):
-  conn = get_connection()
-  try:
-    with conn.cursor() as cur:
-      cur.execute(
-          """
+def actualizar_estado_pago_bd(presupuesto_id: int, nuevo_estado: str, fecha_pago_val):
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
                 UPDATE presupuestos
                 SET estado_pago = %s,
                     fecha_pago = %s
                 WHERE id = %s
                 """,
-          (
-              nuevo_estado,
-              fecha_pago_val if nuevo_estado == "Cancelado" else None,
-              presupuesto_id,
-          ),
-      )
-    conn.commit()
-  finally:
-    conn.close()
+                (nuevo_estado, fecha_pago_val if nuevo_estado == "Cancelado" else None, presupuesto_id),
+            )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 # ==========================================
 # PANTALLA DE INICIO
 # ==========================================
 if not st.session_state.entro_erp:
-  col_izq, col_cen, col_der = st.columns([1, 1.5, 1])
-  with col_cen:
-    st.markdown("<br>", unsafe_allow_html=True)
-    if LOGO_PATH:
-      st.image(LOGO_PATH, use_container_width=True)
-    else:
-      st.warning(
-          "Sube tu imagen del logo al repositorio (ej. `logo_fosso.png`) para"
-          " mostrarla aquí."
-      )
-    st.markdown(
-        "<h1 style='text-align:center; color:#1B6B3A;"
-        " margin-bottom:4px;'>FOSSO - ERP (Logística)</h1>",
-        unsafe_allow_html=True,
-    )
-    st.markdown(
-        "<p style='text-align:center; color:#F27D16; font-weight:600;"
-        " margin-top:0;'>Gestión logística, órdenes de pedido y"
-        " presupuestos</p>",
-        unsafe_allow_html=True,
-    )
-    st.markdown("<br>", unsafe_allow_html=True)
-    if st.button("Ingresar al ERP", type="primary", use_container_width=True):
-      st.session_state.entro_erp = True
-      st.rerun()
-  st.stop()
+    col_izq, col_cen, col_der = st.columns([1, 1.5, 1])
+    with col_cen:
+        st.markdown("<br>", unsafe_allow_html=True)
+        if LOGO_PATH:
+            st.image(LOGO_PATH, use_container_width=True)
+        st.markdown(
+            "<h1 style='text-align:center; color:#1B6B3A; margin-bottom:4px;'>FOSSO - ERP (Logística)</h1>",
+            unsafe_allow_html=True,
+        )
+        st.markdown(
+            "<p style='text-align:center; color:#F27D16; font-weight:700; margin-top:0;'>"
+            "CONSOLA DE OPERACIONES, ÓRDENES Y PRESUPUESTOS</p>",
+            unsafe_allow_html=True,
+        )
+        st.markdown("<br>", unsafe_allow_html=True)
+        if st.button("Ingresar al ERP", type="primary", use_container_width=True):
+            st.session_state.entro_erp = True
+            st.session_state.mensaje_sap = "Sesión iniciada en FOSSO - ERP (Logística)"
+            st.rerun()
+    st.stop()
 
 
 # ==========================================
-# NAVEGACIÓN PRINCIPAL
+# BARRA LATERAL
 # ==========================================
 with st.sidebar:
-  if LOGO_PATH:
-    st.image(LOGO_PATH, use_container_width=True)
-  st.markdown(
-      "<h3 style='color:#1B6B3A;'>FOSSO - ERP (Logística)</h3>",
-      unsafe_allow_html=True,
-  )
-  modulo = st.radio("Módulos", ["Orden de pedido", "Presupuestos"])
-  st.divider()
-  if st.button("Volver a portada", use_container_width=True):
-    st.session_state.entro_erp = False
-    st.rerun()
+    if LOGO_PATH:
+        st.image(LOGO_PATH, use_container_width=True)
+    st.markdown("<h3 style='color:#1B6B3A; margin-bottom:2px;'>FOSSO ERP</h3>", unsafe_allow_html=True)
+    st.caption("Módulo Logística y Presupuestos")
+
+    seleccion_menu = st.radio(
+        "Módulos",
+        ["Orden de pedido", "Presupuestos", "Historial por semana y proveedor"],
+        index=["Orden de pedido", "Presupuestos", "Historial por semana y proveedor"].index(
+            st.session_state.modulo_activo
+        ),
+    )
+    st.session_state.modulo_activo = seleccion_menu
+
+    st.divider()
+    if st.button("Limpiar lista actual", use_container_width=True):
+        st.session_state.items_pedido = []
+        st.session_state.items_presupuesto = []
+        st.session_state.mensaje_sap = "Lista limpiada — listo para nuevo registro"
+        st.rerun()
+    if st.button("Refrescar datos", use_container_width=True):
+        st.session_state.mensaje_sap = "Datos sincronizados con la base central"
+        st.rerun()
+    if st.button("Volver a portada", use_container_width=True):
+        st.session_state.entro_erp = False
+        st.rerun()
+
+
+# ==========================================
+# ENCABEZADO SUPERIOR Y BARRA DE ESTADO
+# ==========================================
+st.markdown(
+    f"""
+    <div class='sap-topbar'>
+        <div><strong>FOSSO - ERP (LOGÍSTICA)</strong> &nbsp;|&nbsp; <span style='color:#FFD1A3;'>{st.session_state.modulo_activo.upper()}</span></div>
+        <div style='font-size:0.85rem;'>MULTI-USUARIO EN TIEMPO REAL</div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+st.markdown(
+    f"<div class='sap-statusbar'><strong>Estado:</strong> {st.session_state.mensaje_sap}</div>",
+    unsafe_allow_html=True,
+)
+
+modulo = st.session_state.modulo_activo
 
 
 # ==========================================
 # MÓDULO 1: ORDEN DE PEDIDO
 # ==========================================
 if modulo == "Orden de pedido":
-  st.markdown(
-      "<div class='fosso-banner'><h2 style='color:#1B6B3A; margin:0;'>Orden"
-      " de pedido</h2></div>",
-      unsafe_allow_html=True,
-  )
+    proveedores_hist = obtener_proveedores_pedidos()
+    catalogo = obtener_catalogo()
+    mapa_catalogo = {c["insumo"]: c for c in catalogo}
+    nombres_catalogo = list(mapa_catalogo.keys())
 
-  proveedores_hist = obtener_proveedores_pedidos()
-  catalogo = obtener_catalogo()
-  mapa_catalogo = {c["insumo"]: c for c in catalogo}
-  nombres_catalogo = list(mapa_catalogo.keys())
-
-  c1, c2, c3, c4, c5 = st.columns(5)
-  with c1:
-    modo_prov = st.selectbox(
-        "Proveedor (modo)", ["Seleccionar existente", "Escribir nuevo"]
-    )
-    if modo_prov == "Seleccionar existente" and proveedores_hist:
-      proveedor = st.selectbox("Proveedor", proveedores_hist)
-    else:
-      proveedor = st.text_input("Proveedor", placeholder="Nombre del proveedor")
-  with c2:
-    tipo_pedido = st.selectbox(
-        "Tipo de pedido / Rubro", ["General"] + RUBROS + ["Plásticos"]
-    )
-  with c3:
-    centro_costo = st.selectbox("Centro de costo", CENTROS_COSTO)
-  with c4:
-    fecha_pedido = st.date_input("Fecha de pedido", value=date.today())
-  with c5:
-    semana_abastece = st.text_input(
-        "Semana que abastece", placeholder="Ej. Semana 51"
-    )
-
-  observaciones = st.text_input(
-      "Observaciones", placeholder="Indicaciones de entrega o despacho"
-  )
-
-  if proveedor:
-    ultima_orden, ultimos_detalles = obtener_ultimo_pedido_proveedor(proveedor)
-    if ultima_orden and ultimos_detalles:
-      st.info(
-          f"Último pedido de **{proveedor}**: {ultima_orden['codigo_orden']}"
-          f" ({ultima_orden['fecha_pedido']}) — {len(ultimos_detalles)} ítems."
-      )
-      if st.button("Cargar insumos del pedido anterior para editar cantidades"):
-        st.session_state.items_pedido = [
-            {
-                "insumo": d["insumo"],
-                "unidad": d["unidad"],
-                "cantidad": float(d["cantidad"]),
-            }
-            for d in ultimos_detalles
-        ]
-        st.rerun()
-
-  st.subheader("Agregar insumo (con autocompletado histórico)")
-  col_i, col_u, col_c, col_b = st.columns([3, 1.5, 1.5, 1])
-  with col_i:
-    sugerencia_sel = st.selectbox(
-        "Buscar en historial (opcional)", [""] + nombres_catalogo
-    )
-    insumo_txt = st.text_input(
-        "Insumo",
-        value=sugerencia_sel,
-        placeholder="Escribe el insumo manualmente",
-    )
-  unidad_sug = (
-      mapa_catalogo[insumo_txt]["unidad"] if insumo_txt in mapa_catalogo else ""
-  )
-  with col_u:
-    unidad_txt = st.text_input(
-        "Unidad de medida",
-        value=unidad_sug,
-        placeholder="Ej. paqt, ciento, kg, und",
-    )
-  with col_c:
-    cantidad_txt = st.text_input("Cantidad", value="1", placeholder="Ej. 1,5 o 2")
-  with col_b:
-    st.write("")
-    st.write("")
-    if st.button("Añadir", use_container_width=True):
-      try:
-        cant_val = float(cantidad_txt.replace(",", ".").strip())
-        if insumo_txt.strip() and unidad_txt.strip() and cant_val > 0:
-          st.session_state.items_pedido.append({
-              "insumo": insumo_txt.strip(),
-              "unidad": unidad_txt.strip(),
-              "cantidad": cant_val,
-          })
-          st.rerun()
+    c1, c2, c3, c4, c5 = st.columns(5)
+    with c1:
+        modo_prov = st.selectbox("Proveedor (modo)", ["Seleccionar existente", "Escribir nuevo"])
+        if modo_prov == "Seleccionar existente" and proveedores_hist:
+            proveedor = st.selectbox("Proveedor", proveedores_hist)
         else:
-          st.warning("Completa insumo, unidad y una cantidad mayor a 0.")
-      except ValueError:
-        st.error("Cantidad inválida. Usa números como 1, 1.5 o 1,5.")
+            proveedor = st.text_input("Proveedor", placeholder="Nombre del proveedor")
+    with c2:
+        tipo_pedido = st.selectbox("Tipo de pedido / Rubro", ["General"] + RUBROS + ["Plásticos"])
+    with c3:
+        centro_costo = st.selectbox("Centro de costo", CENTROS_COSTO)
+    with c4:
+        fecha_pedido = st.date_input("Fecha de pedido", value=date.today())
+    with c5:
+        semana_abastece = st.text_input("Semana que abastece", placeholder="Ej. Semana 51")
 
-  if st.session_state.items_pedido:
-    st.caption(
-        "Puedes editar directamente insumo, unidad o cantidad en la tabla, o"
-        " eliminar filas."
-    )
-    df_edit_ped = st.data_editor(
-        pd.DataFrame(st.session_state.items_pedido),
-        num_rows="dynamic",
-        use_container_width=True,
-        key="editor_pedido",
-    )
-    st.session_state.items_pedido = df_edit_ped.dropna(
-        subset=["insumo"]
-    ).to_dict("records")
+    observaciones = st.text_input("Observaciones", placeholder="Indicaciones de entrega o despacho")
 
-    df_ped_vista = pd.DataFrame(st.session_state.items_pedido)
-    if not df_ped_vista.empty:
-      df_ped_vista["cantidad"] = df_ped_vista["cantidad"].apply(
-          lambda x: f"{float(str(x).replace(',', '.')):g}".replace(".", ",")
-      )
+    if proveedor:
+        ultima_orden, ultimos_detalles = obtener_ultimo_pedido_proveedor(proveedor)
+        if ultima_orden and ultimos_detalles:
+            st.info(
+                f"Último pedido de **{proveedor}**: {ultima_orden['codigo_orden']} "
+                f"({ultima_orden['fecha_pedido']}) — {len(ultimos_detalles)} ítems."
+            )
+            if st.button("Cargar insumos del pedido anterior para editar cantidades"):
+                st.session_state.items_pedido = [
+                    {"insumo": d["insumo"], "unidad": d["unidad"], "cantidad": float(d["cantidad"])}
+                    for d in ultimos_detalles
+                ]
+                st.session_state.mensaje_sap = f"Cargados {len(ultimos_detalles)} ítems de {ultima_orden['codigo_orden']}"
+                st.rerun()
 
-    col_g, col_l = st.columns([2, 1])
-    with col_g:
-      if st.button(
-          "Guardar orden de pedido", type="primary", use_container_width=True
-      ):
-        if (
-            not proveedor.strip()
-            or not semana_abastece.strip()
-            or df_ped_vista.empty
-        ):
-          st.error("Ingresa proveedor, semana que abastece y al menos un ítem.")
-        else:
-          items_limpios = [
-              {
-                  "insumo": str(r["insumo"]).strip(),
-                  "unidad": str(r["unidad"]).strip(),
-                  "cantidad": float(str(r["cantidad"]).replace(",", ".")),
-              }
-              for _, r in pd.DataFrame(st.session_state.items_pedido).iterrows()
-          ]
-          cod = guardar_orden_pedido(
-              proveedor=proveedor,
-              tipo_pedido=tipo_pedido,
-              centro_costo=centro_costo,
-              fecha_pedido=fecha_pedido,
-              semana_abastece=semana_abastece,
-              observaciones=observaciones,
-              items=items_limpios,
-          )
-          st.success(f"Orden de pedido **{cod}** guardada.")
-          subtitulo = (
-              f"Proveedor: {proveedor} | Centro de costo: {centro_costo} |"
-              f" Fecha: {fecha_pedido} | Semana: {semana_abastece}"
-          )
-          st.download_button(
-              "Descargar Excel (.xlsx)",
-              data=df_a_excel_bytes(df_ped_vista, "OrdenPedido"),
-              file_name=f"{cod}.xlsx",
-          )
-          st.download_button(
-              "Descargar PDF (.pdf)",
-              data=tabla_a_pdf_bytes(
-                  f"Orden de pedido - {cod}",
-                  subtitulo,
-                  df_ped_vista,
-                  False,
-                  LOGO_PATH,
-              ),
-              file_name=f"{cod}.pdf",
-          )
-          st.download_button(
-              "Descargar Imagen (.png)",
-              data=orden_a_imagen_bytes(
-                  f"Orden de pedido - {cod}", subtitulo, df_ped_vista
-              ),
-              file_name=f"{cod}.png",
-          )
-    with col_l:
-      if st.button("Limpiar lista", use_container_width=True):
-        st.session_state.items_pedido = []
-        st.rerun()
+    st.subheader("Agregar insumo (con autocompletado histórico)")
+    col_i, col_u, col_c, col_b = st.columns([3, 1.5, 1.5, 1])
+    with col_i:
+        sugerencia_sel = st.selectbox("Buscar en historial (opcional)", [""] + nombres_catalogo)
+        insumo_txt = st.text_input("Insumo", value=sugerencia_sel, placeholder="Escribe el insumo manualmente")
+    unidad_sug = mapa_catalogo[insumo_txt]["unidad"] if insumo_txt in mapa_catalogo else ""
+    with col_u:
+        unidad_txt = st.text_input("Unidad de medida", value=unidad_sug, placeholder="Ej. paqt, ciento, kg, und")
+    with col_c:
+        cantidad_txt = st.text_input("Cantidad", value="1", placeholder="Ej. 1,5 o 2")
+    with col_b:
+        st.write("")
+        st.write("")
+        if st.button("Añadir", use_container_width=True):
+            try:
+                cant_val = float(cantidad_txt.replace(",", ".").strip())
+                if insumo_txt.strip() and unidad_txt.strip() and cant_val > 0:
+                    st.session_state.items_pedido.append({
+                        "insumo": insumo_txt.strip(),
+                        "unidad": unidad_txt.strip(),
+                        "cantidad": cant_val,
+                    })
+                    st.session_state.mensaje_sap = f"Añadido: {insumo_txt.strip()}"
+                    st.rerun()
+                else:
+                    st.warning("Completa insumo, unidad y una cantidad mayor a 0.")
+            except ValueError:
+                st.error("Cantidad inválida. Usa números como 1, 1.5 o 1,5.")
+
+    if st.session_state.items_pedido:
+        st.caption("Edición directa en tabla: modifica celdas o agrega/elimina filas antes de guardar.")
+        df_edit_ped = st.data_editor(
+            pd.DataFrame(st.session_state.items_pedido),
+            num_rows="dynamic",
+            use_container_width=True,
+            key="editor_pedido",
+        )
+        st.session_state.items_pedido = df_edit_ped.dropna(subset=["insumo"]).to_dict("records")
+
+        df_ped_vista = pd.DataFrame(st.session_state.items_pedido)
+        if not df_ped_vista.empty:
+            df_ped_vista["cantidad"] = df_ped_vista["cantidad"].apply(
+                lambda x: f"{float(str(x).replace(',', '.')):g}".replace(".", ",")
+            )
+
+        btn_g, btn_l = st.columns([2, 1])
+        with btn_g:
+            if st.button("Guardar orden de pedido", type="primary", use_container_width=True):
+                if not proveedor.strip() or not semana_abastece.strip() or df_ped_vista.empty:
+                    st.error("Ingresa proveedor, semana que abastece y al menos un ítem.")
+                else:
+                    items_limpios = [
+                        {
+                            "insumo": str(r["insumo"]).strip(),
+                            "unidad": str(r["unidad"]).strip(),
+                            "cantidad": float(str(r["cantidad"]).replace(",", ".")),
+                        }
+                        for _, r in pd.DataFrame(st.session_state.items_pedido).iterrows()
+                    ]
+                    cod = guardar_orden_pedido(
+                        proveedor=proveedor,
+                        tipo_pedido=tipo_pedido,
+                        centro_costo=centro_costo,
+                        fecha_pedido=fecha_pedido,
+                        semana_abastece=semana_abastece,
+                        observaciones=observaciones,
+                        items=items_limpios,
+                    )
+                    st.session_state.mensaje_sap = f"Orden {cod} guardada correctamente"
+                    st.success(f"Orden de pedido **{cod}** guardada.")
+                    subtitulo = (
+                        f"Proveedor: {proveedor} | Centro de costo: {centro_costo} | "
+                        f"Fecha: {fecha_pedido} | Semana: {semana_abastece}"
+                    )
+                    d1, d2, d3 = st.columns(3)
+                    with d1:
+                        st.download_button(
+                            "Descargar Excel (.xlsx)",
+                            data=df_a_excel_bytes(df_ped_vista, "OrdenPedido"),
+                            file_name=f"{cod}.xlsx",
+                            use_container_width=True,
+                        )
+                    with d2:
+                        st.download_button(
+                            "Descargar PDF (.pdf)",
+                            data=tabla_a_pdf_bytes(f"Orden de pedido - {cod}", subtitulo, df_ped_vista, False, LOGO_PATH),
+                            file_name=f"{cod}.pdf",
+                            use_container_width=True,
+                        )
+                    with d3:
+                        st.download_button(
+                            "Descargar Imagen (.png)",
+                            data=orden_a_imagen_bytes(f"Orden de pedido - {cod}", subtitulo, df_ped_vista),
+                            file_name=f"{cod}.png",
+                            use_container_width=True,
+                        )
+        with btn_l:
+            if st.button("Limpiar orden", use_container_width=True):
+                st.session_state.items_pedido = []
+                st.session_state.mensaje_sap = "Lista de orden limpiada"
+                st.rerun()
 
 
 # ==========================================
 # MÓDULO 2: PRESUPUESTOS
 # ==========================================
 elif modulo == "Presupuestos":
-  st.markdown(
-      "<div class='fosso-banner'><h2 style='color:#1B6B3A;"
-      " margin:0;'>Presupuestos</h2></div>",
-      unsafe_allow_html=True,
-  )
+    catalogo = obtener_catalogo()
+    mapa_cat_pres = {c["insumo"]: c for c in catalogo}
+    nombres_cat_pres = list(mapa_cat_pres.keys())
+    todos_proveedores = list(dict.fromkeys(PROVEEDORES_MAESTROS + obtener_proveedores_pedidos()))
 
-  catalogo = obtener_catalogo()
-  mapa_cat_pres = {c["insumo"]: c for c in catalogo}
-  nombres_cat_pres = list(mapa_cat_pres.keys())
-  todos_proveedores = list(
-      dict.fromkeys(PROVEEDORES_MAESTROS + obtener_proveedores_pedidos())
-  )
+    st.subheader("1. Datos generales (Fechas, Pago, Centro de Costo y Proveedor)")
+    p1, p2, p3, p4 = st.columns(4)
+    with p1:
+        semana_pres = st.text_input("Semana que abastece", placeholder="Ej. Semana 51")
+        fecha_pedido_p = st.date_input("Fecha de pedido", value=date.today(), key="fp_pres")
+    with p2:
+        estado_pago = st.selectbox("Estado de pago", ESTADOS_PAGO)
+        fecha_pago_p = st.date_input("Fecha de pago", value=date.today())
+    with p3:
+        metodo_pago = st.selectbox("Método de pago", METODOS_PAGO)
+        numero_factura = st.text_input("Número de factura", placeholder="Ej. FA16-01905659")
+    with p4:
+        centro_costo_p = st.selectbox("Centro de costo", CENTROS_COSTO, key="cc_pres")
+        modo_prov_p = st.selectbox("Proveedor (modo)", ["Seleccionar de lista", "Escribir otro"])
+        if modo_prov_p == "Seleccionar de lista":
+            proveedor_p = st.selectbox("Proveedor", todos_proveedores, key="prov_sel")
+        else:
+            proveedor_p = st.text_input("Proveedor", placeholder="Nombre del proveedor", key="prov_txt")
 
-  st.subheader("1. Datos generales, fechas y estado de pago")
-  p1, p2, p3, p4 = st.columns(4)
-  with p1:
-    semana_pres = st.text_input(
-        "Semana que abastece", placeholder="Ej. Semana 51"
+    st.divider()
+    st.subheader("2. Analizar factura con IA (Foto o PDF)")
+    archivo_subido = st.file_uploader("Sube foto o PDF de la factura", type=["png", "jpg", "jpeg", "pdf"])
+    if archivo_subido and st.button("Analizar factura con IA y transcribir ítems", type="primary"):
+        mime = archivo_subido.type or "image/jpeg"
+        try:
+            with st.spinner("Analizando factura y cruzando con insumos históricos..."):
+                resultado = analizar_factura_con_ia(archivo_subido.getvalue(), mime, catalogo)
+            nuevos = []
+            for it in resultado.get("items", []):
+                rubro_det = it.get("rubro_sugerido") if it.get("rubro_sugerido") in RUBROS else "Insumos menores"
+                cant = float(it.get("cantidad") or 1)
+                prec = float(it.get("precio") or 0)
+                desc = float(it.get("descuento") or 0)
+                nuevos.append({
+                    "proveedor": proveedor_p or resultado.get("proveedor_detectado", ""),
+                    "insumo": it.get("insumo", ""),
+                    "unidad": it.get("unidad", "und"),
+                    "cantidad": cant,
+                    "precio": prec,
+                    "descuento": desc,
+                    "rubro": rubro_det,
+                    "clasificacion_eerr": obtener_eerr(rubro_det),
+                    "total": round((cant * prec) - desc, 2),
+                })
+            st.session_state.items_presupuesto.extend(nuevos)
+            st.session_state.mensaje_sap = f"IA extrajo {len(nuevos)} ítems de la factura"
+            st.success(f"Se transcribieron {len(nuevos)} ítems. Edítalos abajo y guarda.")
+        except Exception as e:
+            st.session_state.mensaje_sap = "Error en análisis IA de factura"
+            st.error(str(e))
+
+    st.subheader("3. Ítems del presupuesto (edición rápida)")
+    r1, r2, r3, r4, r5, r6 = st.columns([2.5, 1.2, 1.2, 1.3, 1.3, 2])
+    with r1:
+        ins_hist = st.selectbox("Autocompletar insumo histórico", [""] + nombres_cat_pres)
+        ins_p = st.text_input("Insumo", value=ins_hist, key="ins_p_input")
+    dato_hist = mapa_cat_pres.get(ins_p, {})
+    with r2:
+        und_p = st.text_input("Unidad", value=dato_hist.get("unidad", "und"), key="und_p_input")
+    with r3:
+        cant_p = st.number_input("Cantidad", min_value=0.0, value=1.0, step=0.5)
+    with r4:
+        prec_p = st.number_input("Precio", min_value=0.0, value=float(dato_hist.get("ultimo_precio") or 0.0), step=0.5)
+    with r5:
+        desc_p = st.number_input("Descuento", min_value=0.0, value=0.0, step=0.5)
+    with r6:
+        rub_def = dato_hist.get("rubro") if dato_hist.get("rubro") in RUBROS else "Verduras y frutas"
+        rub_p = st.selectbox("Rubro", RUBROS, index=RUBROS.index(rub_def))
+        eerr_p = obtener_eerr(rub_p)
+        st.caption(f"Clasificación EERR: **{eerr_p}**")
+
+    if st.button("Añadir ítem al presupuesto"):
+        if ins_p.strip():
+            st.session_state.items_presupuesto.append({
+                "proveedor": proveedor_p.strip(),
+                "insumo": ins_p.strip(),
+                "unidad": und_p.strip(),
+                "cantidad": float(cant_p),
+                "precio": float(prec_p),
+                "descuento": float(desc_p),
+                "rubro": rub_p,
+                "clasificacion_eerr": eerr_p,
+                "total": round((float(cant_p) * float(prec_p)) - float(desc_p), 2),
+            })
+            st.rerun()
+
+    if st.session_state.items_presupuesto:
+        df_edit = st.data_editor(
+            pd.DataFrame(st.session_state.items_presupuesto),
+            num_rows="dynamic",
+            use_container_width=True,
+            key="editor_presupuesto",
+        )
+        pg_col, pl_col = st.columns([2, 1])
+        with pg_col:
+            if st.button("Guardar presupuesto en base central", type="primary", use_container_width=True):
+                filas_a_guardar = []
+                for _, row in df_edit.dropna(subset=["insumo"]).iterrows():
+                    rub_actual = row["rubro"] if row["rubro"] in RUBROS else "Insumos menores"
+                    filas_a_guardar.append({
+                        "semana_abastece": semana_pres.strip() or "Sin semana",
+                        "fecha_pedido": fecha_pedido_p,
+                        "fecha_pago": fecha_pago_p if estado_pago == "Cancelado" else None,
+                        "estado_pago": estado_pago,
+                        "metodo_pago": metodo_pago,
+                        "numero_factura": numero_factura.strip(),
+                        "centro_costo": centro_costo_p,
+                        "rubro": rub_actual,
+                        "proveedor": str(row.get("proveedor") or proveedor_p).strip(),
+                        "insumo": str(row["insumo"]).strip(),
+                        "unidad": str(row["unidad"]).strip(),
+                        "cantidad": float(row["cantidad"]),
+                        "precio": float(row["precio"]),
+                        "descuento": float(row.get("descuento") or 0),
+                        "archivo_factura_url": archivo_subido.name if archivo_subido else None,
+                    })
+                guardar_presupuesto_filas(filas_a_guardar)
+                st.session_state.items_presupuesto = []
+                st.session_state.mensaje_sap = "Presupuesto guardado y catálogo actualizado"
+                st.success("Presupuesto guardado y catálogo retroalimentado.")
+                st.rerun()
+        with pl_col:
+            if st.button("Limpiar presupuesto", use_container_width=True):
+                st.session_state.items_presupuesto = []
+                st.session_state.mensaje_sap = "Lista de presupuesto limpiada"
+                st.rerun()
+
+
+# ==========================================
+# MÓDULO 3: HISTORIAL POR SEMANA Y PROVEEDOR
+# ==========================================
+elif modulo == "Historial por semana y proveedor":
+    todos_proveedores = list(dict.fromkeys(PROVEEDORES_MAESTROS + obtener_proveedores_pedidos()))
+    semanas_bd = obtener_semanas_presupuestos()
+
+    st.subheader("Consulta por semana y proveedor (formato reporte / Excel)")
+    f1, f2, f3, f4, f5 = st.columns(5)
+    with f1:
+        f_sem = st.selectbox("Semana que abastece", ["Todas"] + semanas_bd)
+    with f2:
+        f_prov = st.selectbox("Proveedor", ["Todos"] + todos_proveedores)
+    with f3:
+        f_cc = st.selectbox("Centro de costo", ["Todos"] + CENTROS_COSTO)
+    with f4:
+        f_mp = st.selectbox("Método de pago", ["Todos"] + METODOS_PAGO)
+    with f5:
+        f_ep = st.selectbox("Estado de pago", ["Todos"] + ESTADOS_PAGO)
+
+    registros = consultar_presupuestos(
+        semana=f_sem,
+        proveedor=f_prov,
+        centro_costo=f_cc,
+        metodo_pago=f_mp,
+        estado_pago=f_ep,
     )
-    fecha_pedido_p = st.date_input(
-        "Fecha de pedido", value=date.today(), key="fp_pres"
-    )
-  with p2:
-    estado_pago = st.selectbox("Estado de pago", ESTADOS_PAGO)
-    fecha_pago_p = st.date_input("Fecha de pago", value=date.today())
-  with p3:
-    metodo_pago = st.selectbox("Método de pago", METODOS_PAGO)
-    numero_factura = st.text_input(
-        "Número de factura", placeholder="Ej. FA16-01905659"
-    )
-  with p4:
-    centro_costo_p = st.selectbox(
-        "Centro de costo", CENTROS_COSTO, key="cc_pres"
-    )
-    modo_prov_p = st.selectbox(
-        "Proveedor (modo)", ["Seleccionar de lista", "Escribir otro"]
-    )
-    if modo_prov_p == "Seleccionar de lista":
-      proveedor_p = st.selectbox("Proveedor", todos_proveedores, key="prov_sel")
+
+    if registros:
+        df_reg = pd.DataFrame(registros)
+        st.dataframe(df_reg, use_container_width=True, hide_index=True)
+
+        with st.expander("Actualizar estado de pago de un registro"):
+            ids_disp = df_reg["id"].tolist()
+            id_sel = st.selectbox("ID de registro", ids_disp)
+            nuevo_est = st.selectbox("Nuevo estado de pago", ESTADOS_PAGO)
+            nueva_fp = st.date_input("Fecha de pago (si pasa a Cancelado)", value=date.today(), key="fp_upd_hist")
+            if st.button("Actualizar estado de pago"):
+                actualizar_estado_pago_bd(int(id_sel), nuevo_est, nueva_fp)
+                st.session_state.mensaje_sap = f"Estado de pago actualizado para ID {id_sel}"
+                st.success("Estado de pago actualizado.")
+                st.rerun()
+
+        rubro_export = str(df_reg["rubro"].iloc[0]).upper() if "rubro" in df_reg and not df_reg.empty else "PRESUPUESTO"
+        col_prov_export = f_prov if f_prov != "Todos" else "PROVEEDOR"
+
+        excel_formato_fosso = presupuesto_a_excel_formato_fosso(
+            df_presupuesto=df_reg,
+            rubro_titulo=rubro_export,
+            columna_proveedor=col_prov_export,
+            sheet_name="Presupuesto_FOSSO",
+        )
+
+        e1, e2, e3 = st.columns(3)
+        with e1:
+            st.download_button(
+                "Descargar Excel formato FOSSO (.xlsx)",
+                data=excel_formato_fosso,
+                file_name=f"presupuesto_{col_prov_export}_{f_sem}".replace(" ", "_") + ".xlsx",
+                type="primary",
+                use_container_width=True,
+            )
+        with e2:
+            st.download_button(
+                "Exportar tabla completa a Excel (.xlsx)",
+                data=df_a_excel_bytes(df_reg, "Presupuestos_Full"),
+                file_name="presupuestos_fosso_completo.xlsx",
+                use_container_width=True,
+            )
+        with e3:
+            st.download_button(
+                "Exportar presupuestos a PDF (.pdf)",
+                data=tabla_a_pdf_bytes(
+                    "Reporte de presupuestos - FOSSO",
+                    f"Semana: {f_sem} | Proveedor: {f_prov}",
+                    df_reg[[
+                        "semana_abastece", "proveedor", "insumo", "unidad", "cantidad",
+                        "precio", "descuento", "total", "estado_pago", "metodo_pago",
+                        "centro_costo", "rubro", "clasificacion_eerr",
+                    ]],
+                    True,
+                    LOGO_PATH,
+                ),
+                file_name="presupuestos_fosso.pdf",
+                use_container_width=True,
+            )
     else:
-      proveedor_p = st.text_input(
-          "Proveedor", placeholder="Nombre del proveedor", key="prov_txt"
-      )
-
-  st.divider()
-  st.subheader("2. Analizar factura con IA (Foto o PDF) y cruzar con historial")
-  archivo_subido = st.file_uploader(
-      "Sube foto o PDF de la factura", type=["png", "jpg", "jpeg", "pdf"]
-  )
-  if archivo_subido and st.button("Analizar factura con IA y transcribir ítems"):
-    mime = archivo_subido.type or "image/jpeg"
-    try:
-      with st.spinner(
-          "Analizando factura y cruzando con insumos históricos..."
-      ):
-        resultado = analizar_factura_con_ia(
-            archivo_subido.getvalue(), mime, catalogo
-        )
-      nuevos = []
-      for it in resultado.get("items", []):
-        rubro_det = (
-            it.get("rubro_sugerido")
-            if it.get("rubro_sugerido") in RUBROS
-            else "Insumos menores"
-        )
-        cant = float(it.get("cantidad") or 1)
-        prec = float(it.get("precio") or 0)
-        desc = float(it.get("descuento") or 0)
-        nuevos.append({
-            "proveedor": proveedor_p
-            or resultado.get("proveedor_detectado", ""),
-            "insumo": it.get("insumo", ""),
-            "unidad": it.get("unidad", "und"),
-            "cantidad": cant,
-            "precio": prec,
-            "descuento": desc,
-            "rubro": rubro_det,
-            "clasificacion_eerr": obtener_eerr(rubro_det),
-            "total": round((cant * prec) - desc, 2),
-        })
-      st.session_state.items_presupuesto.extend(nuevos)
-      st.success(
-          f"Se transcribieron {len(nuevos)} ítems. Edítalos abajo y guarda."
-      )
-    except Exception as e:
-      st.error(str(e))
-
-  st.subheader("3. Agregar o editar ítems del presupuesto")
-  r1, r2, r3, r4, r5, r6 = st.columns([2.5, 1.2, 1.2, 1.3, 1.3, 2])
-  with r1:
-    ins_hist = st.selectbox(
-        "Autocompletar insumo histórico", [""] + nombres_cat_pres
-    )
-    ins_p = st.text_input("Insumo", value=ins_hist, key="ins_p_input")
-  dato_hist = mapa_cat_pres.get(ins_p, {})
-  with r2:
-    und_p = st.text_input(
-        "Unidad", value=dato_hist.get("unidad", "und"), key="und_p_input"
-    )
-  with r3:
-    cant_p = st.number_input("Cantidad", min_value=0.0, value=1.0, step=0.5)
-  with r4:
-    prec_p = st.number_input(
-        "Precio",
-        min_value=0.0,
-        value=float(dato_hist.get("ultimo_precio") or 0.0),
-        step=0.5,
-    )
-  with r5:
-    desc_p = st.number_input("Descuento", min_value=0.0, value=0.0, step=0.5)
-  with r6:
-    rub_def = (
-        dato_hist.get("rubro")
-        if dato_hist.get("rubro") in RUBROS
-        else "Verduras y frutas"
-    )
-    rub_p = st.selectbox("Rubro", RUBROS, index=RUBROS.index(rub_def))
-    eerr_p = obtener_eerr(rub_p)
-    st.caption(f"Clasificación de EERR: **{eerr_p}**")
-
-  if st.button("Añadir ítem al presupuesto"):
-    if ins_p.strip():
-      st.session_state.items_presupuesto.append({
-          "proveedor": proveedor_p.strip(),
-          "insumo": ins_p.strip(),
-          "unidad": und_p.strip(),
-          "cantidad": float(cant_p),
-          "precio": float(prec_p),
-          "descuento": float(desc_p),
-          "rubro": rub_p,
-          "clasificacion_eerr": eerr_p,
-          "total": round((float(cant_p) * float(prec_p)) - float(desc_p), 2),
-      })
-      st.rerun()
-
-  if st.session_state.items_presupuesto:
-    df_edit = st.data_editor(
-        pd.DataFrame(st.session_state.items_presupuesto),
-        num_rows="dynamic",
-        use_container_width=True,
-        key="editor_presupuesto",
-    )
-    if st.button(
-        "Guardar presupuesto en base central",
-        type="primary",
-        use_container_width=True,
-    ):
-      filas_a_guardar = []
-      for _, row in df_edit.dropna(subset=["insumo"]).iterrows():
-        rub_actual = (
-            row["rubro"] if row["rubro"] in RUBROS else "Insumos menores"
-        )
-        filas_a_guardar.append({
-            "semana_abastece": semana_pres.strip() or "Sin semana",
-            "fecha_pedido": fecha_pedido_p,
-            "fecha_pago": fecha_pago_p if estado_pago == "Cancelado" else None,
-            "estado_pago": estado_pago,
-            "metodo_pago": metodo_pago,
-            "numero_factura": numero_factura.strip(),
-            "centro_costo": centro_costo_p,
-            "rubro": rub_actual,
-            "proveedor": str(row.get("proveedor") or proveedor_p).strip(),
-            "insumo": str(row["insumo"]).strip(),
-            "unidad": str(row["unidad"]).strip(),
-            "cantidad": float(row["cantidad"]),
-            "precio": float(row["precio"]),
-            "descuento": float(row.get("descuento") or 0),
-            "archivo_factura_url": (
-                archivo_subido.name if archivo_subido else None
-            ),
-        })
-      guardar_presupuesto_filas(filas_a_guardar)
-      st.session_state.items_presupuesto = []
-      st.success("Presupuesto guardado y catálogo retroalimentado.")
-      st.rerun()
-
-  st.divider()
-  st.subheader(
-      "4. Historial por semana y proveedor, actualización de pago y exportación"
-  )
-  semanas_bd = obtener_semanas_presupuestos()
-  f1, f2, f3, f4, f5 = st.columns(5)
-  with f1:
-    f_sem = st.selectbox("Semana que abastece", ["Todas"] + semanas_bd)
-  with f2:
-    f_prov = st.selectbox("Proveedor", ["Todos"] + todos_proveedores)
-  with f3:
-    f_cc = st.selectbox("Centro de costo", ["Todos"] + CENTROS_COSTO)
-  with f4:
-    f_mp = st.selectbox("Método de pago", ["Todos"] + METODOS_PAGO)
-  with f5:
-    f_ep = st.selectbox("Estado de pago", ["Todos"] + ESTADOS_PAGO)
-
-  registros = consultar_presupuestos(
-      semana=f_sem,
-      proveedor=f_prov,
-      centro_costo=f_cc,
-      metodo_pago=f_mp,
-      estado_pago=f_ep,
-  )
-  if registros:
-    df_reg = pd.DataFrame(registros)
-    st.dataframe(df_reg, use_container_width=True, hide_index=True)
-
-    with st.expander("Actualizar estado de pago de un registro existente"):
-      ids_disp = df_reg["id"].tolist()
-      id_sel = st.selectbox("ID de registro", ids_disp)
-      nuevo_est = st.selectbox("Nuevo estado de pago", ESTADOS_PAGO)
-      nueva_fp = st.date_input(
-          "Fecha de pago (si pasa a Cancelado)", value=date.today(), key="fp_upd"
-      )
-      if st.button("Actualizar estado de pago"):
-        actualizar_estado_pago_bd(int(id_sel), nuevo_est, nueva_fp)
-        st.success("Estado de pago actualizado.")
-        st.rerun()
-
-    rubro_export = (
-        str(df_reg["rubro"].iloc[0]).upper()
-        if "rubro" in df_reg and not df_reg.empty
-        else "PRESUPUESTO"
-    )
-    col_prov_export = f_prov if f_prov != "Todos" else "PROVEEDOR"
-
-    excel_formato_fosso = presupuesto_a_excel_formato_fosso(
-        df_presupuesto=df_reg,
-        rubro_titulo=rubro_export,
-        columna_proveedor=col_prov_export,
-        sheet_name="Presupuesto_FOSSO",
-    )
-    st.download_button(
-        "Descargar Excel formato FOSSO (.xlsx)",
-        data=excel_formato_fosso,
-        file_name=(
-            f"presupuesto_{col_prov_export}_{f_sem}".replace(" ", "_")
-            + ".xlsx"
-        ),
-        type="primary",
-    )
-    st.download_button(
-        "Exportar tabla completa a Excel (.xlsx)",
-        data=df_a_excel_bytes(df_reg, "Presupuestos_Full"),
-        file_name="presupuestos_fosso_completo.xlsx",
-    )
-    st.download_button(
-        "Exportar presupuestos a PDF (.pdf)",
-        data=tabla_a_pdf_bytes(
-            "Reporte de presupuestos - FOSSO",
-            f"Semana: {f_sem} | Proveedor: {f_prov}",
-            df_reg[[
-                "semana_abastece",
-                "proveedor",
-                "insumo",
-                "unidad",
-                "cantidad",
-                "precio",
-                "descuento",
-                "total",
-                "estado_pago",
-                "metodo_pago",
-                "centro_costo",
-                "rubro",
-                "clasificacion_eerr",
-            ]],
-            True,
-            LOGO_PATH,
-        ),
-        file_name="presupuestos_fosso.pdf",
-    )
-  else:
-    st.info("No hay presupuestos registrados con ese filtro.")
+        st.info("No hay presupuestos registrados con ese filtro.")
