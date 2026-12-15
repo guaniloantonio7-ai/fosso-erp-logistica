@@ -10,14 +10,14 @@ from db import (
     ESTADOS_PAGO,
     RUBROS,
     obtener_eerr,
-    obtener_catalogo,
+    obtener_catalogo as _obtener_catalogo_bd,
     cargar_catalogo_masivo,
-    obtener_proveedores_pedidos,
+    obtener_proveedores_pedidos as _obtener_proveedores_bd,
     obtener_ultimo_pedido_proveedor,
     guardar_orden_pedido,
     guardar_presupuesto_filas,
-    consultar_presupuestos,
-    obtener_semanas_presupuestos,
+    consultar_presupuestos as _consultar_presupuestos_bd,
+    obtener_semanas_presupuestos as _obtener_semanas_bd,
     get_connection,
     eliminar_proveedor_bd,
     eliminar_presupuesto_por_id,
@@ -51,6 +51,41 @@ def localizar_logo() -> str | None:
 
 LOGO_PATH = localizar_logo()
 
+
+@st.cache_data(ttl=120, show_spinner=False)
+def get_catalogo_cached():
+    return _obtener_catalogo_bd()
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def get_proveedores_cached():
+    return _obtener_proveedores_bd()
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def get_semanas_cached():
+    return _obtener_semanas_bd()
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def get_presupuestos_cached(semana, proveedor, centro_costo, metodo_pago, estado_pago):
+    return _consultar_presupuestos_bd(
+        semana=semana,
+        proveedor=proveedor,
+        centro_costo=centro_costo,
+        metodo_pago=metodo_pago,
+        estado_pago=estado_pago,
+    )
+
+
+def limpiar_caches_bd():
+    get_catalogo_cached.clear()
+    get_proveedores_cached.clear()
+    get_semanas_cached.clear()
+    get_presupuestos_cached.clear()
+
+
+# Estilo corporativo FOSSO + transición suave sin parpadeo brusco
 st.markdown(
     """
     <style>
@@ -61,13 +96,20 @@ st.markdown(
             background-color: #E9F2EC;
             border-right: 2px solid #C7DDD0;
         }
+        /* Reduce el efecto translucido/apagado durante re-cálculos rápidos */
+        [data-testid="stAppViewBlockContainer"] {
+            transition: opacity 0.08s ease-in-out !important;
+        }
+        .stElementContainer, [data-testid="stVerticalBlock"] {
+            opacity: 1 !important;
+        }
         .sap-topbar {
             background: linear-gradient(90deg, #1B6B3A 0%, #14532D 100%);
             color: #FFFFFF;
             padding: 10px 16px;
             border-radius: 6px;
             border-bottom: 3px solid #F27D16;
-            margin-bottom: 12px;
+            margin-bottom: 10px;
             display: flex;
             justify-content: space-between;
             align-items: center;
@@ -77,8 +119,8 @@ st.markdown(
             border: 1px solid #D3E2D9;
             border-left: 5px solid #F27D16;
             border-radius: 6px;
-            padding: 8px 14px;
-            margin-bottom: 14px;
+            padding: 7px 14px;
+            margin-bottom: 12px;
             font-size: 0.9rem;
         }
         .stButton > button[kind="primary"],
@@ -214,6 +256,7 @@ with st.sidebar:
         st.session_state.mensaje_sap = "Lista limpiada — listo para nuevo registro"
         st.rerun()
     if st.button("Refrescar datos", use_container_width=True):
+        limpiar_caches_bd()
         st.session_state.mensaje_sap = "Datos sincronizados con la base central"
         st.rerun()
     if st.button("Volver a portada", use_container_width=True):
@@ -246,8 +289,8 @@ modulo = st.session_state.modulo_activo
 # MÓDULO 1: ORDEN DE PEDIDO
 # ==========================================
 if modulo == "Orden de pedido":
-    proveedores_hist = obtener_proveedores_pedidos()
-    catalogo = obtener_catalogo()
+    proveedores_hist = get_proveedores_cached()
+    catalogo = get_catalogo_cached()
     mapa_catalogo = {c["insumo"]: c for c in catalogo}
     nombres_catalogo = list(mapa_catalogo.keys())
 
@@ -277,35 +320,21 @@ if modulo == "Orden de pedido":
 
     observaciones = st.text_input("Observaciones", placeholder="Indicaciones de entrega o despacho")
 
-    if proveedor:
-        ultima_orden, ultimos_detalles = obtener_ultimo_pedido_proveedor(proveedor)
-        if ultima_orden and ultimos_detalles:
-            st.info(
-                f"Último pedido de **{proveedor}**: {ultima_orden['codigo_orden']} "
-                f"({ultima_orden['fecha_pedido']}) — {len(ultimos_detalles)} ítems."
-            )
-            if st.button("Cargar insumos del pedido anterior para editar cantidades"):
-                st.session_state.items_pedido = [
-                    {"insumo": d["insumo"], "unidad": d["unidad"], "cantidad": float(d["cantidad"])}
-                    for d in ultimos_detalles
-                ]
-                st.session_state.mensaje_sap = f"Cargados {len(ultimos_detalles)} ítems de {ultima_orden['codigo_orden']}"
-                st.rerun()
-
+    # Fila compacta y unida para seleccionar/agregar insumos sin recargar la página entera
     st.markdown("**Seleccionar o agregar insumo**")
     f_hist, f_ins, f_und, f_cnt, f_btn = st.columns([2.2, 2.3, 1.2, 1.1, 1.0])
     with f_hist:
-        sugerencia_sel = st.selectbox("Lista de insumos", [""] + nombres_catalogo)
+        sugerencia_sel = st.selectbox("Lista de insumos", [""] + nombres_catalogo, key="sel_ins_ord")
     with f_ins:
-        insumo_txt = st.text_input("Insumo", value=sugerencia_sel, placeholder="Elige o escribe insumo")
+        insumo_txt = st.text_input("Insumo", value=sugerencia_sel, placeholder="Elige o escribe insumo", key="txt_ins_ord")
     unidad_sug = mapa_catalogo[insumo_txt]["unidad"] if insumo_txt in mapa_catalogo else ""
     with f_und:
-        unidad_txt = st.text_input("Unidad", value=unidad_sug, placeholder="paqt, kg, und")
+        unidad_txt = st.text_input("Unidad", value=unidad_sug, placeholder="paqt, kg, und", key="txt_und_ord")
     with f_cnt:
-        cantidad_txt = st.text_input("Cantidad", value="1", placeholder="1,5 o 2")
+        cantidad_txt = st.text_input("Cantidad", value="1", placeholder="1,5 o 2", key="txt_cnt_ord")
     with f_btn:
         st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
-        if st.button("Añadir", type="primary", use_container_width=True):
+        if st.button("Añadir", type="primary", use_container_width=True, key="btn_add_ord"):
             try:
                 cant_val = float(cantidad_txt.replace(",", ".").strip())
                 if insumo_txt.strip() and unidad_txt.strip() and cant_val > 0:
@@ -315,7 +344,6 @@ if modulo == "Orden de pedido":
                         "cantidad": cant_val,
                     })
                     st.session_state.mensaje_sap = f"Añadido: {insumo_txt.strip()}"
-                    st.rerun()
                 else:
                     st.warning("Completa insumo, unidad y cantidad > 0.")
             except ValueError:
@@ -357,6 +385,7 @@ if modulo == "Orden de pedido":
                                 st.session_state.items_pedido.append({"insumo": nom, "unidad": und, "cantidad": cnt_val})
 
                     total_cat = cargar_catalogo_masivo(filas_cat)
+                    limpiar_caches_bd()
                     st.session_state.mensaje_sap = f"Se cargaron {total_cat} insumos al catálogo"
                     st.success(f"Se importaron **{total_cat}** insumos al historial/catálogo.")
                     st.rerun()
@@ -389,6 +418,7 @@ if modulo == "Orden de pedido":
                         except ValueError:
                             pass
                 n_cat = cargar_catalogo_masivo(filas_cat)
+                limpiar_caches_bd()
                 st.session_state.mensaje_sap = f"Cargados {n_cat} insumos al catálogo ({agregados_ord} a la orden)"
                 st.success(f"Se guardaron **{n_cat}** insumos y se añadieron **{agregados_ord}** a la orden.")
                 st.rerun()
@@ -432,6 +462,7 @@ if modulo == "Orden de pedido":
                         observaciones=observaciones,
                         items=items_limpios,
                     )
+                    limpiar_caches_bd()
                     st.session_state.mensaje_sap = f"Orden {cod} guardada correctamente"
                     st.success(f"Orden de pedido **{cod}** guardada.")
                     subtitulo = (
@@ -472,10 +503,10 @@ if modulo == "Orden de pedido":
 # MÓDULO 2: PRESUPUESTOS
 # ==========================================
 elif modulo == "Presupuestos":
-    catalogo = obtener_catalogo()
+    catalogo = get_catalogo_cached()
     mapa_cat_pres = {c["insumo"]: c for c in catalogo}
     nombres_cat_pres = list(mapa_cat_pres.keys())
-    todos_proveedores = list(dict.fromkeys(PROVEEDORES_MAESTROS + obtener_proveedores_pedidos()))
+    todos_proveedores = list(dict.fromkeys(PROVEEDORES_MAESTROS + get_proveedores_cached()))
 
     st.subheader("1. Datos generales (Fechas, Pago, Fundo / Centro de Costo y Proveedor)")
     p1, p2, p3, p4 = st.columns(4)
@@ -547,8 +578,7 @@ elif modulo == "Presupuestos":
         with e_c3:
             fac_ed = st.text_input("N° de factura (editable)", value=numero_factura, placeholder="Ej. FA16-01905659", key="fac_ed_ia")
         with e_c4:
-            st.write("")
-            st.write("")
+            st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
             if st.button("Aplicar a todos los ítems", use_container_width=True):
                 st.session_state.ia_semana = sem_ed.strip()
                 st.session_state.ia_proveedor = prov_ed.strip()
@@ -566,7 +596,7 @@ elif modulo == "Presupuestos":
     st.subheader("3. Ítems del presupuesto (edición rápida)")
     r1, r2, r3, r4, r5, r6 = st.columns([2.5, 1.2, 1.2, 1.3, 1.3, 2])
     with r1:
-        ins_hist = st.selectbox("Seleccionar insumo de lista", [""] + nombres_cat_pres)
+        ins_hist = st.selectbox("Seleccionar insumo de lista", [""] + nombres_cat_pres, key="sel_ins_pres")
         ins_p = st.text_input("Insumo", value=ins_hist, key="ins_p_input")
     dato_hist = mapa_cat_pres.get(ins_p, {})
     with r2:
@@ -598,7 +628,6 @@ elif modulo == "Presupuestos":
                 "clasificacion_eerr": eerr_p,
                 "total": round((float(cant_p) * float(prec_p)) - float(desc_p), 2),
             })
-            st.rerun()
 
     if st.session_state.items_presupuesto:
         df_edit = st.data_editor(
@@ -634,6 +663,7 @@ elif modulo == "Presupuestos":
                         "archivo_factura_url": archivo_subido.name if archivo_subido else None,
                     })
                 guardar_presupuesto_filas(filas_a_guardar)
+                limpiar_caches_bd()
                 st.session_state.items_presupuesto = []
                 st.session_state.ia_semana = ""
                 st.session_state.ia_proveedor = ""
@@ -655,8 +685,8 @@ elif modulo == "Presupuestos":
 # MÓDULO 3: PANEL TIPO EXCEL (SEMANA / FUNDO / PROVEEDOR)
 # ==========================================
 elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
-    todos_proveedores = list(dict.fromkeys(PROVEEDORES_MAESTROS + obtener_proveedores_pedidos()))
-    semanas_bd = obtener_semanas_presupuestos()
+    todos_proveedores = list(dict.fromkeys(PROVEEDORES_MAESTROS + get_proveedores_cached()))
+    semanas_bd = get_semanas_cached()
 
     st.subheader("Panel de monitoreo tipo Excel — Presupuestos por Semana, Fundo y Proveedor")
 
@@ -672,7 +702,7 @@ elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
     with f5:
         f_ep = st.selectbox("Estado de pago", ["Todos"] + ESTADOS_PAGO)
 
-    registros = consultar_presupuestos(
+    registros = get_presupuestos_cached(
         semana=f_sem,
         proveedor=f_prov,
         centro_costo=f_cc,
@@ -731,6 +761,7 @@ elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
             nueva_fp = st.date_input("Fecha de pago (si pasa a Cancelado)", value=date.today(), key="fp_upd_panel")
             if st.button("Actualizar estado de pago"):
                 actualizar_estado_pago_bd(int(id_sel), nuevo_est, nueva_fp)
+                limpiar_caches_bd()
                 st.session_state.mensaje_sap = f"Estado de pago actualizado para ID {id_sel}"
                 st.success("Estado de pago actualizado.")
                 st.rerun()
@@ -749,6 +780,7 @@ elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
                 if st.button("Eliminar registro", key="btn_del_id"):
                     if conf_id:
                         eliminar_presupuesto_por_id(int(id_del))
+                        limpiar_caches_bd()
                         st.session_state.mensaje_sap = f"Registro de presupuesto #{id_del} eliminado"
                         st.success(f"Registro #{id_del} eliminado.")
                         st.rerun()
@@ -762,6 +794,7 @@ elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
                 if st.button("Eliminar lista / semana", type="primary", key="btn_del_sem"):
                     if conf_sem:
                         eliminar_presupuestos_por_semana(sem_del, prov_sem_del)
+                        limpiar_caches_bd()
                         st.session_state.mensaje_sap = f"Lista eliminada: Semana {sem_del} ({prov_sem_del})"
                         st.success("Lista / semana eliminada de la base de datos.")
                         st.rerun()
@@ -775,6 +808,7 @@ elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
                 if st.button("Eliminar proveedor", key="btn_del_prov"):
                     if conf_prov:
                         eliminar_proveedor_bd(prov_a_borrar, eliminar_registros=borrar_hist_prov)
+                        limpiar_caches_bd()
                         st.session_state.mensaje_sap = f"Proveedor {prov_a_borrar} eliminado"
                         st.success(f"Proveedor **{prov_a_borrar}** eliminado.")
                         st.rerun()
