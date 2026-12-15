@@ -6,8 +6,9 @@ from google.genai.errors import ClientError
 import streamlit as st
 
 MODELOS_CANDIDATOS = [
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
     "gemini-2.5-flash",
-    "gemini-2.0-flash",
 ]
 
 
@@ -54,7 +55,7 @@ def analizar_factura_con_ia(
     }}
     """
 
-  ultimo_error = None
+  errores = []
   for modelo in MODELOS_CANDIDATOS:
     try:
       response = client.models.generate_content(
@@ -71,11 +72,10 @@ def analizar_factura_con_ia(
           texto = texto.rsplit("```", 1)[0]
       return json.loads(texto.strip())
     except ClientError as e:
-      ultimo_error = e
+      errores.append(f"{modelo}: {e}")
       continue
 
   raise RuntimeError(
-      f"No se pudo analizar la factura con Gemini ({ultimo_error}). Revisa que"
-      " tu GEMINI_API_KEY sea válida y tenga cuota activa en Google AI"
-      " Studio."
+      "No se pudo analizar la factura con Gemini. Detalle:\n"
+      + " | ".join(errores)
   )
