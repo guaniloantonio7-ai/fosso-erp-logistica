@@ -46,7 +46,6 @@ def localizar_logo() -> str | None:
 
 LOGO_PATH = localizar_logo()
 
-# Estilo corporativo FOSSO (verde #1B6B3A y naranja #F27D16)
 st.markdown(
     """
     <style>
@@ -115,6 +114,19 @@ if "mensaje_sap" not in st.session_state:
     st.session_state.mensaje_sap = "Listo | Conexión activa con base central"
 
 
+def _fmt_soles(val) -> str:
+    n = float(val or 0)
+    s = f"{n:,.2f}".replace(",", "X").replace(".", ",").replace("X", " ")
+    return f"S/ {s}"
+
+
+def _fmt_cant(val) -> str:
+    n = float(val or 0)
+    if n.is_integer():
+        return str(int(n))
+    return f"{n:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+
+
 def actualizar_estado_pago_bd(presupuesto_id: int, nuevo_estado: str, fecha_pago_val):
     conn = get_connection()
     try:
@@ -162,6 +174,12 @@ if not st.session_state.entro_erp:
 # ==========================================
 # BARRA LATERAL
 # ==========================================
+MODULOS = [
+    "Orden de pedido",
+    "Presupuestos",
+    "Panel Excel (Semana / Fundo / Proveedor)",
+]
+
 with st.sidebar:
     if LOGO_PATH:
         st.image(LOGO_PATH, use_container_width=True)
@@ -170,10 +188,8 @@ with st.sidebar:
 
     seleccion_menu = st.radio(
         "Módulos",
-        ["Orden de pedido", "Presupuestos", "Historial por semana y proveedor"],
-        index=["Orden de pedido", "Presupuestos", "Historial por semana y proveedor"].index(
-            st.session_state.modulo_activo
-        ),
+        MODULOS,
+        index=MODULOS.index(st.session_state.modulo_activo),
     )
     st.session_state.modulo_activo = seleccion_menu
 
@@ -231,7 +247,7 @@ if modulo == "Orden de pedido":
     with c2:
         tipo_pedido = st.selectbox("Tipo de pedido / Rubro", ["General"] + RUBROS + ["Plásticos"])
     with c3:
-        centro_costo = st.selectbox("Centro de costo", CENTROS_COSTO)
+        centro_costo = st.selectbox("Fundo / Centro de costo", CENTROS_COSTO)
     with c4:
         fecha_pedido = st.date_input("Fecha de pedido", value=date.today())
     with c5:
@@ -325,7 +341,7 @@ if modulo == "Orden de pedido":
                     st.session_state.mensaje_sap = f"Orden {cod} guardada correctamente"
                     st.success(f"Orden de pedido **{cod}** guardada.")
                     subtitulo = (
-                        f"Proveedor: {proveedor} | Centro de costo: {centro_costo} | "
+                        f"Proveedor: {proveedor} | Fundo / Centro de costo: {centro_costo} | "
                         f"Fecha: {fecha_pedido} | Semana: {semana_abastece}"
                     )
                     d1, d2, d3 = st.columns(3)
@@ -366,7 +382,7 @@ elif modulo == "Presupuestos":
     nombres_cat_pres = list(mapa_cat_pres.keys())
     todos_proveedores = list(dict.fromkeys(PROVEEDORES_MAESTROS + obtener_proveedores_pedidos()))
 
-    st.subheader("1. Datos generales (Fechas, Pago, Centro de Costo y Proveedor)")
+    st.subheader("1. Datos generales (Fechas, Pago, Fundo / Centro de Costo y Proveedor)")
     p1, p2, p3, p4 = st.columns(4)
     with p1:
         semana_pres = st.text_input("Semana que abastece", placeholder="Ej. Semana 51")
@@ -378,7 +394,7 @@ elif modulo == "Presupuestos":
         metodo_pago = st.selectbox("Método de pago", METODOS_PAGO)
         numero_factura = st.text_input("Número de factura", placeholder="Ej. FA16-01905659")
     with p4:
-        centro_costo_p = st.selectbox("Centro de costo", CENTROS_COSTO, key="cc_pres")
+        centro_costo_p = st.selectbox("Fundo / Centro de costo", CENTROS_COSTO, key="cc_pres")
         modo_prov_p = st.selectbox("Proveedor (modo)", ["Seleccionar de lista", "Escribir otro"])
         if modo_prov_p == "Seleccionar de lista":
             proveedor_p = st.selectbox("Proveedor", todos_proveedores, key="prov_sel")
@@ -495,20 +511,21 @@ elif modulo == "Presupuestos":
 
 
 # ==========================================
-# MÓDULO 3: HISTORIAL POR SEMANA Y PROVEEDOR
+# MÓDULO 3: PANEL TIPO EXCEL (SEMANA / FUNDO / PROVEEDOR)
 # ==========================================
-elif modulo == "Historial por semana y proveedor":
+elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
     todos_proveedores = list(dict.fromkeys(PROVEEDORES_MAESTROS + obtener_proveedores_pedidos()))
     semanas_bd = obtener_semanas_presupuestos()
 
-    st.subheader("Consulta por semana y proveedor (formato reporte / Excel)")
+    st.subheader("Panel de monitoreo tipo Excel — Presupuestos por Semana, Fundo y Proveedor")
+
     f1, f2, f3, f4, f5 = st.columns(5)
     with f1:
-        f_sem = st.selectbox("Semana que abastece", ["Todas"] + semanas_bd)
+        f_sem = st.selectbox("Semana", ["Todas"] + semanas_bd)
     with f2:
-        f_prov = st.selectbox("Proveedor", ["Todos"] + todos_proveedores)
+        f_cc = st.selectbox("Fundo / Centro de costo", ["Todos"] + CENTROS_COSTO)
     with f3:
-        f_cc = st.selectbox("Centro de costo", ["Todos"] + CENTROS_COSTO)
+        f_prov = st.selectbox("Proveedor", ["Todos"] + todos_proveedores)
     with f4:
         f_mp = st.selectbox("Método de pago", ["Todos"] + METODOS_PAGO)
     with f5:
@@ -524,13 +541,55 @@ elif modulo == "Historial por semana y proveedor":
 
     if registros:
         df_reg = pd.DataFrame(registros)
-        st.dataframe(df_reg, use_container_width=True, hide_index=True)
+
+        # Métricas superiores tipo tablero
+        m1, m2, m3, m4 = st.columns(4)
+        total_general = float(df_reg["total"].sum()) if "total" in df_reg else 0.0
+        total_pendiente = (
+            float(df_reg[df_reg["estado_pago"] == "Pendiente"]["total"].sum())
+            if "estado_pago" in df_reg and "total" in df_reg
+            else 0.0
+        )
+        total_cancelado = (
+            float(df_reg[df_reg["estado_pago"] == "Cancelado"]["total"].sum())
+            if "estado_pago" in df_reg and "total" in df_reg
+            else 0.0
+        )
+        with m1:
+            st.metric("Ítems en vista", len(df_reg))
+        with m2:
+            st.metric("Total filtrado", _fmt_soles(total_general))
+        with m3:
+            st.metric("Cancelado", _fmt_soles(total_cancelado))
+        with m4:
+            st.metric("Pendiente", _fmt_soles(total_pendiente))
+
+        # Vista tipo hoja de cálculo limpia
+        col_prov_cab = f_prov if f_prov != "Todos" else "PROVEEDOR"
+        df_hoja = pd.DataFrame({
+            "ID": df_reg["id"],
+            "SEMANA": df_reg["semana_abastece"],
+            "FUNDO / CC": df_reg["centro_costo"],
+            "PROVEEDOR": df_reg["proveedor"],
+            col_prov_cab.upper() if f_prov != "Todos" else "INSUMO": df_reg["insumo"],
+            "UND": df_reg["unidad"],
+            "CANT": df_reg["cantidad"].apply(_fmt_cant),
+            "PRECIO": df_reg["precio"].apply(_fmt_soles),
+            "DSCTO": df_reg["descuento"].apply(_fmt_soles),
+            "TOTAL": df_reg["total"].apply(_fmt_soles),
+            "ESTADO PAGO": df_reg["estado_pago"],
+            "MÉTODO PAGO": df_reg["metodo_pago"],
+            "EERR": df_reg["clasificacion_eerr"],
+            "OBSERVACION": df_reg["numero_factura"].fillna(""),
+        })
+
+        st.dataframe(df_hoja, use_container_width=True, hide_index=True)
 
         with st.expander("Actualizar estado de pago de un registro"):
             ids_disp = df_reg["id"].tolist()
             id_sel = st.selectbox("ID de registro", ids_disp)
             nuevo_est = st.selectbox("Nuevo estado de pago", ESTADOS_PAGO)
-            nueva_fp = st.date_input("Fecha de pago (si pasa a Cancelado)", value=date.today(), key="fp_upd_hist")
+            nueva_fp = st.date_input("Fecha de pago (si pasa a Cancelado)", value=date.today(), key="fp_upd_panel")
             if st.button("Actualizar estado de pago"):
                 actualizar_estado_pago_bd(int(id_sel), nuevo_est, nueva_fp)
                 st.session_state.mensaje_sap = f"Estado de pago actualizado para ID {id_sel}"
@@ -552,7 +611,7 @@ elif modulo == "Historial por semana y proveedor":
             st.download_button(
                 "Descargar Excel formato FOSSO (.xlsx)",
                 data=excel_formato_fosso,
-                file_name=f"presupuesto_{col_prov_export}_{f_sem}".replace(" ", "_") + ".xlsx",
+                file_name=f"presupuesto_{f_cc}_{col_prov_export}_{f_sem}".replace(" ", "_") + ".xlsx",
                 type="primary",
                 use_container_width=True,
             )
@@ -568,11 +627,11 @@ elif modulo == "Historial por semana y proveedor":
                 "Exportar presupuestos a PDF (.pdf)",
                 data=tabla_a_pdf_bytes(
                     "Reporte de presupuestos - FOSSO",
-                    f"Semana: {f_sem} | Proveedor: {f_prov}",
+                    f"Semana: {f_sem} | Fundo/CC: {f_cc} | Proveedor: {f_prov}",
                     df_reg[[
-                        "semana_abastece", "proveedor", "insumo", "unidad", "cantidad",
-                        "precio", "descuento", "total", "estado_pago", "metodo_pago",
-                        "centro_costo", "rubro", "clasificacion_eerr",
+                        "semana_abastece", "centro_costo", "proveedor", "insumo", "unidad",
+                        "cantidad", "precio", "descuento", "total", "estado_pago",
+                        "metodo_pago", "rubro", "clasificacion_eerr",
                     ]],
                     True,
                     LOGO_PATH,
