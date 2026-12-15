@@ -617,75 +617,97 @@ elif modulo == "Presupuestos":
 
     st.subheader("3. Ítems del presupuesto (edición rápida)")
 
-    if "ins_p_input_v3" not in st.session_state:
-        st.session_state["ins_p_input_v3"] = ""
-    if "und_p_input_v3" not in st.session_state:
-        st.session_state["und_p_input_v3"] = "und"
-    if "prec_p_input_v3" not in st.session_state:
-        st.session_state["prec_p_input_v3"] = 0.0
+    if "ins_p_input_v4" not in st.session_state:
+        st.session_state["ins_p_input_v4"] = ""
+    if "und_p_input_v4" not in st.session_state:
+        st.session_state["und_p_input_v4"] = "und"
+    if "prec_p_input_v4" not in st.session_state:
+        st.session_state["prec_p_input_v4"] = 0.0
 
-    def _on_cambiar_insumo_lista_v3():
-        elegido = (st.session_state.get("sel_ins_pres_v3") or "").strip()
+    def _on_cambiar_insumo_lista_v4():
+        elegido = (st.session_state.get("sel_ins_pres_v4") or "").strip()
         if elegido:
-            st.session_state["ins_p_input_v3"] = elegido
+            st.session_state["ins_p_input_v4"] = elegido
             info = mapa_cat_pres.get(elegido, {})
             if info.get("unidad"):
-                st.session_state["und_p_input_v3"] = str(info["unidad"])
+                st.session_state["und_p_input_v4"] = str(info["unidad"])
             if info.get("ultimo_precio") is not None:
-                st.session_state["prec_p_input_v3"] = float(info.get("ultimo_precio") or 0.0)
+                st.session_state["prec_p_input_v4"] = float(info.get("ultimo_precio") or 0.0)
+
+    def _agregar_item_presupuesto_v4(sem_val, prov_val, fac_val):
+        nombre_efectivo = (
+            (st.session_state.get("ins_p_input_v4") or "").strip()
+            or (st.session_state.get("sel_ins_pres_v4") or "").strip()
+        )
+        if not nombre_efectivo:
+            st.session_state["pres_aviso_v4"] = "Selecciona o escribe el nombre del insumo antes de añadir."
+            return
+        st.session_state["pres_aviso_v4"] = ""
+        und_val = (st.session_state.get("und_p_input_v4") or "und").strip()
+        cant_val = float(st.session_state.get("cant_p_input_v4") or 0.0)
+        prec_val = float(st.session_state.get("prec_p_input_v4") or 0.0)
+        desc_val = float(st.session_state.get("desc_p_input_v4") or 0.0)
+        rub_val = st.session_state.get("rub_p_input_v4") or "Insumos menores"
+        eerr_val = obtener_eerr(rub_val)
+        total_fila = round((cant_val * prec_val) - desc_val, 2)
+
+        st.session_state.items_presupuesto.append({
+            "semana_abastece": sem_val or "0",
+            "proveedor": (prov_val or "").strip(),
+            "numero_factura": (fac_val or "").strip(),
+            "insumo": nombre_efectivo,
+            "unidad": und_val,
+            "cantidad": cant_val,
+            "precio": prec_val,
+            "descuento": desc_val,
+            "rubro": rub_val,
+            "clasificacion_eerr": eerr_val,
+            "total": total_fila,
+        })
+        st.session_state["ins_p_input_v4"] = ""
+        st.session_state["sel_ins_pres_v4"] = ""
+        st.session_state.mensaje_sap = f"Ítem añadido al presupuesto: {nombre_efectivo}"
 
     r1, r2, r3, r4, r5, r6 = st.columns([2.5, 1.1, 1.1, 1.2, 1.2, 1.9])
     with r1:
-        ins_lista_v3 = st.selectbox(
+        ins_lista_v4 = st.selectbox(
             "Seleccionar insumo de lista",
             [""] + nombres_cat_pres,
-            key="sel_ins_pres_v3",
-            on_change=_on_cambiar_insumo_lista_v3,
+            key="sel_ins_pres_v4",
+            on_change=_on_cambiar_insumo_lista_v4,
         )
         ins_p = st.text_input(
             "Insumo",
             placeholder="Escribe o selecciona insumo",
-            key="ins_p_input_v3",
+            key="ins_p_input_v4",
         )
-    nombre_efectivo = (ins_p or "").strip() or (ins_lista_v3 or "").strip()
-    dato_hist = mapa_cat_pres.get(nombre_efectivo, {})
+    nombre_actual_preview = (ins_p or "").strip() or (ins_lista_v4 or "").strip()
+    dato_hist = mapa_cat_pres.get(nombre_actual_preview, {})
 
     with r2:
-        und_p = st.text_input("Unidad", key="und_p_input_v3")
+        und_p = st.text_input("Unidad", key="und_p_input_v4")
     with r3:
-        cant_p = st.number_input("Cantidad", min_value=0.0, value=1.0, step=0.5, key="cant_p_input_v3")
+        cant_p = st.number_input("Cantidad", min_value=0.0, value=1.0, step=0.5, key="cant_p_input_v4")
     with r4:
-        prec_p = st.number_input("Precio", min_value=0.0, step=0.5, key="prec_p_input_v3")
+        prec_p = st.number_input("Precio", min_value=0.0, step=0.5, key="prec_p_input_v4")
     with r5:
-        desc_p = st.number_input("Descuento", min_value=0.0, value=0.0, step=0.5, key="desc_p_input_v3")
+        desc_p = st.number_input("Descuento", min_value=0.0, value=0.0, step=0.5, key="desc_p_input_v4")
     with r6:
         rub_def = dato_hist.get("rubro") if dato_hist.get("rubro") in RUBROS else "Verduras y frutas"
-        rub_p = st.selectbox("Rubro", RUBROS, index=RUBROS.index(rub_def), key="rub_p_input_v3")
+        rub_p = st.selectbox("Rubro", RUBROS, index=RUBROS.index(rub_def), key="rub_p_input_v4")
         eerr_p = obtener_eerr(rub_p)
         st.caption(f"Clasificación EERR: **{eerr_p}**")
 
-    if st.button("Añadir ítem al presupuesto", type="primary", key="btn_add_pres_v3"):
-        if not nombre_efectivo:
-            st.warning("Selecciona o escribe el nombre del insumo antes de añadir.")
-        else:
-            total_fila = round((float(cant_p) * float(prec_p)) - float(desc_p), 2)
-            st.session_state.items_presupuesto.append({
-                "semana_abastece": semana_pres or "0",
-                "proveedor": (proveedor_p or "").strip(),
-                "numero_factura": (numero_factura or "").strip(),
-                "insumo": nombre_efectivo,
-                "unidad": (und_p or "und").strip(),
-                "cantidad": float(cant_p),
-                "precio": float(prec_p),
-                "descuento": float(desc_p),
-                "rubro": rub_p,
-                "clasificacion_eerr": eerr_p,
-                "total": total_fila,
-            })
-            st.session_state["ins_p_input_v3"] = ""
-            st.session_state["sel_ins_pres_v3"] = ""
-            st.session_state.mensaje_sap = f"Ítem añadido al presupuesto: {nombre_efectivo}"
-            st.rerun()
+    st.button(
+        "Añadir ítem al presupuesto",
+        type="primary",
+        key="btn_add_pres_v4",
+        on_click=_agregar_item_presupuesto_v4,
+        args=(semana_pres, proveedor_p, numero_factura),
+    )
+
+    if st.session_state.get("pres_aviso_v4"):
+        st.warning(st.session_state["pres_aviso_v4"])
 
     if st.session_state.items_presupuesto:
         df_edit = st.data_editor(
