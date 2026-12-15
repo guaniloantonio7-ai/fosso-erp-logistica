@@ -1,5 +1,6 @@
 from io import BytesIO
 import os
+import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 import pandas as pd
 from PIL import Image, ImageDraw
@@ -7,6 +8,10 @@ from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import Image as RLImage, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+EXCEL_MIME = (
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+)
 
 
 def _fmt_num_coma(valor) -> str:
@@ -26,6 +31,7 @@ def df_a_excel_bytes(df: pd.DataFrame, sheet_name: str = "Datos") -> bytes:
   output = BytesIO()
   with pd.ExcelWriter(output, engine="openpyxl") as writer:
     df.to_excel(writer, index=False, sheet_name=sheet_name[:31])
+  output.seek(0)
   return output.getvalue()
 
 
@@ -35,67 +41,70 @@ def presupuesto_a_excel_formato_fosso(
     columna_proveedor: str = "PROVEEDOR",
     sheet_name: str = "Presupuesto",
 ) -> bytes:
-  """Genera el Excel con encabezado de rubro, columnas PROVEEDOR/UND/CANT/PRECIO/TOTAL/OBSERVACION y fila de total en S/."""
-  output = BytesIO()
-  with pd.ExcelWriter(output, engine="openpyxl") as writer:
-    ws = writer.book.active
-    ws.title = sheet_name[:31]
+  """Genera un archivo .xlsx real con formato FOSSO (encabezado de rubro, columnas, S/ y total)."""
+  wb = openpyxl.Workbook()
+  ws = wb.active
+  ws.title = str(sheet_name)[:31] or "Presupuesto"
 
-    fill_rosado = PatternFill(
-        start_color="F4B0B0", end_color="F4B0B0", fill_type="solid"
-    )
-    fill_celeste = PatternFill(
-        start_color="00B0F0", end_color="00B0F0", fill_type="solid"
-    )
-    thin = Side(style="thin", color="808080")
-    borde = Border(left=thin, right=thin, top=thin, bottom=thin)
+  fill_rosado = PatternFill(
+      start_color="F4B0B0", end_color="F4B0B0", fill_type="solid"
+  )
+  fill_celeste = PatternFill(
+      start_color="00B0F0", end_color="00B0F0", fill_type="solid"
+  )
+  thin = Side(style="thin", color="808080")
+  borde = Border(left=thin, right=thin, top=thin, bottom=thin)
 
-    font_titulo = Font(name="Calibri", size=11, bold=True, color="000000")
-    font_cabecera = Font(name="Calibri", size=10, bold=True, color="000000")
-    font_celda = Font(name="Calibri", size=10, bold=False, color="000000")
-    font_total = Font(name="Calibri", size=10, bold=True, color="000000")
+  font_titulo = Font(name="Calibri", size=11, bold=True, color="000000")
+  font_cabecera = Font(name="Calibri", size=10, bold=True, color="000000")
+  font_celda = Font(name="Calibri", size=10, bold=False, color="000000")
+  font_total = Font(name="Calibri", size=10, bold=True, color="000000")
 
-    # Fila 1: Título del rubro en las 6 columnas
-    ws.merge_cells("A1:F1")
-    ws["A1"] = str(rubro_titulo).upper()
-    ws["A1"].font = font_titulo
-    ws["A1"].fill = fill_rosado
-    ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
-    for col_idx in range(1, 7):
-      ws.cell(row=1, column=col_idx).border = borde
-      ws.cell(row=1, column=col_idx).fill = fill_rosado
+  ws.merge_cells("A1:F1")
+  ws["A1"] = str(rubro_titulo or "PRESUPUESTO").upper()
+  ws["A1"].font = font_titulo
+  ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
+  for col_idx in range(1, 7):
+    cel = ws.cell(row=1, column=col_idx)
+    cel.fill = fill_rosado
+    cel.border = borde
 
-    # Fila 2: Cabeceras
-    headers = [
-        columna_proveedor.upper(),
-        "UND",
-        "CANT",
-        "PRECIO",
-        "TOTAL",
-        "OBSERVACION",
-    ]
-    for col_idx, h in enumerate(headers, start=1):
-      cell = ws.cell(row=2, column=col_idx, value=h)
-      cell.font = font_cabecera
-      cell.fill = fill_rosado
-      cell.border = borde
-      cell.alignment = Alignment(horizontal="center", vertical="center")
+  headers = [
+      str(columna_proveedor or "PROVEEDOR").upper(),
+      "UND",
+      "CANT",
+      "PRECIO",
+      "TOTAL",
+      "OBSERVACION",
+  ]
+  for col_idx, h in enumerate(headers, start=1):
+    cell = ws.cell(row=2, column=col_idx, value=h)
+    cell.font = font_cabecera
+    cell.fill = fill_rosado
+    cell.border = borde
+    cell.alignment = Alignment(horizontal="center", vertical="center")
 
-    suma_total = 0.0
-    fila_actual = 3
+  suma_total = 0.0
+  fila_actual = 3
+  if df_presupuesto is not None and not df_presupuesto.empty:
     for _, r in df_presupuesto.iterrows():
-      insumo = str(r.get("insumo", ""))
-      unidad = str(r.get("unidad", ""))
+      insumo = str(r.get("insumo") or "")
+      unidad = str(r.get("unidad") or "")
       cant = float(r.get("cantidad") or 0)
       precio = float(r.get("precio") or 0)
-      total_fila = float(r.get("total") or 0)
+      descuento = float(r.get("descuento") or 0)
+      total_fila = (
+          float(r["total"])
+          if "total" in r and pd.notna(r["total"])
+          else round((cant * precio) - descuento, 2)
+      )
       suma_total += total_fila
 
       obs_partes = []
       if r.get("numero_factura"):
         obs_partes.append(str(r.get("numero_factura")))
-      if r.get("descuento") and float(r.get("descuento")) > 0:
-        obs_partes.append(f"Desc: S/ {_fmt_num_coma(r.get('descuento'))}")
+      if descuento > 0:
+        obs_partes.append(f"Desc: S/ {_fmt_num_coma(descuento)}")
       if r.get("estado_pago"):
         obs_partes.append(str(r.get("estado_pago")))
       observacion = " | ".join(obs_partes)
@@ -123,26 +132,28 @@ def presupuesto_a_excel_formato_fosso(
           c.alignment = Alignment(horizontal="left", vertical="center")
       fila_actual += 1
 
-    # Fila final de TOTAL en columna E
-    celda_total = ws.cell(
-        row=fila_actual, column=5, value=_fmt_moneda_coma(suma_total)
-    )
-    celda_total.font = font_total
-    celda_total.fill = fill_celeste
-    celda_total.border = borde
-    celda_total.alignment = Alignment(horizontal="right", vertical="center")
+  celda_total = ws.cell(
+      row=fila_actual, column=5, value=_fmt_moneda_coma(suma_total)
+  )
+  celda_total.font = font_total
+  celda_total.fill = fill_celeste
+  celda_total.border = borde
+  celda_total.alignment = Alignment(horizontal="right", vertical="center")
 
-    anchos = {
-        "A": 34,
-        "B": 12,
-        "C": 10,
-        "D": 14,
-        "E": 16,
-        "F": 26,
-    }
-    for col_letra, ancho in anchos.items():
-      ws.column_dimensions[col_letra].width = ancho
+  anchos = {
+      "A": 34,
+      "B": 12,
+      "C": 10,
+      "D": 14,
+      "E": 16,
+      "F": 26,
+  }
+  for col_letra, ancho in anchos.items():
+    ws.column_dimensions[col_letra].width = ancho
 
+  output = BytesIO()
+  wb.save(output)
+  output.seek(0)
   return output.getvalue()
 
 
