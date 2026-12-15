@@ -18,6 +18,9 @@ from db import (
     consultar_presupuestos,
     obtener_semanas_presupuestos,
     get_connection,
+    eliminar_proveedor_bd,
+    eliminar_presupuesto_por_id,
+    eliminar_presupuestos_por_semana,
 )
 from ia_factura import analizar_factura_con_ia
 from exportadores import (
@@ -47,6 +50,7 @@ def localizar_logo() -> str | None:
 
 LOGO_PATH = localizar_logo()
 
+# Estilo corporativo FOSSO (verde #1B6B3A y naranja #F27D16)
 st.markdown(
     """
     <style>
@@ -204,6 +208,9 @@ with st.sidebar:
     if st.button("Limpiar lista actual", use_container_width=True):
         st.session_state.items_pedido = []
         st.session_state.items_presupuesto = []
+        st.session_state.ia_semana = ""
+        st.session_state.ia_proveedor = ""
+        st.session_state.ia_factura_num = ""
         st.session_state.mensaje_sap = "Lista limpiada — listo para nuevo registro"
         st.rerun()
     if st.button("Refrescar datos", use_container_width=True):
@@ -452,7 +459,7 @@ elif modulo == "Presupuestos":
 
     # Campos editables rápidos tras cargar / analizar factura
     if archivo_subido or st.session_state.items_presupuesto:
-        st.markdown("**Ajustar datos de la factura antes de guardar (Semana, Proveedor y N° de factura):**")
+        st.markdown("**Editar Semana, Proveedor y Número de factura antes de guardar:**")
         e_c1, e_c2, e_c3, e_c4 = st.columns([1.3, 2, 1.5, 1.2])
         with e_c1:
             sem_ed = st.text_input("Semana (editable)", value=semana_pres, placeholder="Ej. Semana 51", key="sem_ed_ia")
@@ -648,6 +655,52 @@ elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
                 st.session_state.mensaje_sap = f"Estado de pago actualizado para ID {id_sel}"
                 st.success("Estado de pago actualizado.")
                 st.rerun()
+
+        with st.expander("Eliminar registro, lista/semana o proveedor (con confirmación)"):
+            tab_del1, tab_del2, tab_del3 = st.tabs([
+                "Eliminar fila / registro",
+                "Eliminar lista / semana",
+                "Eliminar proveedor",
+            ])
+
+            with tab_del1:
+                ids_disp = df_reg["id"].tolist()
+                id_del = st.selectbox("Selecciona el ID de presupuesto a eliminar", ids_disp, key="del_id_pres")
+                conf_id = st.checkbox("Confirmo eliminar este registro permanentemente", key="conf_del_id")
+                if st.button("Eliminar registro", key="btn_del_id"):
+                    if conf_id:
+                        eliminar_presupuesto_por_id(int(id_del))
+                        st.session_state.mensaje_sap = f"Registro de presupuesto #{id_del} eliminado"
+                        st.success(f"Registro #{id_del} eliminado.")
+                        st.rerun()
+                    else:
+                        st.warning("Marca la casilla de confirmación primero.")
+
+            with tab_del2:
+                sem_del = st.selectbox("Semana a eliminar", semanas_bd if semanas_bd else ["Sin semana"], key="del_sem_lista")
+                prov_sem_del = st.selectbox("Alcance de proveedor", ["Todos"] + todos_proveedores, key="del_prov_sem")
+                conf_sem = st.checkbox("Confirmo eliminar toda esta lista / semana filtrada", key="conf_del_sem")
+                if st.button("Eliminar lista / semana", type="primary", key="btn_del_sem"):
+                    if conf_sem:
+                        eliminar_presupuestos_por_semana(sem_del, prov_sem_del)
+                        st.session_state.mensaje_sap = f"Lista eliminada: Semana {sem_del} ({prov_sem_del})"
+                        st.success("Lista / semana eliminada de la base de datos.")
+                        st.rerun()
+                    else:
+                        st.warning("Marca la casilla de confirmación primero.")
+
+            with tab_del3:
+                prov_a_borrar = st.selectbox("Proveedor a eliminar", todos_proveedores, key="del_prov_sel")
+                borrar_hist_prov = st.checkbox("Borrar también sus órdenes de pedido y presupuestos registrados", key="conf_del_prov_hist")
+                conf_prov = st.checkbox(f"Confirmo eliminar a '{prov_a_borrar}'", key="conf_del_prov")
+                if st.button("Eliminar proveedor", key="btn_del_prov"):
+                    if conf_prov:
+                        eliminar_proveedor_bd(prov_a_borrar, eliminar_registros=borrar_hist_prov)
+                        st.session_state.mensaje_sap = f"Proveedor {prov_a_borrar} eliminado"
+                        st.success(f"Proveedor **{prov_a_borrar}** eliminado.")
+                        st.rerun()
+                    else:
+                        st.warning("Marca la casilla de confirmación primero.")
 
         rubro_export = str(df_reg["rubro"].iloc[0]).upper() if "rubro" in df_reg and not df_reg.empty else "PRESUPUESTO"
         col_prov_export = f_prov if f_prov != "Todos" else "PROVEEDOR"
