@@ -1,13 +1,14 @@
 import json
 import os
+import time
 from google import genai
 from google.genai import types
-from google.genai.errors import ClientError
+from google.genai.errors import ClientError, ServerError
 import streamlit as st
 
 MODELOS_CANDIDATOS = [
-    "gemini-3.8-flash",
     "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
     "gemini-2.5-flash",
 ]
 
@@ -57,25 +58,32 @@ def analizar_factura_con_ia(
 
   errores = []
   for modelo in MODELOS_CANDIDATOS:
-    try:
-      response = client.models.generate_content(
-          model=modelo,
-          contents=[
-              types.Part.from_bytes(data=file_bytes, mime_type=mime_type),
-              prompt,
-          ],
-      )
-      texto = (response.text or "").strip()
-      if texto.startswith("```"):
-        texto = texto.split("\n", 1)[1]
-        if texto.endswith("```"):
-          texto = texto.rsplit("```", 1)[0]
-      return json.loads(texto.strip())
-    except ClientError as e:
-      errores.append(f"{modelo}: {e}")
-      continue
+    for intento in range(2):
+      try:
+        response = client.models.generate_content(
+            model=modelo,
+            contents=[
+                types.Part.from_bytes(data=file_bytes, mime_type=mime_type),
+                prompt,
+            ],
+        )
+        texto = (response.text or "").strip()
+        if texto.startswith("```"):
+          texto = texto.split("\n", 1)[1]
+          if texto.endswith("```"):
+            texto = texto.rsplit("```", 1)[0]
+        return json.loads(texto.strip())
+      except ServerError as e:
+        errores.append(f"{modelo} (intento {intento + 1}): 503/ServerError")
+        if intento == 0:
+          time.sleep(2)
+        continue
+      except ClientError as e:
+        errores.append(f"{modelo}: {e}")
+        break
 
   raise RuntimeError(
-      "No se pudo analizar la factura con Gemini. Detalle:\n"
+      "Los servidores de Gemini tuvieron alta demanda en este momento. Espera"
+      " unos segundos y vuelve a pulsar el botón.\nDetalle: "
       + " | ".join(errores)
   )
