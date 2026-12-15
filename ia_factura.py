@@ -2,17 +2,26 @@ import json
 import os
 from google import genai
 from google.genai import types
+from google.genai.errors import ClientError
 import streamlit as st
+
+MODELOS_CANDIDATOS = [
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+]
 
 
 def analizar_factura_con_ia(
     file_bytes: bytes, mime_type: str, catalogo_existente: list
 ):
   api_key = st.secrets.get("GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY")
-  if not api_key:
-    raise RuntimeError("Falta GEMINI_API_KEY en .streamlit/secrets.toml")
+  if not api_key or not str(api_key).strip():
+    raise RuntimeError(
+        "Falta GEMINI_API_KEY en Secrets de Streamlit Cloud o en"
+        " .streamlit/secrets.toml."
+    )
 
-  client = genai.Client(api_key=api_key)
+  client = genai.Client(api_key=str(api_key).strip())
   resumen_catalogo = [
       {
           "insumo": c["insumo"],
@@ -45,17 +54,28 @@ def analizar_factura_con_ia(
     }}
     """
 
-  response = client.models.generate_content(
-      model="gemini-2.5-flash",
-      contents=[
-          types.Part.from_bytes(data=file_bytes, mime_type=mime_type),
-          prompt,
-      ],
-  )
+  ultimo_error = None
+  for modelo in MODELOS_CANDIDATOS:
+    try:
+      response = client.models.generate_content(
+          model=modelo,
+          contents=[
+              types.Part.from_bytes(data=file_bytes, mime_type=mime_type),
+              prompt,
+          ],
+      )
+      texto = (response.text or "").strip()
+      if texto.startswith("```"):
+        texto = texto.split("\n", 1)[1]
+        if texto.endswith("```"):
+          texto = texto.rsplit("```", 1)[0]
+      return json.loads(texto.strip())
+    except ClientError as e:
+      ultimo_error = e
+      continue
 
-  texto = response.text.strip()
-  if texto.startswith("```"):
-    texto = texto.split("\n", 1)[1]
-    if texto.endswith("```"):
-      texto = texto.rsplit("```", 1)[0]
-  return json.loads(texto.strip())
+  raise RuntimeError(
+      f"No se pudo analizar la factura con Gemini ({ultimo_error}). Revisa que"
+      " tu GEMINI_API_KEY sea válida y tenga cuota activa en Google AI"
+      " Studio."
+  )
