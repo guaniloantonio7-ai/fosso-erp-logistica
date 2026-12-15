@@ -216,6 +216,7 @@ RUBROS = [
     "EPPs y uniformes",
     "Gas de cocina",
     "Gastos para festividad",
+    "Huevos",
     "Insumos menores",
     "Kiosco",
     "Panadería",
