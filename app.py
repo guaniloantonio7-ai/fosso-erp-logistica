@@ -478,33 +478,88 @@ if modulo == "Orden de pedido":
     observaciones = st.text_input("Observaciones", placeholder="Indicaciones de entrega o despacho")
 
     st.markdown("**Seleccionar o agregar insumo**")
-    f_hist, f_ins, f_und, f_cnt, f_btn = st.columns([2.2, 2.3, 1.2, 1.1, 1.0])
-    with f_hist:
-        sugerencia_sel = st.selectbox("Lista de insumos", [""] + nombres_catalogo, key="sel_ins_ord")
+
+    if "txt_ins_ord_v2" not in st.session_state:
+        st.session_state["txt_ins_ord_v2"] = ""
+    if "txt_und_ord_v2" not in st.session_state:
+        st.session_state["txt_und_ord_v2"] = ""
+    if "txt_cnt_ord_v2" not in st.session_state:
+        st.session_state["txt_cnt_ord_v2"] = "1"
+
+    OPCION_NUEVO_INS = "+ Escribir nuevo insumo..."
+
+    def _on_cambiar_insumo_ord():
+        sel = st.session_state.get("sel_ins_ord_v2", "")
+        if sel and sel != OPCION_NUEVO_INS:
+            st.session_state["txt_ins_ord_v2"] = sel
+            info = mapa_catalogo.get(sel, {})
+            st.session_state["txt_und_ord_v2"] = info.get("unidad", "und")
+        else:
+            st.session_state["txt_ins_ord_v2"] = ""
+            st.session_state["txt_und_ord_v2"] = ""
+
+    def _agregar_item_orden():
+        sel = st.session_state.get("sel_ins_ord_v2", "")
+        nom = (
+            st.session_state.get("txt_ins_ord_v2", "").strip()
+            if sel == OPCION_NUEVO_INS
+            else sel.strip()
+        )
+        und = st.session_state.get("txt_und_ord_v2", "").strip()
+        cnt_raw = st.session_state.get("txt_cnt_ord_v2", "1").replace(",", ".").strip()
+
+        try:
+            cant_val = float(cnt_raw)
+        except ValueError:
+            st.session_state["ord_aviso_v2"] = "Cantidad inválida. Usa números como 1, 1.5 o 1,5."
+            return
+
+        if not nom or not und or cant_val <= 0:
+            st.session_state["ord_aviso_v2"] = "Selecciona un insumo, indica la unidad y una cantidad mayor a 0."
+            return
+
+        st.session_state["ord_aviso_v2"] = ""
+        st.session_state.items_pedido.append({
+            "insumo": nom,
+            "unidad": und,
+            "cantidad": cant_val,
+        })
+        st.session_state["sel_ins_ord_v2"] = ""
+        st.session_state["txt_ins_ord_v2"] = ""
+        st.session_state["txt_und_ord_v2"] = ""
+        st.session_state["txt_cnt_ord_v2"] = "1"
+        st.session_state.mensaje_sap = f"Añadido: {nom}"
+
+    f_ins, f_und, f_cnt, f_btn = st.columns([3.5, 1.2, 1.1, 1.2])
     with f_ins:
-        insumo_txt = st.text_input("Insumo", value=sugerencia_sel, placeholder="Elige o escribe insumo", key="txt_ins_ord")
-    unidad_sug = mapa_catalogo[insumo_txt]["unidad"] if insumo_txt in mapa_catalogo else ""
+        sugerencia_sel = st.selectbox(
+            "Insumo",
+            [""] + nombres_catalogo + [OPCION_NUEVO_INS],
+            key="sel_ins_ord_v2",
+            on_change=_on_cambiar_insumo_ord,
+        )
+        if sugerencia_sel == OPCION_NUEVO_INS:
+            st.text_input(
+                "Nombre del nuevo insumo",
+                placeholder="Escribe el nuevo insumo",
+                key="txt_ins_ord_v2",
+            )
     with f_und:
-        unidad_txt = st.text_input("Unidad", value=unidad_sug, placeholder="paqt, kg, und", key="txt_und_ord")
+        st.text_input("Unidad", placeholder="paqt, kg, und", key="txt_und_ord_v2")
     with f_cnt:
-        cantidad_txt = st.text_input("Cantidad", value="1", placeholder="1,5 o 2", key="txt_cnt_ord")
+        st.text_input("Cantidad", placeholder="1,5 o 2", key="txt_cnt_ord_v2")
     with f_btn:
         st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
-        if st.button("Añadir", type="primary", use_container_width=True, key="btn_add_ord"):
-            try:
-                cant_val = float(cantidad_txt.replace(",", ".").strip())
-                if insumo_txt.strip() and unidad_txt.strip() and cant_val > 0:
-                    st.session_state.items_pedido.append({
-                        "insumo": insumo_txt.strip(),
-                        "unidad": unidad_txt.strip(),
-                        "cantidad": cant_val,
-                    })
-                    st.session_state.mensaje_sap = f"Añadido: {insumo_txt.strip()}"
-                    st.rerun()
-                else:
-                    st.warning("Completa insumo, unidad y cantidad > 0.")
-            except ValueError:
-                st.error("Cantidad inválida. Usa números como 1, 1.5 o 1,5.")
+        st.button(
+            "Añadir",
+            type="primary",
+            use_container_width=True,
+            key="btn_add_ord_v2",
+            on_click=_agregar_item_orden,
+        )
+
+    if st.session_state.get("ord_aviso_v2"):
+        st.warning(st.session_state["ord_aviso_v2"])
 
     with st.expander("Subir lista de insumos masiva (Excel / CSV o pegar lista)"):
         t_mas1, t_mas2 = st.tabs(["Subir Excel (.xlsx) / CSV", "Pegar lista rápida"])
@@ -589,6 +644,26 @@ if modulo == "Orden de pedido":
             key="editor_pedido",
         )
         st.session_state.items_pedido = df_edit_ped.dropna(subset=["insumo"]).to_dict("records")
+
+        if st.session_state.items_pedido:
+            opciones_borrar = [
+                f"#{idx + 1} — {it.get('insumo', '')} ({it.get('cantidad', '')} {it.get('unidad', '')})"
+                for idx, it in enumerate(st.session_state.items_pedido)
+            ]
+            b_sel, b_btn = st.columns([3.5, 1.5])
+            with b_sel:
+                idx_a_borrar = st.selectbox(
+                    "Eliminar un solo insumo de la lista",
+                    options=list(range(len(opciones_borrar))),
+                    format_func=lambda i: opciones_borrar[i],
+                    key="sel_borrar_un_insumo_ord",
+                )
+            with b_btn:
+                st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
+                if st.button("Quitar este insumo", use_container_width=True, key="btn_quitar_un_insumo_ord"):
+                    quitado = st.session_state.items_pedido.pop(idx_a_borrar)
+                    st.session_state.mensaje_sap = f"Quitado de la orden: {quitado.get('insumo', '')}"
+                    st.rerun()
 
         df_ped_vista = pd.DataFrame(st.session_state.items_pedido)
         if not df_ped_vista.empty:
