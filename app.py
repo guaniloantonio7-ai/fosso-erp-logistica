@@ -1,5 +1,4 @@
 import os
-import re
 from datetime import date
 import pandas as pd
 import streamlit as st
@@ -17,9 +16,9 @@ from db import (
     obtener_proveedores_pedidos as _obtener_proveedores_bd,
     guardar_orden_pedido,
     guardar_presupuesto_filas,
+    actualizar_pago_presupuesto_bd,
     consultar_presupuestos as _consultar_presupuestos_bd,
     obtener_semanas_presupuestos as _obtener_semanas_bd,
-    get_connection,
     eliminar_proveedor_bd,
     eliminar_presupuesto_por_id,
     eliminar_presupuestos_por_semana,
@@ -191,24 +190,6 @@ def _fmt_cant(val) -> str:
     if n.is_integer():
         return str(int(n))
     return f"{n:.2f}".rstrip("0").rstrip(".").replace(".", ",")
-
-
-def actualizar_estado_pago_bd(presupuesto_id: int, nuevo_estado: str, fecha_pago_val):
-    conn = get_connection()
-    try:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                UPDATE presupuestos
-                SET estado_pago = %s,
-                    fecha_pago = %s
-                WHERE id = %s
-                """,
-                (nuevo_estado, fecha_pago_val if nuevo_estado == "Cancelado" else None, presupuesto_id),
-            )
-        conn.commit()
-    finally:
-        conn.close()
 
 
 # ==========================================
@@ -544,7 +525,11 @@ elif modulo == "Presupuestos":
         estado_pago = st.selectbox("Estado de pago", ESTADOS_PAGO)
         fecha_pago_p = st.date_input("Fecha de pago", value=date.today())
     with p3:
-        metodo_pago = st.selectbox("Método de pago", METODOS_PAGO)
+        if estado_pago == "Pendiente":
+            st.caption("Estado Pendiente: sin método de pago asignado aún.")
+            metodo_pago = ""
+        else:
+            metodo_pago = st.selectbox("Método de pago", METODOS_PAGO)
         numero_factura = st.text_input("Número de factura", value=st.session_state.ia_factura_num, placeholder="Ej. FA16-01905659")
     with p4:
         centro_costo_p = st.selectbox("Fundo / Centro de costo", CENTROS_COSTO, key="cc_pres")
@@ -734,21 +719,23 @@ elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
     with f3:
         f_prov = st.selectbox("Proveedor", ["Todos"] + todos_proveedores)
     with f4:
-        f_mp = st.selectbox("Método de pago", ["Todos"] + METODOS_PAGO)
+        f_mp = st.selectbox("Método de pago", ["Todos", "Sin asignar"] + METODOS_PAGO)
     with f5:
         f_ep = st.selectbox("Estado de pago", ["Todos"] + ESTADOS_PAGO)
 
+    mp_filtro = "" if f_mp == "Sin asignar" else f_mp
     registros = get_presupuestos_cached(
         semana=f_sem,
         proveedor=f_prov,
         centro_costo=f_cc,
-        metodo_pago=f_mp,
+        metodo_pago=mp_filtro,
         estado_pago=f_ep,
     )
 
     if registros:
         df_reg = pd.DataFrame(registros)
         df_reg["semana_abastece"] = df_reg["semana_abastece"].apply(normalizar_semana)
+        df_reg["metodo_pago"] = df_reg["metodo_pago"].fillna("")
 
         m1, m2, m3, m4 = st.columns(4)
         total_general = float(df_reg["total"].sum()) if "total" in df_reg else 0.0
@@ -784,23 +771,38 @@ elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
             "DSCTO": df_reg["descuento"].apply(_fmt_soles),
             "TOTAL": df_reg["total"].apply(_fmt_soles),
             "ESTADO PAGO": df_reg["estado_pago"],
-            "MÉTODO PAGO": df_reg["metodo_pago"],
+            "MÉTODO PAGO": df_reg["metodo_pago"].replace("", "Pendiente / Sin asignar"),
             "EERR": df_reg["clasificacion_eerr"],
             "OBSERVACION": df_reg["numero_factura"].fillna(""),
         })
 
         st.dataframe(df_hoja, use_container_width=True, hide_index=True)
 
-        with st.expander("Actualizar estado de pago de un registro"):
+        with st.expander("Actualizar estado de pago y método de pago"):
             ids_disp = df_reg["id"].tolist()
             id_sel = st.selectbox("ID de registro", ids_disp)
-            nuevo_est = st.selectbox("Nuevo estado de pago", ESTADOS_PAGO)
-            nueva_fp = st.date_input("Fecha de pago (si pasa a Cancelado)", value=date.today(), key="fp_upd_panel")
-            if st.button("Actualizar estado de pago"):
-                actualizar_estado_pago_bd(int(id_sel), nuevo_est, nueva_fp)
+            fila_actual = df_reg[df_reg["id"] == id_sel].iloc[0]
+
+            c_est, c_met, c_fec = st.columns(3)
+            with c_est:
+                idx_est = ESTADOS_PAGO.index(fila_actual["estado_pago"]) if fila_actual["estado_pago"] in ESTADOS_PAGO else 1
+                nuevo_est = st.selectbox("Estado de pago", ESTADOS_PAGO, index=idx_est)
+            with c_met:
+                if nuevo_est == "Pendiente":
+                    st.caption("Pendiente: método de pago queda vacío.")
+                    nuevo_met = ""
+                else:
+                    met_act = fila_actual["metodo_pago"]
+                    idx_met = METODOS_PAGO.index(met_act) if met_act in METODOS_PAGO else 0
+                    nuevo_met = st.selectbox("Método de pago", METODOS_PAGO, index=idx_met)
+            with c_fec:
+                nueva_fp = st.date_input("Fecha de pago (si es Cancelado)", value=date.today(), key="fp_upd_panel")
+
+            if st.button("Guardar cambio de pago", type="primary"):
+                actualizar_pago_presupuesto_bd(int(id_sel), nuevo_est, nuevo_met, nueva_fp)
                 limpiar_caches_bd()
-                st.session_state.mensaje_sap = f"Estado de pago actualizado para ID {id_sel}"
-                st.success("Estado de pago actualizado.")
+                st.session_state.mensaje_sap = f"Pago actualizado para ID {id_sel}: {nuevo_est}"
+                st.success("Estado y método de pago actualizados.")
                 st.rerun()
 
         with st.expander("Eliminar registro, lista/semana o proveedor (con confirmación)"):
