@@ -55,6 +55,27 @@ def _sanitizar_semana_key(key_name: str):
         st.session_state[key_name] = limpio
 
 
+def _parsear_cantidad(valor) -> float:
+    if valor is None:
+        return 0.0
+    if isinstance(valor, (int, float)):
+        return float(valor)
+    txt = str(valor).strip().replace(" ", "")
+    if not txt or txt.lower() == "nan":
+        return 0.0
+    if "." in txt and "," in txt:
+        if txt.rfind(",") > txt.rfind("."):
+            txt = txt.replace(".", "").replace(",", ".")
+        else:
+            txt = txt.replace(",", "")
+    elif "," in txt:
+        txt = txt.replace(",", ".")
+    try:
+        return float(txt)
+    except ValueError:
+        return 0.0
+
+
 def localizar_logo() -> str | None:
     for cand in [
         "logo_fosso.png",
@@ -677,13 +698,7 @@ if modulo == "Orden de pedido":
             else sel.strip()
         )
         und = st.session_state.get("txt_und_ord_v2", "").strip()
-        cnt_raw = st.session_state.get("txt_cnt_ord_v2", "1").replace(",", ".").strip()
-
-        try:
-            cant_val = float(cnt_raw)
-        except ValueError:
-            st.session_state["ord_aviso_v2"] = "Cantidad inválida. Usa números como 1, 1.5 o 1,5."
-            return
+        cant_val = _parsear_cantidad(st.session_state.get("txt_cnt_ord_v2", "1"))
 
         if not nom or not und or cant_val <= 0:
             st.session_state["ord_aviso_v2"] = "Selecciona un insumo, indica la unidad y una cantidad mayor a 0."
@@ -691,9 +706,9 @@ if modulo == "Orden de pedido":
 
         st.session_state["ord_aviso_v2"] = ""
         st.session_state.items_pedido.append({
-            "insumo": nom,
-            "unidad": und,
-            "cantidad": cant_val,
+            "INSUMO": nom,
+            "UNIDAD": und,
+            "CANTIDAD": cant_val,
         })
         st.session_state["sel_ins_ord_v2"] = ""
         st.session_state["txt_ins_ord_v2"] = ""
@@ -732,109 +747,224 @@ if modulo == "Orden de pedido":
     if st.session_state.get("ord_aviso_v2"):
         st.warning(st.session_state["ord_aviso_v2"])
 
-    with st.expander("Subir lista de insumos masiva (Excel / CSV o pegar lista)"):
-        t_mas1, t_mas2 = st.tabs(["Subir Excel (.xlsx) / CSV", "Pegar lista rápida"])
+    # --- SELECCIÓN EN BLOQUE ---
+    with st.expander("Seleccionar varios insumos en bloque (sin agregar uno por uno)", expanded=False):
+        st.caption("Elige varios insumos del catálogo y agrégales una cantidad inicial; luego podrás editar cada cantidad en la tabla tipo Excel.")
+        blo_sel = st.multiselect(
+            "Elige uno o más insumos",
+            options=nombres_catalogo,
+            key="ms_insumos_bloque",
+        )
+        b_c1, b_c2, b_c3 = st.columns([1.2, 1.2, 1.6])
+        with b_c1:
+            cant_bloque_txt = st.text_input("Cantidad inicial", value="1", key="cnt_bloque_txt")
+        with b_c2:
+            forzar_und_bloque = st.checkbox("Forzar misma unidad", value=False, key="chk_forzar_und_bloque")
+            und_bloque_custom = st.text_input("Unidad forzada", value="und", disabled=not forzar_und_bloque, key="und_bloque_custom")
+        with b_c3:
+            st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
+            if st.button("Agregar seleccionados en bloque", type="primary", use_container_width=True, key="btn_add_bloque"):
+                if not blo_sel:
+                    st.warning("Selecciona al menos un insumo en la lista desplegable.")
+                else:
+                    cnt_b = _parsear_cantidad(cant_bloque_txt)
+                    if cnt_b <= 0:
+                        st.warning("Ingresa una cantidad inicial mayor a 0.")
+                    else:
+                        for nom_b in blo_sel:
+                            und_b = (
+                                (und_bloque_custom.strip() or "und")
+                                if forzar_und_bloque
+                                else (mapa_catalogo.get(nom_b, {}).get("unidad") or "und")
+                            )
+                            st.session_state.items_pedido.append({
+                                "INSUMO": nom_b,
+                                "UNIDAD": und_b,
+                                "CANTIDAD": cnt_b,
+                            })
+                        st.session_state.mensaje_sap = f"Agregados {len(blo_sel)} insumos en bloque a la orden"
+                        st.rerun()
+
+    # --- SUBIR LISTA DE ORDEN DE PEDIDO (INSUMO / UNIDAD / CANTIDAD) ---
+    with st.expander("Subir lista de orden de pedido (INSUMO / UNIDAD / CANTIDAD)", expanded=True):
+        t_mas1, t_mas2 = st.tabs(["Subir Excel (.xlsx) / CSV", "Pegar lista (INSUMO | UNIDAD | CANTIDAD)"])
         with t_mas1:
-            st.caption("El archivo puede tener columnas `insumo`, `unidad` y opcionalmente `cantidad` y `rubro`.")
-            arch_ins = st.file_uploader("Selecciona archivo de insumos", type=["xlsx", "xls", "csv"], key="up_ins_masivo")
-            agregar_a_orden = st.checkbox("También agregarlos a la orden actual", value=True, key="chk_add_ord")
-            if arch_ins and st.button("Importar lista al catálogo", type="primary", key="btn_imp_arch"):
+            st.caption("Orden esperado de columnas: **Columna 1 = INSUMO**, **Columna 2 = UNIDAD**, **Columna 3 = CANTIDAD**.")
+            arch_ins = st.file_uploader("Selecciona archivo de orden (.xlsx, .xls, .csv)", type=["xlsx", "xls", "csv"], key="up_ins_masivo")
+            guardar_en_catalogo = st.checkbox("Actualizar también el catálogo histórico con estos insumos", value=True, key="chk_save_cat_ord")
+            if arch_ins and st.button("Cargar lista a la orden", type="primary", key="btn_imp_arch"):
                 try:
                     if arch_ins.name.lower().endswith(".csv"):
-                        df_up = pd.read_csv(arch_ins)
+                        df_up = pd.read_csv(arch_ins, header=None)
                     else:
-                        df_up = pd.read_excel(arch_ins)
-                    df_up.columns = [str(c).strip().lower() for c in df_up.columns]
-                    col_ins = next((c for c in df_up.columns if "insumo" in c or "producto" in c), df_up.columns[0])
-                    col_und = next((c for c in df_up.columns if "und" in c or "unidad" in c), None)
-                    col_cnt = next((c for c in df_up.columns if "cant" in c), None)
-                    col_rub = next((c for c in df_up.columns if "rubro" in c), None)
+                        df_up = pd.read_excel(arch_ins, header=None)
 
-                    filas_cat = []
-                    for _, r in df_up.iterrows():
-                        nom = str(r.get(col_ins) or "").strip()
-                        if not nom or nom.lower() == "nan":
-                            continue
-                        und = str(r.get(col_und) or "und").strip() if col_und and pd.notna(r.get(col_und)) else "und"
-                        rub = str(r.get(col_rub) or tipo_pedido).strip() if col_rub and pd.notna(r.get(col_rub)) else tipo_pedido
-                        filas_cat.append({"insumo": nom, "unidad": und, "rubro": rub})
-                        if agregar_a_orden:
-                            cnt_raw = str(r.get(col_cnt)).replace(",", ".").strip() if col_cnt and pd.notna(r.get(col_cnt)) else "0"
-                            try:
-                                cnt_val = float(cnt_raw)
-                            except ValueError:
-                                cnt_val = 0.0
-                            if cnt_val > 0:
-                                st.session_state.items_pedido.append({"insumo": nom, "unidad": und, "cantidad": cnt_val})
+                    df_up = df_up.dropna(how="all")
+                    if df_up.empty:
+                        st.warning("El archivo está vacío.")
+                    else:
+                        primera_celda = str(df_up.iloc[0, 0] or "").strip().lower()
+                        segunda_celda = str(df_up.iloc[0, 1] or "").strip().lower() if df_up.shape[1] > 1 else ""
+                        if "insumo" in primera_celda and ("unidad" in segunda_celda or "und" in segunda_celda):
+                            df_up = df_up.iloc[1:].reset_index(drop=True)
 
-                    total_cat = cargar_catalogo_masivo(filas_cat)
-                    limpiar_caches_bd()
-                    st.session_state.mensaje_sap = f"Se cargaron {total_cat} insumos al catálogo"
-                    st.success(f"Se importaron **{total_cat}** insumos al historial/catálogo.")
-                    st.rerun()
+                        filas_cat = []
+                        agregados_ord = 0
+                        for _, r in df_up.iterrows():
+                            nom = str(r.iloc[0] if len(r) > 0 and pd.notna(r.iloc[0]) else "").strip()
+                            if not nom or nom.lower() == "nan":
+                                continue
+                            und = str(r.iloc[1] if len(r) > 1 and pd.notna(r.iloc[1]) else "und").strip() or "und"
+                            cnt_val = _parsear_cantidad(r.iloc[2] if len(r) > 2 and pd.notna(r.iloc[2]) else 1)
+                            if cnt_val <= 0:
+                                cnt_val = 1.0
+
+                            st.session_state.items_pedido.append({
+                                "INSUMO": nom,
+                                "UNIDAD": und,
+                                "CANTIDAD": cnt_val,
+                            })
+                            agregados_ord += 1
+                            if guardar_en_catalogo:
+                                rub_cat = tipo_pedido if tipo_pedido in RUBROS else "Insumos menores"
+                                filas_cat.append({"insumo": nom, "unidad": und, "rubro": rub_cat})
+
+                        if guardar_en_catalogo and filas_cat:
+                            cargar_catalogo_masivo(filas_cat)
+                            limpiar_caches_bd()
+
+                        st.session_state.mensaje_sap = f"Cargados {agregados_ord} ítems a la orden (INSUMO / UNIDAD / CANTIDAD)"
+                        st.success(f"Se cargaron **{agregados_ord}** ítems a la vista previa de la orden.")
+                        st.rerun()
                 except Exception as e:
                     st.error(f"No se pudo leer el archivo: {e}")
 
         with t_mas2:
-            st.caption("Un insumo por línea. Ejemplo: `Arroz costeño | saco | 5`")
+            st.caption("Una fila por línea en el orden **INSUMO | UNIDAD | CANTIDAD** (separado por `|`, tabulador o `;`).")
             texto_lista = st.text_area(
-                "Lista de insumos",
-                placeholder="Arroz costeño | saco | 5\nAzúcar rubia | saco | 2",
-                height=110,
+                "Lista de orden",
+                placeholder="Huevos x 360 und | und | 1500\nFideo tallarin x 10kg | kg | 40\nGalleta Soda x 40und | cajas | 14",
+                height=120,
                 key="txt_lista_ins",
             )
-            if st.button("Cargar lista pegada", type="primary", key="btn_imp_txt"):
+            if st.button("Cargar lista pegada a la orden", type="primary", key="btn_imp_txt"):
                 lineas = [ln.strip() for ln in (texto_lista or "").splitlines() if ln.strip()]
                 filas_cat = []
                 agregados_ord = 0
                 for ln in lineas:
-                    partes = [p.strip() for p in ln.split("|")]
-                    nom = partes[0]
+                    if "|" in ln:
+                        partes = [p.strip() for p in ln.split("|")]
+                    elif "\t" in ln:
+                        partes = [p.strip() for p in ln.split("\t")]
+                    elif ";" in ln:
+                        partes = [p.strip() for p in ln.split(";")]
+                    else:
+                        partes = [ln.strip()]
+
+                    nom = partes[0] if len(partes) > 0 else ""
+                    if not nom:
+                        continue
                     und = partes[1] if len(partes) > 1 and partes[1] else "und"
-                    filas_cat.append({"insumo": nom, "unidad": und, "rubro": tipo_pedido})
-                    if len(partes) > 2 and partes[2]:
-                        try:
-                            c_val = float(partes[2].replace(",", ".").strip())
-                            if c_val > 0:
-                                st.session_state.items_pedido.append({"insumo": nom, "unidad": und, "cantidad": c_val})
-                                agregados_ord += 1
-                        except ValueError:
-                            pass
-                n_cat = cargar_catalogo_masivo(filas_cat)
-                limpiar_caches_bd()
-                st.session_state.mensaje_sap = f"Cargados {n_cat} insumos al catálogo ({agregados_ord} a la orden)"
-                st.success(f"Se guardaron **{n_cat}** insumos y se añadieron **{agregados_ord}** a la orden.")
+                    cnt_val = _parsear_cantidad(partes[2] if len(partes) > 2 and partes[2] else 1)
+                    if cnt_val <= 0:
+                        cnt_val = 1.0
+
+                    st.session_state.items_pedido.append({
+                        "INSUMO": nom,
+                        "UNIDAD": und,
+                        "CANTIDAD": cnt_val,
+                    })
+                    agregados_ord += 1
+                    rub_cat = tipo_pedido if tipo_pedido in RUBROS else "Insumos menores"
+                    filas_cat.append({"insumo": nom, "unidad": und, "rubro": rub_cat})
+
+                if filas_cat:
+                    cargar_catalogo_masivo(filas_cat)
+                    limpiar_caches_bd()
+
+                st.session_state.mensaje_sap = f"Cargados {agregados_ord} ítems a la orden"
+                st.success(f"Se añadieron **{agregados_ord}** ítems a la vista previa de la orden.")
                 st.rerun()
 
-    if st.session_state.items_pedido:
-        st.caption("Edición directa en tabla: modifica celdas o usa el ícono de basurero a la izquierda para eliminar filas.")
-        df_edit_ped = st.data_editor(
-            pd.DataFrame(st.session_state.items_pedido),
-            num_rows="dynamic",
-            use_container_width=True,
-            key="editor_pedido",
-        )
-        st.session_state.items_pedido = df_edit_ped.dropna(subset=["insumo"]).to_dict("records")
+    # --- VISTA PREVIA TIPO EXCEL EDITABLE ---
+    st.divider()
+    st.subheader("Vista previa tipo Excel — Orden de pedido (INSUMO / UNIDAD / CANTIDAD)")
+    st.caption("Edita directamente en las celdas, agrega filas abajo o selecciona filas y pulsa el ícono de basurero para quitarlas.")
 
-        df_ped_vista = pd.DataFrame(st.session_state.items_pedido)
-        if not df_ped_vista.empty:
-            df_ped_vista["cantidad"] = df_ped_vista["cantidad"].apply(
-                lambda x: f"{float(str(x).replace(',', '.')):g}".replace(".", ",")
-            )
+    filas_previa = []
+    for it in st.session_state.items_pedido:
+        nom_it = str(it.get("INSUMO") or it.get("insumo") or "").strip()
+        if not nom_it:
+            continue
+        und_it = str(it.get("UNIDAD") or it.get("unidad") or "und").strip() or "und"
+        cnt_it = _parsear_cantidad(it.get("CANTIDAD") if "CANTIDAD" in it else it.get("cantidad"))
+        filas_previa.append({
+            "INSUMO": nom_it,
+            "UNIDAD": und_it,
+            "CANTIDAD": cnt_it,
+        })
+
+    df_base_previa = pd.DataFrame(filas_previa, columns=["INSUMO", "UNIDAD", "CANTIDAD"])
+
+    df_edit_ped = st.data_editor(
+        df_base_previa,
+        num_rows="dynamic",
+        use_container_width=True,
+        hide_index=False,
+        column_config={
+            "INSUMO": st.column_config.TextColumn("INSUMO", required=True),
+            "UNIDAD": st.column_config.TextColumn("UNIDAD", required=True),
+            "CANTIDAD": st.column_config.NumberColumn("CANTIDAD", min_value=0.0, step=0.5, format="%.2f"),
+        },
+        key="editor_pedido",
+    )
+
+    items_normalizados = []
+    if df_edit_ped is not None and not df_edit_ped.empty:
+        for _, r in df_edit_ped.iterrows():
+            nom_r = str(r.get("INSUMO") or "").strip()
+            if not nom_r or nom_r.lower() == "nan":
+                continue
+            und_r = str(r.get("UNIDAD") or "und").strip() or "und"
+            cnt_r = _parsear_cantidad(r.get("CANTIDAD"))
+            items_normalizados.append({
+                "INSUMO": nom_r,
+                "UNIDAD": und_r,
+                "CANTIDAD": cnt_r,
+            })
+
+    st.session_state.items_pedido = items_normalizados
+
+    if items_normalizados:
+        total_cantidades = sum(x["CANTIDAD"] for x in items_normalizados)
+        m_o1, m_o2 = st.columns(2)
+        with m_o1:
+            st.metric("Total de ítems", len(items_normalizados))
+        with m_o2:
+            st.metric("Suma de cantidades", _fmt_cant(total_cantidades))
+
+        df_ped_vista = pd.DataFrame([
+            {
+                "insumo": x["INSUMO"],
+                "unidad": x["UNIDAD"],
+                "cantidad": _fmt_cant(x["CANTIDAD"]),
+            }
+            for x in items_normalizados
+        ])
 
         btn_g, btn_l = st.columns([2, 1])
         with btn_g:
             if st.button("Guardar orden de pedido", type="primary", use_container_width=True):
-                if not proveedor.strip() or not semana_abastece or df_ped_vista.empty:
+                if not proveedor.strip() or not semana_abastece or not items_normalizados:
                     st.error("Ingresa proveedor, número de semana (ej. 49 o 50) y al menos un ítem.")
                 else:
                     items_limpios = [
                         {
-                            "insumo": str(r["insumo"]).strip(),
-                            "unidad": str(r["unidad"]).strip(),
-                            "cantidad": float(str(r["cantidad"]).replace(",", ".")),
+                            "insumo": x["INSUMO"],
+                            "unidad": x["UNIDAD"],
+                            "cantidad": x["CANTIDAD"],
                         }
-                        for _, r in pd.DataFrame(st.session_state.items_pedido).iterrows()
+                        for x in items_normalizados
                     ]
                     try:
                         cod = guardar_orden_pedido(
@@ -883,6 +1013,8 @@ if modulo == "Orden de pedido":
                 st.session_state.items_pedido = []
                 st.session_state.mensaje_sap = "Lista de orden limpiada"
                 st.rerun()
+    else:
+        st.info("Agrega insumos de forma individual, en bloque o subiendo una lista para ver la vista previa tipo Excel.")
 
 
 # ==========================================
