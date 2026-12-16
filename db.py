@@ -156,7 +156,7 @@ INSUMOS_MAESTROS = [
 
 PROVEEDORES_MAESTROS = [
     "MAKRO TRUX",
-    "MAKRI CIX",
+    "MAKRO CIX",
     "QPOLLO",
     "AGUSTIN",
     "GAS NORTE",
@@ -232,8 +232,11 @@ RUBROS = [
 
 def _normalizar_proveedor(nombre: str) -> str:
     txt = str(nombre or "").strip()
-    if txt.upper() == "MAKRO":
+    upper = txt.upper()
+    if upper == "MAKRO":
         return "MAKRO TRUX"
+    if upper == "MAKRI CIX":
+        return "MAKRO CIX"
     return txt
 
 
@@ -581,6 +584,8 @@ def consultar_presupuestos(semana=None, proveedor=None, centro_costo=None, metod
         prov_norm = _normalizar_proveedor(proveedor)
         if prov_norm == "MAKRO TRUX":
             query += " AND UPPER(TRIM(COALESCE(proveedor, ''))) IN ('MAKRO TRUX', 'MAKRO')"
+        elif prov_norm == "MAKRO CIX":
+            query += " AND UPPER(TRIM(COALESCE(proveedor, ''))) IN ('MAKRO CIX', 'MAKRI CIX')"
         else:
             query += " AND proveedor = %s"
             params.append(prov_norm)
@@ -629,7 +634,13 @@ def eliminar_proveedor_bd(proveedor: str, eliminar_registros: bool = False):
     prov_norm = _normalizar_proveedor(proveedor)
     if not prov_norm:
         return
-    objetivos = ["MAKRO TRUX", "MAKRO"] if prov_norm == "MAKRO TRUX" else [prov_norm]
+    if prov_norm == "MAKRO TRUX":
+        objetivos = ["MAKRO TRUX", "MAKRO"]
+    elif prov_norm == "MAKRO CIX":
+        objetivos = ["MAKRO CIX", "MAKRI CIX"]
+    else:
+        objetivos = [prov_norm]
+
     conn = get_connection()
     try:
         with conn.cursor() as cur:
@@ -674,6 +685,15 @@ def eliminar_presupuestos_por_semana(semana: str, proveedor: str = "Todos"):
                         DELETE FROM presupuestos
                         WHERE REGEXP_REPLACE(COALESCE(semana_abastece, ''), '[^0-9]', '', 'g') = %s
                           AND UPPER(TRIM(COALESCE(proveedor, ''))) IN ('MAKRO TRUX', 'MAKRO')
+                        """,
+                        (sem_num,),
+                    )
+                elif prov_norm == "MAKRO CIX":
+                    cur.execute(
+                        """
+                        DELETE FROM presupuestos
+                        WHERE REGEXP_REPLACE(COALESCE(semana_abastece, ''), '[^0-9]', '', 'g') = %s
+                          AND UPPER(TRIM(COALESCE(proveedor, ''))) IN ('MAKRO CIX', 'MAKRI CIX')
                         """,
                         (sem_num,),
                     )
