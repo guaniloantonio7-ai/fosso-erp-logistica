@@ -20,6 +20,7 @@ from db import (
     obtener_catalogo as _obtener_catalogo_bd,
     cargar_catalogo_masivo,
     obtener_proveedores_pedidos as _obtener_proveedores_bd,
+    registrar_proveedor_en_sesion,
     guardar_orden_pedido,
     guardar_presupuesto_filas,
     actualizar_pago_presupuesto_bd,
@@ -61,14 +62,25 @@ def _normalizar_nombre_proveedor(nombre: str) -> str:
 
 
 def _lista_proveedores_actualizada(proveedores_bd: list[str]) -> list[str]:
-    base = ["MAKRO TRUX", "MAKRO CIX"]
-    combinados = base + list(PROVEEDORES_MAESTROS or []) + list(proveedores_bd or [])
+    base = ["MAKRO TRUX", "MAKRO CIX", "SHUGUR", "YUGOCORP"]
+    creados_sesion = list(st.session_state.get("proveedores_creados_sesion") or [])
+    combinados = base + list(PROVEEDORES_MAESTROS or []) + list(proveedores_bd or []) + creados_sesion
     resultado = []
     for p in combinados:
         p_norm = _normalizar_nombre_proveedor(p)
         if p_norm and p_norm not in resultado:
             resultado.append(p_norm)
     return resultado
+
+
+def _crear_proveedor_y_limpiar(key_input: str, key_aviso: str):
+    nuevo = registrar_proveedor_en_sesion(st.session_state.get(key_input, ""))
+    if not nuevo:
+        st.session_state[key_aviso] = "Escribe un nombre de proveedor válido."
+        return
+    st.session_state[key_input] = ""
+    st.session_state[key_aviso] = f"Proveedor '{nuevo}' creado y añadido a los desplegables."
+    st.session_state.mensaje_sap = f"Proveedor creado: {nuevo}"
 
 
 def _sanitizar_semana_key(key_name: str):
@@ -154,7 +166,7 @@ def _parsear_filas_pegadas(texto: str, proveedor_por_defecto: str = "") -> list[
                 tiene_col_proveedor = True
 
         if tiene_col_proveedor:
-            prov_fila = _normalizar_nombre_proveedor(c0) or prov_def
+            prov_fila = registrar_proveedor_en_sesion(c0) or prov_def
             nom = c1
             und = partes[2] if len(partes) > 2 and partes[2] else "und"
             cnt_val = _parsear_cantidad(partes[3] if len(partes) > 3 and partes[3] else 1)
@@ -730,6 +742,8 @@ if "entro_erp" not in st.session_state:
     st.session_state.entro_erp = False
 if "modulo_activo" not in st.session_state:
     st.session_state.modulo_activo = "Orden de pedido"
+if "proveedores_creados_sesion" not in st.session_state:
+    st.session_state.proveedores_creados_sesion = []
 if "items_pedido" not in st.session_state:
     st.session_state.items_pedido = []
 if "cola_nuevos_pedido" not in st.session_state:
@@ -894,6 +908,24 @@ with st.sidebar:
     st.session_state.modulo_activo = seleccion_menu
 
     st.divider()
+    with st.expander("Crear nuevo proveedor", expanded=False):
+        st.text_input(
+            "Nombre del proveedor",
+            placeholder="Ej. DISTRIBUIDORA NORTE",
+            key="txt_crear_prov_sidebar",
+        )
+        st.button(
+            "Guardar proveedor",
+            type="primary",
+            use_container_width=True,
+            key="btn_crear_prov_sidebar",
+            on_click=_crear_proveedor_y_limpiar,
+            args=("txt_crear_prov_sidebar", "aviso_crear_prov_sidebar"),
+        )
+        if st.session_state.get("aviso_crear_prov_sidebar"):
+            st.caption(st.session_state["aviso_crear_prov_sidebar"])
+
+    st.divider()
     if st.button("Limpiar lista actual", use_container_width=True):
         _limpiar_vista_previa_total()
         st.session_state.items_presupuesto = []
@@ -956,8 +988,8 @@ if modulo == "Orden de pedido":
                 key="sel_prov_ord_gral",
             )
             if origen_prov == "+ Escribir nuevo proveedor...":
-                proveedor_general = _normalizar_nombre_proveedor(
-                    st.text_input("Nombre proveedor general", placeholder="Ej. MAKRO TRUX", key="txt_prov_ord_gral")
+                proveedor_general = registrar_proveedor_en_sesion(
+                    st.text_input("Nombre proveedor general", placeholder="Ej. SHUGUR o YUGOCORP", key="txt_prov_ord_gral")
                 )
             else:
                 proveedor_general = _normalizar_nombre_proveedor(origen_prov)
@@ -1020,7 +1052,7 @@ if modulo == "Orden de pedido":
 
         sel_pf = st.session_state.get("sel_prov_fila_v3", "")
         if sel_pf == OPCION_NUEVO_PROV:
-            prov_fila = _normalizar_nombre_proveedor(st.session_state.get("txt_prov_fila_nueva_v3", ""))
+            prov_fila = registrar_proveedor_en_sesion(st.session_state.get("txt_prov_fila_nueva_v3", ""))
         else:
             prov_fila = _normalizar_nombre_proveedor(sel_pf)
         if not prov_fila:
@@ -1095,7 +1127,7 @@ if modulo == "Orden de pedido":
         )
         texto_pegar_directo = st.text_area(
             "Pega aquí tus filas copiadas (Excel / tabla)",
-            placeholder="MAKRO TRUX\tAceite vegetal x 18lt\tbalde\t3\tEntrega lunes\nMAKRO CIX\tGuantes nitrilo\tpar\t12\tTalla L",
+            placeholder="SHUGUR\tAceite vegetal x 18lt\tbalde\t3\tEntrega lunes\nYUGOCORP\tGuantes nitrilo\tpar\t12\tTalla L",
             height=115,
             key="txt_pegar_excel_directo",
         )
@@ -1215,7 +1247,9 @@ if modulo == "Orden de pedido":
                     agregados_ord = 0
                     for _, r in df_up.iterrows():
                         if tiene_prov_archivo:
-                            prov_val = _normalizar_nombre_proveedor(r.iloc[0] if len(r) > 0 and pd.notna(r.iloc[0]) else "") or proveedor_general
+                            prov_val = registrar_proveedor_en_sesion(
+                                r.iloc[0] if len(r) > 0 and pd.notna(r.iloc[0]) else ""
+                            ) or proveedor_general
                             nom = str(r.iloc[1] if len(r) > 1 and pd.notna(r.iloc[1]) else "").strip()
                             und = str(r.iloc[2] if len(r) > 2 and pd.notna(r.iloc[2]) else "und").strip() or "und"
                             cnt_val = _parsear_cantidad(r.iloc[3] if len(r) > 3 and pd.notna(r.iloc[3]) else 1)
@@ -1399,7 +1433,7 @@ if modulo == "Orden de pedido":
             nom_n = str(row_ed.get("INSUMO") or "").strip()
             if not nom_n:
                 continue
-            prov_n = _normalizar_nombre_proveedor(row_ed.get("PROVEEDOR")) or proveedor_general
+            prov_n = registrar_proveedor_en_sesion(row_ed.get("PROVEEDOR")) or proveedor_general
             items_normalizados.append({
                 "PROVEEDOR": prov_n,
                 "INSUMO": nom_n,
@@ -1596,8 +1630,8 @@ elif modulo == "Presupuestos":
             idx_prov = todos_proveedores.index(ia_prov_norm) if ia_prov_norm in todos_proveedores else 0
             proveedor_p = st.selectbox("Proveedor", todos_proveedores, index=idx_prov, key="prov_sel")
         else:
-            proveedor_p = _normalizar_nombre_proveedor(
-                st.text_input("Proveedor", value=ia_prov_norm, placeholder="Nombre del proveedor", key="prov_txt")
+            proveedor_p = registrar_proveedor_en_sesion(
+                st.text_input("Proveedor", value=ia_prov_norm, placeholder="Nombre del nuevo proveedor", key="prov_txt")
             )
 
     st.divider()
@@ -1612,7 +1646,7 @@ elif modulo == "Presupuestos":
             if resultado.get("numero_factura"):
                 st.session_state.ia_factura_num = str(resultado["numero_factura"]).strip()
             if resultado.get("proveedor_detectado"):
-                st.session_state.ia_proveedor = _normalizar_nombre_proveedor(resultado["proveedor_detectado"])
+                st.session_state.ia_proveedor = registrar_proveedor_en_sesion(resultado["proveedor_detectado"])
 
             sem_ia_num = semana_pres or normalizar_semana(st.session_state.ia_semana) or "0"
             nuevos = []
@@ -1655,8 +1689,8 @@ elif modulo == "Presupuestos":
             )
             sem_ed = normalizar_semana(sem_ed_raw)
         with e_c2:
-            prov_ed = _normalizar_nombre_proveedor(
-                st.text_input("Proveedor (editable)", value=proveedor_p, placeholder="Ej. MAKRO TRUX", key="prov_ed_ia")
+            prov_ed = registrar_proveedor_en_sesion(
+                st.text_input("Proveedor (editable)", value=proveedor_p, placeholder="Ej. SHUGUR o YUGOCORP", key="prov_ed_ia")
             )
         with e_c3:
             fac_ed = st.text_input("N° de factura (editable)", value=numero_factura, placeholder="Ej. FA16-01905659", key="fac_ed_ia")
@@ -1798,7 +1832,7 @@ elif modulo == "Presupuestos":
 
         st.session_state.items_presupuesto.append({
             "semana_abastece": sem_val or "0",
-            "proveedor": _normalizar_nombre_proveedor(prov_val),
+            "proveedor": registrar_proveedor_en_sesion(prov_val),
             "numero_factura": (fac_val or "").strip(),
             "insumo": nombre_efectivo,
             "unidad": und_val,
@@ -1868,13 +1902,13 @@ elif modulo == "Presupuestos":
             if st.button("Guardar presupuesto y respaldo en base central", type="primary", use_container_width=True):
                 filas_a_guardar = []
                 sem_grupo = semana_pres or "0"
-                prov_grupo = _normalizar_nombre_proveedor(proveedor_p)
+                prov_grupo = registrar_proveedor_en_sesion(proveedor_p)
                 fac_grupo = (numero_factura or "").strip()
 
                 for _, row in pd.DataFrame(st.session_state.items_presupuesto).dropna(subset=["insumo"]).iterrows():
                     rub_actual = row["rubro"] if row["rubro"] in RUBROS else "Insumos menores"
                     sem_final = normalizar_semana(row.get("semana_abastece")) or sem_grupo
-                    prov_final = _normalizar_nombre_proveedor(row.get("proveedor") or prov_grupo or "")
+                    prov_final = registrar_proveedor_en_sesion(row.get("proveedor") or prov_grupo or "")
                     fac_final = str(row.get("numero_factura") or fac_grupo or "").strip()
                     if not sem_grupo and sem_final:
                         sem_grupo = sem_final
