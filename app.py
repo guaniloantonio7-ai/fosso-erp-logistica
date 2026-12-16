@@ -47,6 +47,8 @@ TIPOS_RESPALDO = [
     ("detraccion", "Detracción"),
 ]
 
+EDITOR_PEDIDO_KEY = "editor_pedido_fijo"
+
 
 def _sanitizar_semana_key(key_name: str):
     actual = st.session_state.get(key_name, "")
@@ -172,6 +174,7 @@ def _construir_filas_respaldo(
         cc_v = str(r.get("centro_costo") or "").strip()
         prov_v = str(r.get("proveedor") or "").strip()
         fac_v = str(r.get("numero_factura") or "").strip()
+        obs_v = str(r.get("observaciones") or r.get("observacion") or "").strip()
 
         doc_bd = str(r.get("documentos_respaldo") or "").strip()
         info_ses = mapa_respaldo.get((sem_n, cc_v, prov_v.upper(), fac_v.upper())) or mapa_respaldo.get(
@@ -186,6 +189,8 @@ def _construir_filas_respaldo(
             guias = ", ".join(a["nombre"] for a in info_ses["docs"].get("guia", [])) or "—"
             dets = ", ".join(a["nombre"] for a in info_ses["docs"].get("detraccion", [])) or "—"
             resumen = info_ses.get("resumen") or doc_bd or "—"
+            if not obs_v:
+                obs_v = str(info_ses.get("observaciones") or "").strip()
         else:
             ocs = cots = vouch = comps = guias = dets = "—"
             resumen = doc_bd or r.get("archivo_factura_url") or "—"
@@ -205,6 +210,7 @@ def _construir_filas_respaldo(
             "RUBRO": r.get("rubro") or "",
             "EERR": r.get("clasificacion_eerr") or "",
             "N° FACTURA": fac_v or "—",
+            "OBSERVACIONES": obs_v or "—",
             "RESPALDO ADJUNTOS": resumen,
             "O.C. / COT. / VOU. / COMP. / GUÍA / DET.": (
                 f"OC: {ocs} | Cot: {cots} | Vou: {vouch} | Comp: {comps} | Guía: {guias} | Det: {dets}"
@@ -341,11 +347,118 @@ def _escribir_hoja_estilizada(
             v_str = str(fila.get(col_name) or "")
             if len(v_str) > max_len:
                 max_len = len(v_str)
-        if col_name in {"RESPALDO ADJUNTOS", "O.C. / COT. / VOU. / COMP. / GUÍA / DET."}:
+        if col_name in {"RESPALDO ADJUNTOS", "O.C. / COT. / VOU. / COMP. / GUÍA / DET.", "OBSERVACIONES"}:
             ancho = min(max(max_len + 4, 28), 55)
         else:
             ancho = min(max(max_len + 4, 11), 36)
         ws.column_dimensions[letra_col].width = ancho
+
+
+def _excel_orden_con_cabecera_bytes(
+    proveedor: str,
+    tipo_pedido: str,
+    centro_costo: str,
+    fecha_pedido: date,
+    semana_abastece: str,
+    observaciones: str,
+    df_items_vista: pd.DataFrame,
+    logo_path: str | None = None,
+) -> bytes:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "OrdenPedido"
+    ws.views.sheetView[0].showGridLines = True
+
+    verde_fosso = PatternFill(start_color="1B6B3A", end_color="1B6B3A", fill_type="solid")
+    fila_par = PatternFill(start_color="F6FAF7", end_color="F6FAF7", fill_type="solid")
+    fila_impar = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
+    fuente_tit = Font(name="Calibri", size=16, bold=True, color="111827")
+    fuente_meta_lbl = Font(name="Calibri", size=10, bold=True, color="14532D")
+    fuente_meta_val = Font(name="Calibri", size=10, bold=False, color="111827")
+    fuente_cab = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+    fuente_dato = Font(name="Calibri", size=10, bold=False, color="111827")
+    borde = Border(
+        left=Side(style="thin", color="CBD5E1"),
+        right=Side(style="thin", color="CBD5E1"),
+        top=Side(style="thin", color="CBD5E1"),
+        bottom=Side(style="thin", color="CBD5E1"),
+    )
+
+    fila_top = 1
+    if logo_path and os.path.exists(logo_path):
+        try:
+            img = XLImage(logo_path)
+            img.width = 130
+            img.height = 48
+            ws.add_image(img, "A1")
+            fila_top = 4
+        except Exception:
+            fila_top = 1
+
+    ws.merge_cells(f"A{fila_top}:C{fila_top}")
+    c_tit = ws.cell(row=fila_top, column=1, value="ORDEN DE PEDIDO - FOSSO")
+    c_tit.font = fuente_tit
+    c_tit.alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[fila_top].height = 26
+
+    meta_filas = [
+        ("PROVEEDOR", proveedor or "—"),
+        ("TIPO / RUBRO", tipo_pedido or "General"),
+        ("FUNDO / CC", centro_costo or "—"),
+        ("FECHA PEDIDO", str(fecha_pedido)),
+        ("SEMANA", semana_abastece or "—"),
+        ("OBSERVACIONES", observaciones or "—"),
+    ]
+    r_idx = fila_top + 1
+    for lbl, val in meta_filas:
+        ws.cell(row=r_idx, column=1, value=lbl).font = fuente_meta_lbl
+        ws.merge_cells(start_row=r_idx, start_column=2, end_row=r_idx, end_column=3)
+        c_v = ws.cell(row=r_idx, column=2, value=val)
+        c_v.font = fuente_meta_val
+        for col_i in (1, 2, 3):
+            ws.cell(row=r_idx, column=col_i).border = borde
+        ws.row_dimensions[r_idx].height = 20
+        r_idx += 1
+
+    r_idx += 1
+    cabeceras = ["INSUMO", "UNIDAD", "CANTIDAD"]
+    ws.row_dimensions[r_idx].height = 24
+    for col_i, h_txt in enumerate(cabeceras, start=1):
+        cell = ws.cell(row=r_idx, column=col_i, value=h_txt)
+        cell.fill = verde_fosso
+        cell.font = fuente_cab
+        cell.border = borde
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    r_idx += 1
+    for idx_f, (_, row_f) in enumerate(df_items_vista.iterrows()):
+        fill_r = fila_par if idx_f % 2 == 1 else fila_impar
+        ws.row_dimensions[r_idx].height = 21
+        vals = [
+            str(row_f.get("insumo") or row_f.get("INSUMO") or ""),
+            str(row_f.get("unidad") or row_f.get("UNIDAD") or ""),
+            row_f.get("cantidad") if "cantidad" in row_f else row_f.get("CANTIDAD"),
+        ]
+        for col_i, v in enumerate(vals, start=1):
+            c = ws.cell(row=r_idx, column=col_i, value=v)
+            c.fill = fill_r
+            c.font = fuente_dato
+            c.border = borde
+            if col_i == 3:
+                c.alignment = Alignment(horizontal="right", vertical="center")
+            elif col_i == 2:
+                c.alignment = Alignment(horizontal="center", vertical="center")
+            else:
+                c.alignment = Alignment(horizontal="left", vertical="center")
+        r_idx += 1
+
+    ws.column_dimensions["A"].width = 44
+    ws.column_dimensions["B"].width = 16
+    ws.column_dimensions["C"].width = 18
+
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
 
 
 def _excel_detallado_con_respaldo_bytes(
@@ -390,6 +503,7 @@ def _excel_detallado_con_respaldo_bytes(
             "PROVEEDOR": item.get("proveedor"),
             "N° FACTURA": item.get("numero_factura"),
             "FECHA REGISTRO": item.get("fecha_registro"),
+            "OBSERVACIONES": item.get("observaciones") or "—",
             "ORDEN DE COMPRA": ", ".join(a["nombre"] for a in d.get("orden_compra", [])) or "—",
             "COTIZACIÓN": ", ".join(a["nombre"] for a in d.get("cotizacion", [])) or "—",
             "VOUCHER": ", ".join(a["nombre"] for a in d.get("voucher", [])) or "—",
@@ -513,10 +627,16 @@ if "modulo_activo" not in st.session_state:
     st.session_state.modulo_activo = "Orden de pedido"
 if "items_pedido" not in st.session_state:
     st.session_state.items_pedido = []
+if "cola_nuevos_pedido" not in st.session_state:
+    st.session_state.cola_nuevos_pedido = []
+if "aviso_pedido_en_sitio" not in st.session_state:
+    st.session_state.aviso_pedido_en_sitio = ""
 if "items_presupuesto" not in st.session_state:
     st.session_state.items_presupuesto = []
 if "respaldos_guardados" not in st.session_state:
     st.session_state.respaldos_guardados = []
+if "observaciones_presupuesto" not in st.session_state:
+    st.session_state.observaciones_presupuesto = ""
 if "mensaje_sap" not in st.session_state:
     st.session_state.mensaje_sap = "Listo | Conexión activa con base central"
 if "ia_semana" not in st.session_state:
@@ -538,6 +658,76 @@ def _fmt_cant(val) -> str:
     if n.is_integer():
         return str(int(n))
     return f"{n:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+
+
+def _leer_vista_previa_fluida() -> list[dict]:
+    """Lee ediciones del data_editor y agrega filas pendientes de la cola sin resetear el editor."""
+    filas = [dict(x) for x in st.session_state.items_pedido]
+    estado_ed = st.session_state.get(EDITOR_PEDIDO_KEY)
+
+    if isinstance(estado_ed, dict):
+        edited_rows = estado_ed.get("edited_rows") or {}
+        added_rows = estado_ed.get("added_rows") or []
+        deleted_rows = estado_ed.get("deleted_rows") or []
+
+        for idx_str, cambios in edited_rows.items():
+            try:
+                idx = int(idx_str)
+            except ValueError:
+                continue
+            if 0 <= idx < len(filas) and isinstance(cambios, dict):
+                if "INSUMO" in cambios:
+                    filas[idx]["INSUMO"] = str(cambios["INSUMO"] or "").strip()
+                if "UNIDAD" in cambios:
+                    filas[idx]["UNIDAD"] = str(cambios["UNIDAD"] or "und").strip() or "und"
+                if "CANTIDAD" in cambios:
+                    filas[idx]["CANTIDAD"] = _parsear_cantidad(cambios["CANTIDAD"])
+
+        for nueva in added_rows:
+            if isinstance(nueva, dict):
+                nom = str(nueva.get("INSUMO") or "").strip()
+                if nom:
+                    filas.append({
+                        "INSUMO": nom,
+                        "UNIDAD": str(nueva.get("UNIDAD") or "und").strip() or "und",
+                        "CANTIDAD": _parsear_cantidad(nueva.get("CANTIDAD")),
+                    })
+
+        if deleted_rows:
+            borrar_set = set()
+            for d_idx in deleted_rows:
+                try:
+                    borrar_set.add(int(d_idx))
+                except ValueError:
+                    pass
+            filas = [f for i, f in enumerate(filas) if i not in borrar_set]
+
+    for extra in st.session_state.cola_nuevos_pedido:
+        nom_e = str(extra.get("INSUMO") or "").strip()
+        if nom_e:
+            filas.append({
+                "INSUMO": nom_e,
+                "UNIDAD": str(extra.get("UNIDAD") or "und").strip() or "und",
+                "CANTIDAD": _parsear_cantidad(extra.get("CANTIDAD")),
+            })
+
+    return [
+        {
+            "INSUMO": str(f.get("INSUMO") or "").strip(),
+            "UNIDAD": str(f.get("UNIDAD") or "und").strip() or "und",
+            "CANTIDAD": _parsear_cantidad(f.get("CANTIDAD")),
+        }
+        for f in filas
+        if str(f.get("INSUMO") or "").strip()
+    ]
+
+
+def _limpiar_vista_previa_total():
+    st.session_state.items_pedido = []
+    st.session_state.cola_nuevos_pedido = []
+    st.session_state.aviso_pedido_en_sitio = ""
+    if EDITOR_PEDIDO_KEY in st.session_state:
+        del st.session_state[EDITOR_PEDIDO_KEY]
 
 
 # ==========================================
@@ -590,8 +780,9 @@ with st.sidebar:
 
     st.divider()
     if st.button("Limpiar lista actual", use_container_width=True):
-        st.session_state.items_pedido = []
+        _limpiar_vista_previa_total()
         st.session_state.items_presupuesto = []
+        st.session_state.observaciones_presupuesto = ""
         st.session_state.ia_semana = ""
         st.session_state.ia_proveedor = ""
         st.session_state.ia_factura_num = ""
@@ -705,15 +896,13 @@ if modulo == "Orden de pedido":
             return
 
         st.session_state["ord_aviso_v2"] = ""
-        st.session_state.items_pedido.append({
+        st.session_state.cola_nuevos_pedido.append({
             "INSUMO": nom,
             "UNIDAD": und,
             "CANTIDAD": cant_val,
         })
-        st.session_state["sel_ins_ord_v2"] = ""
-        st.session_state["txt_ins_ord_v2"] = ""
-        st.session_state["txt_und_ord_v2"] = ""
         st.session_state["txt_cnt_ord_v2"] = "1"
+        st.session_state["aviso_pedido_en_sitio"] = f"Añadido a la cola de vista previa: {nom} ({_fmt_cant(cant_val)} {und})"
         st.session_state.mensaje_sap = f"Añadido: {nom}"
 
     f_ins, f_und, f_cnt, f_btn = st.columns([3.5, 1.2, 1.1, 1.2])
@@ -747,9 +936,8 @@ if modulo == "Orden de pedido":
     if st.session_state.get("ord_aviso_v2"):
         st.warning(st.session_state["ord_aviso_v2"])
 
-    # --- SELECCIÓN EN BLOQUE ---
     with st.expander("Seleccionar varios insumos en bloque (sin agregar uno por uno)", expanded=False):
-        st.caption("Elige varios insumos del catálogo y agrégales una cantidad inicial; luego podrás editar cada cantidad en la tabla tipo Excel.")
+        st.caption("Elige varios insumos del catálogo y agrégales una cantidad inicial sin recargar la tabla.")
         blo_sel = st.multiselect(
             "Elige uno o más insumos",
             options=nombres_catalogo,
@@ -777,15 +965,14 @@ if modulo == "Orden de pedido":
                                 if forzar_und_bloque
                                 else (mapa_catalogo.get(nom_b, {}).get("unidad") or "und")
                             )
-                            st.session_state.items_pedido.append({
+                            st.session_state.cola_nuevos_pedido.append({
                                 "INSUMO": nom_b,
                                 "UNIDAD": und_b,
                                 "CANTIDAD": cnt_b,
                             })
-                        st.session_state.mensaje_sap = f"Agregados {len(blo_sel)} insumos en bloque a la orden"
-                        st.rerun()
+                        st.session_state["aviso_pedido_en_sitio"] = f"Agregados {len(blo_sel)} insumos en bloque a la vista previa."
+                        st.session_state.mensaje_sap = f"Agregados {len(blo_sel)} insumos en bloque"
 
-    # --- SUBIR LISTA DE ORDEN DE PEDIDO (INSUMO / UNIDAD / CANTIDAD) ---
     with st.expander("Subir lista de orden de pedido (INSUMO / UNIDAD / CANTIDAD)", expanded=True):
         t_mas1, t_mas2 = st.tabs(["Subir Excel (.xlsx) / CSV", "Pegar lista (INSUMO | UNIDAD | CANTIDAD)"])
         with t_mas1:
@@ -819,7 +1006,7 @@ if modulo == "Orden de pedido":
                             if cnt_val <= 0:
                                 cnt_val = 1.0
 
-                            st.session_state.items_pedido.append({
+                            st.session_state.cola_nuevos_pedido.append({
                                 "INSUMO": nom,
                                 "UNIDAD": und,
                                 "CANTIDAD": cnt_val,
@@ -833,9 +1020,8 @@ if modulo == "Orden de pedido":
                             cargar_catalogo_masivo(filas_cat)
                             limpiar_caches_bd()
 
-                        st.session_state.mensaje_sap = f"Cargados {agregados_ord} ítems a la orden (INSUMO / UNIDAD / CANTIDAD)"
-                        st.success(f"Se cargaron **{agregados_ord}** ítems a la vista previa de la orden.")
-                        st.rerun()
+                        st.session_state["aviso_pedido_en_sitio"] = f"Cargados {agregados_ord} ítems a la vista previa (INSUMO / UNIDAD / CANTIDAD)."
+                        st.session_state.mensaje_sap = f"Cargados {agregados_ord} ítems a la orden"
                 except Exception as e:
                     st.error(f"No se pudo leer el archivo: {e}")
 
@@ -869,7 +1055,7 @@ if modulo == "Orden de pedido":
                     if cnt_val <= 0:
                         cnt_val = 1.0
 
-                    st.session_state.items_pedido.append({
+                    st.session_state.cola_nuevos_pedido.append({
                         "INSUMO": nom,
                         "UNIDAD": und,
                         "CANTIDAD": cnt_val,
@@ -882,14 +1068,27 @@ if modulo == "Orden de pedido":
                     cargar_catalogo_masivo(filas_cat)
                     limpiar_caches_bd()
 
+                st.session_state["aviso_pedido_en_sitio"] = f"Añadidos {agregados_ord} ítems a la vista previa."
                 st.session_state.mensaje_sap = f"Cargados {agregados_ord} ítems a la orden"
-                st.success(f"Se añadieron **{agregados_ord}** ítems a la vista previa de la orden.")
-                st.rerun()
 
-    # --- VISTA PREVIA TIPO EXCEL EDITABLE ---
+    if st.session_state.get("aviso_pedido_en_sitio"):
+        st.info(st.session_state["aviso_pedido_en_sitio"])
+
     st.divider()
     st.subheader("Vista previa tipo Excel — Orden de pedido (INSUMO / UNIDAD / CANTIDAD)")
-    st.caption("Edita directamente en las celdas, agrega filas abajo o selecciona filas y pulsa el ícono de basurero para quitarlas.")
+    st.caption(
+        f"Edita cualquier celda y presiona **Enter** para avanzar sin rebotes | "
+        f"**Proveedor:** {proveedor or '—'} | **Rubro:** {tipo_pedido} | "
+        f"**Fundo/CC:** {centro_costo} | **Semana:** {semana_abastece or '—'}"
+    )
+
+    # Fusionar cola pendiente antes de renderizar la tabla fija para no forzar reruns en cada edición
+    if st.session_state.cola_nuevos_pedido:
+        base_actual = _leer_vista_previa_fluida()
+        st.session_state.items_pedido = base_actual
+        st.session_state.cola_nuevos_pedido = []
+        if EDITOR_PEDIDO_KEY in st.session_state:
+            del st.session_state[EDITOR_PEDIDO_KEY]
 
     filas_previa = []
     for it in st.session_state.items_pedido:
@@ -906,7 +1105,7 @@ if modulo == "Orden de pedido":
 
     df_base_previa = pd.DataFrame(filas_previa, columns=["INSUMO", "UNIDAD", "CANTIDAD"])
 
-    df_edit_ped = st.data_editor(
+    st.data_editor(
         df_base_previa,
         num_rows="dynamic",
         use_container_width=True,
@@ -916,24 +1115,10 @@ if modulo == "Orden de pedido":
             "UNIDAD": st.column_config.TextColumn("UNIDAD", required=True),
             "CANTIDAD": st.column_config.NumberColumn("CANTIDAD", min_value=0.0, step=0.5, format="%.2f"),
         },
-        key="editor_pedido",
+        key=EDITOR_PEDIDO_KEY,
     )
 
-    items_normalizados = []
-    if df_edit_ped is not None and not df_edit_ped.empty:
-        for _, r in df_edit_ped.iterrows():
-            nom_r = str(r.get("INSUMO") or "").strip()
-            if not nom_r or nom_r.lower() == "nan":
-                continue
-            und_r = str(r.get("UNIDAD") or "und").strip() or "und"
-            cnt_r = _parsear_cantidad(r.get("CANTIDAD"))
-            items_normalizados.append({
-                "INSUMO": nom_r,
-                "UNIDAD": und_r,
-                "CANTIDAD": cnt_r,
-            })
-
-    st.session_state.items_pedido = items_normalizados
+    items_normalizados = _leer_vista_previa_fluida()
 
     if items_normalizados:
         total_cantidades = sum(x["CANTIDAD"] for x in items_normalizados)
@@ -951,6 +1136,22 @@ if modulo == "Orden de pedido":
             }
             for x in items_normalizados
         ])
+
+        subtitulo_ord = (
+            f"Proveedor: {proveedor or '—'} | Rubro: {tipo_pedido} | "
+            f"Fundo / Centro de costo: {centro_costo} | Fecha: {fecha_pedido} | "
+            f"Semana: {semana_abastece or '—'} | Obs: {observaciones or '—'}"
+        )
+        excel_ord_bytes = _excel_orden_con_cabecera_bytes(
+            proveedor=proveedor,
+            tipo_pedido=tipo_pedido,
+            centro_costo=centro_costo,
+            fecha_pedido=fecha_pedido,
+            semana_abastece=semana_abastece,
+            observaciones=observaciones,
+            df_items_vista=df_ped_vista,
+            logo_path=LOGO_PATH,
+        )
 
         btn_g, btn_l = st.columns([2, 1])
         with btn_g:
@@ -977,42 +1178,45 @@ if modulo == "Orden de pedido":
                             items=items_limpios,
                         )
                         limpiar_caches_bd()
-                        st.session_state.mensaje_sap = f"Orden {cod} guardada (Semana {semana_abastece})"
-                        st.success(f"Orden de pedido **{cod}** guardada (Semana **{semana_abastece}**).")
-                        subtitulo = (
-                            f"Proveedor: {proveedor} | Fundo / Centro de costo: {centro_costo} | "
-                            f"Fecha: {fecha_pedido} | Semana: {semana_abastece}"
-                        )
-                        d1, d2, d3 = st.columns(3)
-                        with d1:
-                            st.download_button(
-                                "Descargar Excel (.xlsx)",
-                                data=df_a_excel_bytes(df_ped_vista, "OrdenPedido"),
-                                file_name=f"{cod}.xlsx",
-                                mime=EXCEL_MIME,
-                                use_container_width=True,
-                            )
-                        with d2:
-                            st.download_button(
-                                "Descargar PDF (.pdf)",
-                                data=tabla_a_pdf_bytes(f"Orden de pedido - {cod}", subtitulo, df_ped_vista, False, LOGO_PATH),
-                                file_name=f"{cod}.pdf",
-                                use_container_width=True,
-                            )
-                        with d3:
-                            st.download_button(
-                                "Descargar Imagen (.png)",
-                                data=orden_a_imagen_bytes(f"Orden de pedido - {cod}", subtitulo, df_ped_vista),
-                                file_name=f"{cod}.png",
-                                use_container_width=True,
-                            )
+                        st.session_state.items_pedido = items_normalizados
+                        st.session_state.mensaje_sap = f"Orden {cod} guardada (Semana {semana_abastece}) — vista previa conservada"
+                        st.success(f"Orden de pedido **{cod}** guardada (Semana **{semana_abastece}**). La vista previa sigue disponible hasta que decidas limpiarla.")
                     except Exception as e:
                         st.error(str(e))
         with btn_l:
             if st.button("Limpiar orden", use_container_width=True):
-                st.session_state.items_pedido = []
+                _limpiar_vista_previa_total()
                 st.session_state.mensaje_sap = "Lista de orden limpiada"
                 st.rerun()
+
+        st.caption("Exportar conserva la vista previa activa hasta que pulses **Limpiar orden** o **Limpiar lista actual**.")
+        d1, d2, d3 = st.columns(3)
+        nombre_base_ord = f"Orden_{centro_costo}_Sem{semana_abastece or '0'}_{proveedor or 'PROV'}".replace(" ", "_")
+        with d1:
+            st.download_button(
+                "Descargar Excel (.xlsx)",
+                data=excel_ord_bytes,
+                file_name=f"{nombre_base_ord}.xlsx",
+                mime=EXCEL_MIME,
+                use_container_width=True,
+                key="dl_ord_xlsx",
+            )
+        with d2:
+            st.download_button(
+                "Descargar PDF (.pdf)",
+                data=tabla_a_pdf_bytes(f"Orden de pedido - {proveedor or 'FOSSO'}", subtitulo_ord, df_ped_vista, False, LOGO_PATH),
+                file_name=f"{nombre_base_ord}.pdf",
+                use_container_width=True,
+                key="dl_ord_pdf",
+            )
+        with d3:
+            st.download_button(
+                "Descargar Imagen (.png)",
+                data=orden_a_imagen_bytes(f"Orden de pedido - {proveedor or 'FOSSO'}", subtitulo_ord, df_ped_vista),
+                file_name=f"{nombre_base_ord}.png",
+                use_container_width=True,
+                key="dl_ord_png",
+            )
     else:
         st.info("Agrega insumos de forma individual, en bloque o subiendo una lista para ver la vista previa tipo Excel.")
 
@@ -1133,71 +1337,87 @@ elif modulo == "Presupuestos":
                 st.rerun()
 
     st.divider()
-    st.subheader("3. Documentos de respaldo de la compra (opcionales, puedes adjuntar todos o los que apliquen)")
-    st.caption("Adjunta uno o varios archivos por documento (PDF, imagen o Excel) para respaldar la factura y exportarlos en el paquete detallado.")
+    st.subheader("3. Respaldo documental y Observaciones")
+
+    tab_respaldo, tab_observaciones = st.tabs(["Documentos de respaldo", "Observaciones"])
 
     docs_subidos_actuales = {}
-    d_col1, d_col2, d_col3 = st.columns(3)
-    with d_col1:
-        f_oc = st.file_uploader(
-            "Orden de compra",
-            type=["pdf", "png", "jpg", "jpeg", "xlsx", "xls"],
-            accept_multiple_files=True,
-            key="doc_orden_compra",
-        )
-        f_comp = st.file_uploader(
-            "Comprobante de pago",
-            type=["pdf", "png", "jpg", "jpeg", "xlsx", "xls"],
-            accept_multiple_files=True,
-            key="doc_comprobante_pago",
-        )
-    with d_col2:
-        f_cot = st.file_uploader(
-            "Cotización",
-            type=["pdf", "png", "jpg", "jpeg", "xlsx", "xls"],
-            accept_multiple_files=True,
-            key="doc_cotizacion",
-        )
-        f_guia = st.file_uploader(
-            "Guía",
-            type=["pdf", "png", "jpg", "jpeg", "xlsx", "xls"],
-            accept_multiple_files=True,
-            key="doc_guia",
-        )
-    with d_col3:
-        f_vouch = st.file_uploader(
-            "Voucher",
-            type=["pdf", "png", "jpg", "jpeg", "xlsx", "xls"],
-            accept_multiple_files=True,
-            key="doc_voucher",
-        )
-        f_det = st.file_uploader(
-            "Detracción",
-            type=["pdf", "png", "jpg", "jpeg", "xlsx", "xls"],
-            accept_multiple_files=True,
-            key="doc_detraccion",
-        )
+    with tab_respaldo:
+        st.caption("Adjunta uno o varios archivos por documento (PDF, imagen o Excel) para respaldar la factura y exportarlos en el paquete detallado.")
+        d_col1, d_col2, d_col3 = st.columns(3)
+        with d_col1:
+            f_oc = st.file_uploader(
+                "Orden de compra",
+                type=["pdf", "png", "jpg", "jpeg", "xlsx", "xls"],
+                accept_multiple_files=True,
+                key="doc_orden_compra",
+            )
+            f_comp = st.file_uploader(
+                "Comprobante de pago",
+                type=["pdf", "png", "jpg", "jpeg", "xlsx", "xls"],
+                accept_multiple_files=True,
+                key="doc_comprobante_pago",
+            )
+        with d_col2:
+            f_cot = st.file_uploader(
+                "Cotización",
+                type=["pdf", "png", "jpg", "jpeg", "xlsx", "xls"],
+                accept_multiple_files=True,
+                key="doc_cotizacion",
+            )
+            f_guia = st.file_uploader(
+                "Guía",
+                type=["pdf", "png", "jpg", "jpeg", "xlsx", "xls"],
+                accept_multiple_files=True,
+                key="doc_guia",
+            )
+        with d_col3:
+            f_vouch = st.file_uploader(
+                "Voucher",
+                type=["pdf", "png", "jpg", "jpeg", "xlsx", "xls"],
+                accept_multiple_files=True,
+                key="doc_voucher",
+            )
+            f_det = st.file_uploader(
+                "Detracción",
+                type=["pdf", "png", "jpg", "jpeg", "xlsx", "xls"],
+                accept_multiple_files=True,
+                key="doc_detraccion",
+            )
 
-    mapa_uploads = {
-        "orden_compra": f_oc,
-        "cotizacion": f_cot,
-        "voucher": f_vouch,
-        "comprobante_pago": f_comp,
-        "guia": f_guia,
-        "detraccion": f_det,
-    }
-    estado_chips = []
-    for clave, etiqueta in TIPOS_RESPALDO:
-        lista_up = mapa_uploads.get(clave) or []
-        docs_subidos_actuales[clave] = [
-            {"nombre": up.name, "bytes": up.getvalue()} for up in lista_up
-        ]
-        if lista_up:
-            estado_chips.append(f"**{etiqueta}**: {len(lista_up)} archivo(s)")
-        else:
-            estado_chips.append(f"~~{etiqueta}~~")
-    st.markdown("Checklist de respaldo: " + " &nbsp;|&nbsp; ".join(estado_chips))
+        mapa_uploads = {
+            "orden_compra": f_oc,
+            "cotizacion": f_cot,
+            "voucher": f_vouch,
+            "comprobante_pago": f_comp,
+            "guia": f_guia,
+            "detraccion": f_det,
+        }
+        estado_chips = []
+        for clave, etiqueta in TIPOS_RESPALDO:
+            lista_up = mapa_uploads.get(clave) or []
+            docs_subidos_actuales[clave] = [
+                {"nombre": up.name, "bytes": up.getvalue()} for up in lista_up
+            ]
+            if lista_up:
+                estado_chips.append(f"**{etiqueta}**: {len(lista_up)} archivo(s)")
+            else:
+                estado_chips.append(f"~~{etiqueta}~~")
+        st.markdown("Checklist de respaldo: " + " &nbsp;|&nbsp; ".join(estado_chips))
+
+    with tab_observaciones:
+        st.caption("Registra notas, descuentos, incidencias de entrega o comentarios que acompañarán este presupuesto.")
+        obs_pres = st.text_area(
+            "Observaciones del presupuesto",
+            value=st.session_state.observaciones_presupuesto,
+            placeholder="Ej. Incluye descuento comercial, factura sujeta a detracción, entrega en almacén central...",
+            height=120,
+            key="txt_obs_presupuesto",
+        )
+        st.session_state.observaciones_presupuesto = obs_pres
+
     resumen_respaldo_actual = _construir_resumen_respaldo(docs_subidos_actuales)
+    observaciones_pres_actual = st.session_state.observaciones_presupuesto.strip()
 
     st.divider()
     st.subheader("4. Ítems del presupuesto (edición rápida)")
@@ -1345,24 +1565,26 @@ elif modulo == "Presupuestos":
                 try:
                     guardar_presupuesto_filas(filas_a_guardar)
 
-                    if any(docs_subidos_actuales.values()):
+                    if any(docs_subidos_actuales.values()) or observaciones_pres_actual:
                         st.session_state.respaldos_guardados.append({
                             "semana": sem_grupo,
                             "centro_costo": centro_costo_p,
                             "proveedor": prov_grupo,
                             "numero_factura": fac_grupo,
                             "fecha_registro": str(date.today()),
+                            "observaciones": observaciones_pres_actual,
                             "docs": docs_subidos_actuales,
                             "resumen": resumen_respaldo_actual,
                         })
 
                     limpiar_caches_bd()
                     st.session_state.items_presupuesto = []
+                    st.session_state.observaciones_presupuesto = ""
                     st.session_state.ia_semana = ""
                     st.session_state.ia_proveedor = ""
                     st.session_state.ia_factura_num = ""
-                    st.session_state.mensaje_sap = "Presupuesto y documentos de respaldo guardados"
-                    st.success("Presupuesto guardado con su respaldo documental.")
+                    st.session_state.mensaje_sap = "Presupuesto, respaldo y observaciones guardados"
+                    st.success("Presupuesto guardado con su respaldo documental y observaciones.")
                     st.rerun()
                 except Exception as e:
                     st.session_state.mensaje_sap = "Error al guardar presupuesto en base de datos"
@@ -1370,6 +1592,7 @@ elif modulo == "Presupuestos":
         with pl_col:
             if st.button("Limpiar presupuesto", use_container_width=True):
                 st.session_state.items_presupuesto = []
+                st.session_state.observaciones_presupuesto = ""
                 st.session_state.ia_semana = ""
                 st.session_state.ia_proveedor = ""
                 st.session_state.ia_factura_num = ""
