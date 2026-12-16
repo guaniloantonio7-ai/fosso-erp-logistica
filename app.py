@@ -50,6 +50,27 @@ TIPOS_RESPALDO = [
 EDITOR_PEDIDO_KEY = "editor_pedido_fijo"
 
 
+def _normalizar_nombre_proveedor(nombre: str) -> str:
+    txt = str(nombre or "").strip()
+    upper = txt.upper()
+    if upper == "MAKRO":
+        return "MAKRO TRUX"
+    if upper == "MAKRI CIX":
+        return "MAKRO CIX"
+    return txt
+
+
+def _lista_proveedores_actualizada(proveedores_bd: list[str]) -> list[str]:
+    base = ["MAKRO TRUX", "MAKRO CIX"]
+    combinados = base + list(PROVEEDORES_MAESTROS or []) + list(proveedores_bd or [])
+    resultado = []
+    for p in combinados:
+        p_norm = _normalizar_nombre_proveedor(p)
+        if p_norm and p_norm not in resultado:
+            resultado.append(p_norm)
+    return resultado
+
+
 def _sanitizar_semana_key(key_name: str):
     actual = st.session_state.get(key_name, "")
     limpio = normalizar_semana(actual)
@@ -98,7 +119,7 @@ def _parsear_filas_pegadas(texto: str, proveedor_por_defecto: str = "") -> list[
     """
     lineas = [ln.strip("\r") for ln in (texto or "").splitlines() if ln.strip()]
     parsed = []
-    prov_def = (proveedor_por_defecto or "").strip()
+    prov_def = _normalizar_nombre_proveedor(proveedor_por_defecto)
 
     for idx_ln, ln in enumerate(lineas):
         if "\t" in ln:
@@ -133,7 +154,7 @@ def _parsear_filas_pegadas(texto: str, proveedor_por_defecto: str = "") -> list[
                 tiene_col_proveedor = True
 
         if tiene_col_proveedor:
-            prov_fila = c0 or prov_def
+            prov_fila = _normalizar_nombre_proveedor(c0) or prov_def
             nom = c1
             und = partes[2] if len(partes) > 2 and partes[2] else "und"
             cnt_val = _parsear_cantidad(partes[3] if len(partes) > 3 and partes[3] else 1)
@@ -245,7 +266,7 @@ def _construir_filas_respaldo(
         clave = (
             normalizar_semana(item.get("semana")),
             str(item.get("centro_costo") or "").strip(),
-            str(item.get("proveedor") or "").strip().upper(),
+            _normalizar_nombre_proveedor(item.get("proveedor")).upper(),
             str(item.get("numero_factura") or "").strip().upper(),
         )
         mapa_respaldo[clave] = item
@@ -254,7 +275,7 @@ def _construir_filas_respaldo(
     for _, r in df_reg.iterrows():
         sem_n = normalizar_semana(r.get("semana_abastece"))
         cc_v = str(r.get("centro_costo") or "").strip()
-        prov_v = str(r.get("proveedor") or "").strip()
+        prov_v = _normalizar_nombre_proveedor(r.get("proveedor"))
         fac_v = str(r.get("numero_factura") or "").strip()
         obs_v = str(r.get("observaciones") or r.get("observacion") or "").strip()
 
@@ -515,7 +536,7 @@ def _excel_orden_con_cabecera_bytes(
         fill_r = fila_par if idx_f % 2 == 1 else fila_impar
         ws.row_dimensions[r_idx].height = 21
         vals = [
-            str(row_f.get("proveedor") or row_f.get("PROVEEDOR") or ""),
+            _normalizar_nombre_proveedor(row_f.get("proveedor") or row_f.get("PROVEEDOR") or ""),
             str(row_f.get("insumo") or row_f.get("INSUMO") or ""),
             str(row_f.get("unidad") or row_f.get("UNIDAD") or ""),
             row_f.get("cantidad") if "cantidad" in row_f else row_f.get("CANTIDAD"),
@@ -578,13 +599,13 @@ def _excel_detallado_con_respaldo_bytes(
             continue
         if f_cc != "Todos" and str(item.get("centro_costo") or "") != f_cc:
             continue
-        if f_prov != "Todos" and str(item.get("proveedor") or "").upper() != f_prov.upper():
+        if f_prov != "Todos" and _normalizar_nombre_proveedor(item.get("proveedor")).upper() != f_prov.upper():
             continue
         d = item.get("docs") or {}
         filas_respaldo.append({
             "SEMANA": normalizar_semana(item.get("semana")),
             "FUNDO / CC": item.get("centro_costo"),
-            "PROVEEDOR": item.get("proveedor"),
+            "PROVEEDOR": _normalizar_nombre_proveedor(item.get("proveedor")),
             "N° FACTURA": item.get("numero_factura"),
             "FECHA REGISTRO": item.get("fecha_registro"),
             "OBSERVACIONES": item.get("observaciones") or "—",
@@ -627,12 +648,12 @@ def _zip_excel_y_adjuntos_bytes(
                 continue
             if f_cc != "Todos" and str(item.get("centro_costo") or "") != f_cc:
                 continue
-            if f_prov != "Todos" and str(item.get("proveedor") or "").upper() != f_prov.upper():
+            if f_prov != "Todos" and _normalizar_nombre_proveedor(item.get("proveedor")).upper() != f_prov.upper():
                 continue
             carpeta = (
                 f"Sem{normalizar_semana(item.get('semana')) or '0'}_"
                 f"{item.get('centro_costo') or 'CC'}_"
-                f"{item.get('proveedor') or 'PROV'}_"
+                f"{_normalizar_nombre_proveedor(item.get('proveedor')) or 'PROV'}_"
                 f"{item.get('numero_factura') or 'SIN_FAC'}"
             ).replace("/", "-").replace(" ", "_")
             for clave, etiqueta in TIPOS_RESPALDO:
@@ -761,7 +782,7 @@ def _leer_vista_previa_fluida() -> list[dict]:
                 continue
             if 0 <= idx < len(filas) and isinstance(cambios, dict):
                 if "PROVEEDOR" in cambios:
-                    filas[idx]["PROVEEDOR"] = str(cambios["PROVEEDOR"] or "").strip()
+                    filas[idx]["PROVEEDOR"] = _normalizar_nombre_proveedor(cambios["PROVEEDOR"])
                 if "INSUMO" in cambios:
                     filas[idx]["INSUMO"] = str(cambios["INSUMO"] or "").strip()
                 if "UNIDAD" in cambios:
@@ -776,7 +797,7 @@ def _leer_vista_previa_fluida() -> list[dict]:
                 nom = str(nueva.get("INSUMO") or "").strip()
                 if nom:
                     filas.append({
-                        "PROVEEDOR": str(nueva.get("PROVEEDOR") or "").strip(),
+                        "PROVEEDOR": _normalizar_nombre_proveedor(nueva.get("PROVEEDOR")),
                         "INSUMO": nom,
                         "UNIDAD": str(nueva.get("UNIDAD") or "und").strip() or "und",
                         "CANTIDAD": _parsear_cantidad(nueva.get("CANTIDAD")),
@@ -796,7 +817,7 @@ def _leer_vista_previa_fluida() -> list[dict]:
         nom_e = str(extra.get("INSUMO") or "").strip()
         if nom_e:
             filas.append({
-                "PROVEEDOR": str(extra.get("PROVEEDOR") or "").strip(),
+                "PROVEEDOR": _normalizar_nombre_proveedor(extra.get("PROVEEDOR")),
                 "INSUMO": nom_e,
                 "UNIDAD": str(extra.get("UNIDAD") or "und").strip() or "und",
                 "CANTIDAD": _parsear_cantidad(extra.get("CANTIDAD")),
@@ -805,7 +826,7 @@ def _leer_vista_previa_fluida() -> list[dict]:
 
     return [
         {
-            "PROVEEDOR": str(f.get("PROVEEDOR") or "").strip(),
+            "PROVEEDOR": _normalizar_nombre_proveedor(f.get("PROVEEDOR")),
             "INSUMO": str(f.get("INSUMO") or "").strip(),
             "UNIDAD": str(f.get("UNIDAD") or "und").strip() or "und",
             "CANTIDAD": _parsear_cantidad(f.get("CANTIDAD")),
@@ -916,7 +937,7 @@ modulo = st.session_state.modulo_activo
 # MÓDULO 1: ORDEN DE PEDIDO
 # ==========================================
 if modulo == "Orden de pedido":
-    proveedores_hist = list(dict.fromkeys(PROVEEDORES_MAESTROS + get_proveedores_cached()))
+    proveedores_hist = _lista_proveedores_actualizada(get_proveedores_cached())
     catalogo = get_catalogo_cached()
     mapa_catalogo = {c["insumo"]: c for c in catalogo}
     nombres_catalogo = list(mapa_catalogo.keys())
@@ -935,9 +956,11 @@ if modulo == "Orden de pedido":
                 key="sel_prov_ord_gral",
             )
             if origen_prov == "+ Escribir nuevo proveedor...":
-                proveedor_general = st.text_input("Nombre proveedor general", placeholder="Ej. MAKRO", key="txt_prov_ord_gral").strip()
+                proveedor_general = _normalizar_nombre_proveedor(
+                    st.text_input("Nombre proveedor general", placeholder="Ej. MAKRO TRUX", key="txt_prov_ord_gral")
+                )
             else:
-                proveedor_general = (origen_prov or "").strip()
+                proveedor_general = _normalizar_nombre_proveedor(origen_prov)
         else:
             st.caption("Modo varios proveedores: selecciona el proveedor en cada fila de la tabla.")
             proveedor_general = ""
@@ -997,11 +1020,11 @@ if modulo == "Orden de pedido":
 
         sel_pf = st.session_state.get("sel_prov_fila_v3", "")
         if sel_pf == OPCION_NUEVO_PROV:
-            prov_fila = (st.session_state.get("txt_prov_fila_nueva_v3", "") or "").strip()
+            prov_fila = _normalizar_nombre_proveedor(st.session_state.get("txt_prov_fila_nueva_v3", ""))
         else:
-            prov_fila = (sel_pf or "").strip()
+            prov_fila = _normalizar_nombre_proveedor(sel_pf)
         if not prov_fila:
-            prov_fila = (prov_gral_actual or "").strip()
+            prov_fila = _normalizar_nombre_proveedor(prov_gral_actual)
 
         if not nom or not und or cant_val <= 0:
             st.session_state["ord_aviso_v3"] = "Selecciona o escribe un insumo, indica la unidad y una cantidad mayor a 0."
@@ -1072,7 +1095,7 @@ if modulo == "Orden de pedido":
         )
         texto_pegar_directo = st.text_area(
             "Pega aquí tus filas copiadas (Excel / tabla)",
-            placeholder="MAKRO\tAceite vegetal x 18lt\tbalde\t3\tEntrega lunes\nSODIMAC\tGuantes nitrilo\tpar\t12\tTalla L",
+            placeholder="MAKRO TRUX\tAceite vegetal x 18lt\tbalde\t3\tEntrega lunes\nMAKRO CIX\tGuantes nitrilo\tpar\t12\tTalla L",
             height=115,
             key="txt_pegar_excel_directo",
         )
@@ -1143,7 +1166,7 @@ if modulo == "Orden de pedido":
                     if cnt_b <= 0:
                         st.warning("Ingresa una cantidad mayor a 0.")
                     else:
-                        prov_b = (st.session_state.get("sel_prov_bloque") or "").strip() or proveedor_general
+                        prov_b = _normalizar_nombre_proveedor(st.session_state.get("sel_prov_bloque")) or proveedor_general
                         obs_b = st.session_state.get("obs_bloque_txt", "").strip()
                         for nom_b in blo_sel:
                             und_b = (
@@ -1192,7 +1215,7 @@ if modulo == "Orden de pedido":
                     agregados_ord = 0
                     for _, r in df_up.iterrows():
                         if tiene_prov_archivo:
-                            prov_val = str(r.iloc[0] if len(r) > 0 and pd.notna(r.iloc[0]) else "").strip() or proveedor_general
+                            prov_val = _normalizar_nombre_proveedor(r.iloc[0] if len(r) > 0 and pd.notna(r.iloc[0]) else "") or proveedor_general
                             nom = str(r.iloc[1] if len(r) > 1 and pd.notna(r.iloc[1]) else "").strip()
                             und = str(r.iloc[2] if len(r) > 2 and pd.notna(r.iloc[2]) else "und").strip() or "und"
                             cnt_val = _parsear_cantidad(r.iloc[3] if len(r) > 3 and pd.notna(r.iloc[3]) else 1)
@@ -1258,7 +1281,7 @@ if modulo == "Orden de pedido":
         nom_it = str(it.get("INSUMO") or it.get("insumo") or "").strip()
         if not nom_it:
             continue
-        prov_it = str(it.get("PROVEEDOR") or it.get("proveedor") or "").strip()
+        prov_it = _normalizar_nombre_proveedor(it.get("PROVEEDOR") or it.get("proveedor") or "")
         und_it = str(it.get("UNIDAD") or it.get("unidad") or "und").strip() or "und"
         cnt_it = _parsear_cantidad(it.get("CANTIDAD") if "CANTIDAD" in it else it.get("cantidad"))
         obs_it = str(it.get("OBSERVACIONES") if "OBSERVACIONES" in it else it.get("observaciones") or "").strip()
@@ -1325,7 +1348,7 @@ if modulo == "Orden de pedido":
                 if not nom_c:
                     continue
                 filas_conservadas.append({
-                    "PROVEEDOR": str(row_ed.get("PROVEEDOR") or "").strip(),
+                    "PROVEEDOR": _normalizar_nombre_proveedor(row_ed.get("PROVEEDOR")),
                     "INSUMO": nom_c,
                     "UNIDAD": str(row_ed.get("UNIDAD") or "und").strip() or "und",
                     "CANTIDAD": _parsear_cantidad(row_ed.get("CANTIDAD")),
@@ -1376,7 +1399,7 @@ if modulo == "Orden de pedido":
             nom_n = str(row_ed.get("INSUMO") or "").strip()
             if not nom_n:
                 continue
-            prov_n = str(row_ed.get("PROVEEDOR") or "").strip() or proveedor_general
+            prov_n = _normalizar_nombre_proveedor(row_ed.get("PROVEEDOR")) or proveedor_general
             items_normalizados.append({
                 "PROVEEDOR": prov_n,
                 "INSUMO": nom_n,
@@ -1540,7 +1563,7 @@ elif modulo == "Presupuestos":
     catalogo = get_catalogo_cached()
     mapa_cat_pres = {c["insumo"]: c for c in catalogo}
     nombres_cat_pres = list(mapa_cat_pres.keys())
-    todos_proveedores = list(dict.fromkeys(PROVEEDORES_MAESTROS + get_proveedores_cached()))
+    todos_proveedores = _lista_proveedores_actualizada(get_proveedores_cached())
 
     st.subheader("1. Datos generales (Fechas, Pago, Fundo / Centro de Costo y Proveedor)")
     p1, p2, p3, p4 = st.columns(4)
@@ -1568,11 +1591,14 @@ elif modulo == "Presupuestos":
     with p4:
         centro_costo_p = st.selectbox("Fundo / Centro de costo", CENTROS_COSTO, key="cc_pres")
         modo_prov_p = st.selectbox("Proveedor (modo)", ["Seleccionar de lista", "Escribir otro"])
+        ia_prov_norm = _normalizar_nombre_proveedor(st.session_state.ia_proveedor)
         if modo_prov_p == "Seleccionar de lista":
-            idx_prov = todos_proveedores.index(st.session_state.ia_proveedor) if st.session_state.ia_proveedor in todos_proveedores else 0
+            idx_prov = todos_proveedores.index(ia_prov_norm) if ia_prov_norm in todos_proveedores else 0
             proveedor_p = st.selectbox("Proveedor", todos_proveedores, index=idx_prov, key="prov_sel")
         else:
-            proveedor_p = st.text_input("Proveedor", value=st.session_state.ia_proveedor, placeholder="Nombre del proveedor", key="prov_txt")
+            proveedor_p = _normalizar_nombre_proveedor(
+                st.text_input("Proveedor", value=ia_prov_norm, placeholder="Nombre del proveedor", key="prov_txt")
+            )
 
     st.divider()
     st.subheader("2. Analizar factura con IA (Foto o PDF)")
@@ -1586,7 +1612,7 @@ elif modulo == "Presupuestos":
             if resultado.get("numero_factura"):
                 st.session_state.ia_factura_num = str(resultado["numero_factura"]).strip()
             if resultado.get("proveedor_detectado"):
-                st.session_state.ia_proveedor = str(resultado["proveedor_detectado"]).strip()
+                st.session_state.ia_proveedor = _normalizar_nombre_proveedor(resultado["proveedor_detectado"])
 
             sem_ia_num = semana_pres or normalizar_semana(st.session_state.ia_semana) or "0"
             nuevos = []
@@ -1597,7 +1623,7 @@ elif modulo == "Presupuestos":
                 desc = float(it.get("descuento") or 0)
                 nuevos.append({
                     "semana_abastece": sem_ia_num,
-                    "proveedor": proveedor_p or st.session_state.ia_proveedor or "",
+                    "proveedor": _normalizar_nombre_proveedor(proveedor_p or st.session_state.ia_proveedor or ""),
                     "numero_factura": numero_factura.strip() or st.session_state.ia_factura_num or "",
                     "insumo": it.get("insumo", ""),
                     "unidad": it.get("unidad", "und"),
@@ -1629,20 +1655,22 @@ elif modulo == "Presupuestos":
             )
             sem_ed = normalizar_semana(sem_ed_raw)
         with e_c2:
-            prov_ed = st.text_input("Proveedor (editable)", value=proveedor_p, placeholder="Ej. MAKRO", key="prov_ed_ia")
+            prov_ed = _normalizar_nombre_proveedor(
+                st.text_input("Proveedor (editable)", value=proveedor_p, placeholder="Ej. MAKRO TRUX", key="prov_ed_ia")
+            )
         with e_c3:
             fac_ed = st.text_input("N° de factura (editable)", value=numero_factura, placeholder="Ej. FA16-01905659", key="fac_ed_ia")
         with e_c4:
             st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
             if st.button("Aplicar a todos los ítems", use_container_width=True):
                 st.session_state.ia_semana = sem_ed
-                st.session_state.ia_proveedor = prov_ed.strip()
+                st.session_state.ia_proveedor = prov_ed
                 st.session_state.ia_factura_num = fac_ed.strip()
                 for fila in st.session_state.items_presupuesto:
                     if sem_ed:
                         fila["semana_abastece"] = sem_ed
-                    if prov_ed.strip():
-                        fila["proveedor"] = prov_ed.strip()
+                    if prov_ed:
+                        fila["proveedor"] = prov_ed
                     if fac_ed.strip():
                         fila["numero_factura"] = fac_ed.strip()
                 st.session_state.mensaje_sap = "Semana, proveedor y N° de factura aplicados a los ítems"
@@ -1770,7 +1798,7 @@ elif modulo == "Presupuestos":
 
         st.session_state.items_presupuesto.append({
             "semana_abastece": sem_val or "0",
-            "proveedor": (prov_val or "").strip(),
+            "proveedor": _normalizar_nombre_proveedor(prov_val),
             "numero_factura": (fac_val or "").strip(),
             "insumo": nombre_efectivo,
             "unidad": und_val,
@@ -1840,13 +1868,13 @@ elif modulo == "Presupuestos":
             if st.button("Guardar presupuesto y respaldo en base central", type="primary", use_container_width=True):
                 filas_a_guardar = []
                 sem_grupo = semana_pres or "0"
-                prov_grupo = (proveedor_p or "").strip()
+                prov_grupo = _normalizar_nombre_proveedor(proveedor_p)
                 fac_grupo = (numero_factura or "").strip()
 
                 for _, row in pd.DataFrame(st.session_state.items_presupuesto).dropna(subset=["insumo"]).iterrows():
                     rub_actual = row["rubro"] if row["rubro"] in RUBROS else "Insumos menores"
                     sem_final = normalizar_semana(row.get("semana_abastece")) or sem_grupo
-                    prov_final = str(row.get("proveedor") or prov_grupo or "").strip()
+                    prov_final = _normalizar_nombre_proveedor(row.get("proveedor") or prov_grupo or "")
                     fac_final = str(row.get("numero_factura") or fac_grupo or "").strip()
                     if not sem_grupo and sem_final:
                         sem_grupo = sem_final
@@ -1916,7 +1944,7 @@ elif modulo == "Presupuestos":
 # MÓDULO 3: PANEL TIPO EXCEL (SEMANA / FUNDO / PROVEEDOR)
 # ==========================================
 elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
-    todos_proveedores = list(dict.fromkeys(PROVEEDORES_MAESTROS + get_proveedores_cached()))
+    todos_proveedores = _lista_proveedores_actualizada(get_proveedores_cached())
     semanas_bd = get_semanas_cached()
 
     st.subheader("Panel de monitoreo tipo Excel — Presupuestos por Semana, Fundo y Proveedor")
@@ -1945,6 +1973,7 @@ elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
     if registros:
         df_reg = pd.DataFrame(registros)
         df_reg["semana_abastece"] = df_reg["semana_abastece"].apply(normalizar_semana)
+        df_reg["proveedor"] = df_reg["proveedor"].apply(_normalizar_nombre_proveedor)
         df_reg["metodo_pago"] = df_reg["metodo_pago"].fillna("")
 
         m1, m2, m3, m4 = st.columns(4)
