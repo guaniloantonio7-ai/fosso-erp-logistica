@@ -50,6 +50,7 @@ TIPOS_RESPALDO = [
 
 EDITOR_PEDIDO_KEY = "editor_pedido_fijo"
 EDITOR_PRES_KEY = "editor_presupuesto_fluido"
+EDITOR_PANEL_KEY = "editor_panel_fusionado"
 
 
 def _normalizar_nombre_proveedor(nombre: str) -> str:
@@ -164,7 +165,8 @@ def _normalizar_fila_presupuesto(
     est = est_raw if est_raw in ESTADOS_PAGO else "Pendiente"
     met_raw = str(raw.get("MÉTODO PAGO") or raw.get("metodo_pago") or def_metodo or "").strip()
     met = "" if est == "Pendiente" else (met_raw if met_raw in METODOS_PAGO else METODOS_PAGO[0])
-    total = round((cant * prec) - desc, 2)
+
+    total = round(cant * prec, 2)
 
     return {
         "Eliminar": False,
@@ -414,6 +416,7 @@ def _parsear_filas_pegadas(texto: str, proveedor_por_defecto: str = "") -> list[
 
 def _construir_df_fusionado(df_reg: pd.DataFrame) -> pd.DataFrame:
     cols_orden = [
+        "ID",
         "SEM",
         "OP",
         "PROVEEDOR",
@@ -433,24 +436,25 @@ def _construir_df_fusionado(df_reg: pd.DataFrame) -> pd.DataFrame:
         return pd.DataFrame(columns=cols_orden)
 
     out = pd.DataFrame()
-    out["SEM"] = df_reg["SEM"] if "SEM" in df_reg else df_reg["semana_abastece"].apply(normalizar_semana)
-    out["OP"] = df_reg["OP"] if "OP" in df_reg else df_reg["centro_costo"].apply(lambda x: _normalizar_op_valor(x, ""))
-    out["PROVEEDOR"] = df_reg["PROVEEDOR"] if "PROVEEDOR" in df_reg else df_reg["proveedor"].apply(_normalizar_nombre_proveedor)
-    out["RUBRO"] = df_reg["rubro"].fillna("") if "rubro" in df_reg else ""
-    out["Insumo"] = df_reg["insumo"].fillna("") if "insumo" in df_reg else ""
-    out["UM"] = df_reg["unidad"].fillna("und") if "unidad" in df_reg else "und"
+    out["ID"] = pd.to_numeric(df_reg["id"], errors="coerce").fillna(0).astype(int) if "id" in df_reg else range(1, len(df_reg) + 1)
+    out["SEM"] = df_reg["SEM"].astype(str) if "SEM" in df_reg else df_reg["semana_abastece"].apply(normalizar_semana).astype(str)
+    out["OP"] = df_reg["OP"].astype(str) if "OP" in df_reg else df_reg["centro_costo"].apply(lambda x: _normalizar_op_valor(x, "")).astype(str)
+    out["PROVEEDOR"] = df_reg["PROVEEDOR"].astype(str) if "PROVEEDOR" in df_reg else df_reg["proveedor"].apply(_normalizar_nombre_proveedor).astype(str)
+    out["RUBRO"] = df_reg["rubro"].fillna("Insumos menores").astype(str) if "rubro" in df_reg else "Insumos menores"
+    out["Insumo"] = df_reg["insumo"].fillna("").astype(str) if "insumo" in df_reg else ""
+    out["UM"] = df_reg["unidad"].fillna("und").astype(str) if "unidad" in df_reg else "und"
     out["CANT"] = pd.to_numeric(df_reg["cantidad"], errors="coerce").fillna(0.0) if "cantidad" in df_reg else 0.0
     out["PRECIO"] = pd.to_numeric(df_reg["precio"], errors="coerce").fillna(0.0) if "precio" in df_reg else 0.0
     out["DESCUENTO"] = pd.to_numeric(df_reg.get("descuento", 0.0), errors="coerce").fillna(0.0)
-    out["TOTAL"] = pd.to_numeric(df_reg["total"], errors="coerce").fillna(0.0) if "total" in df_reg else 0.0
+    out["TOTAL"] = (out["CANT"] * out["PRECIO"]).round(2)
     out["NÚMERO DE FACTURA"] = (
         df_reg["FACTURA"]
         if "FACTURA" in df_reg
         else df_reg.get("numero_factura", pd.Series([""] * len(df_reg)))
-    ).fillna("")
-    out["ESTADO PAGO"] = df_reg.get("estado_pago", pd.Series(["Pendiente"] * len(df_reg))).fillna("Pendiente")
-    out["MÉTODO PAGO"] = df_reg.get("metodo_pago", pd.Series([""] * len(df_reg))).fillna("")
-    out["EERR"] = df_reg.get("clasificacion_eerr", pd.Series([""] * len(df_reg))).fillna("")
+    ).fillna("").astype(str)
+    out["ESTADO PAGO"] = df_reg.get("estado_pago", pd.Series(["Pendiente"] * len(df_reg))).fillna("Pendiente").astype(str)
+    out["MÉTODO PAGO"] = df_reg.get("metodo_pago", pd.Series([""] * len(df_reg))).fillna("").astype(str)
+    out["EERR"] = out["RUBRO"].apply(obtener_eerr).astype(str)
     return out[cols_orden]
 
 
@@ -466,13 +470,14 @@ def _estilizar_vista_previa_fusionada(df_vista: pd.DataFrame):
             return "background-color: #F8FAFC; color: #111827;"
         return ""
 
-    styled = df_vista.style.apply(
+    df_sin_id = df_vista.drop(columns=["ID"], errors="ignore")
+    styled = df_sin_id.style.apply(
         lambda col: [_estilo_celda(v, col.name) for v in col],
         axis=0,
     )
     formatos = {}
     for c_num in ["CANT", "PRECIO", "DESCUENTO", "TOTAL"]:
-        if c_num in df_vista.columns:
+        if c_num in df_sin_id.columns:
             formatos[c_num] = "{:,.2f}"
     if formatos:
         styled = styled.format(formatos)
@@ -518,7 +523,7 @@ def _exportar_excel_fusionado_con_formulas(
         except Exception:
             fila_top = 1
 
-    cols = list(df_fusionado.columns)
+    cols = [c for c in df_fusionado.columns if c != "ID"]
     ult_col = get_column_letter(len(cols))
 
     ws.merge_cells(f"A{fila_top}:{ult_col}{fila_top}")
@@ -542,26 +547,33 @@ def _exportar_excel_fusionado_con_formulas(
         else:
             cel.fill = fill_coral
 
+    col_cant_letra = get_column_letter(cols.index("CANT") + 1)
+    col_prec_letra = get_column_letter(cols.index("PRECIO") + 1)
+
     fila_ini = fila_cab + 1
     fila_cur = fila_ini
     for _, r in df_fusionado.iterrows():
         ws.row_dimensions[fila_cur].height = 21
         for idx_c, nombre_c in enumerate(cols, start=1):
             val = r[nombre_c]
-            cel = ws.cell(row=fila_cur, column=idx_c, value=val)
+            cel = ws.cell(row=fila_cur, column=idx_c)
             cel.font = font_total if nombre_c == "TOTAL" else font_dato
             cel.border = borde
             if nombre_c == "TOTAL":
+                cel.value = f"={col_cant_letra}{fila_cur}*{col_prec_letra}{fila_cur}"
                 cel.fill = fill_celeste
                 cel.number_format = '"S/" #,##0.00'
                 cel.alignment = Alignment(horizontal="right", vertical="center")
             elif nombre_c in {"PRECIO", "DESCUENTO"}:
+                cel.value = val
                 cel.number_format = '"S/" #,##0.00'
                 cel.alignment = Alignment(horizontal="right", vertical="center")
             elif nombre_c == "CANT":
+                cel.value = val
                 cel.number_format = "#,##0.00"
                 cel.alignment = Alignment(horizontal="right", vertical="center")
             else:
+                cel.value = val
                 cel.alignment = Alignment(
                     horizontal="center" if nombre_c in {"SEM", "OP", "UM", "NÚMERO DE FACTURA"} else "left",
                     vertical="center",
@@ -740,7 +752,7 @@ def _construir_filas_respaldo(
         cant_v = _parsear_cantidad(r.get("CANTIDAD") if "CANTIDAD" in r else r.get("cantidad", 0))
         prec_v = _parsear_cantidad(r.get("PRECIO") if "PRECIO" in r else r.get("precio", 0))
         desc_v = _parsear_cantidad(r.get("DESCUENTO") if "DESCUENTO" in r else r.get("descuento", 0))
-        tot_v = _parsear_cantidad(r.get("TOTAL") if "TOTAL" in r else r.get("total", round((cant_v * prec_v) - desc_v, 2)))
+        tot_v = round(cant_v * prec_v, 2)
 
         filas_detalle.append({
             "SEM": sem_n,
@@ -752,7 +764,7 @@ def _construir_filas_respaldo(
             "CANTIDAD": round(cant_v, 3),
             "PRECIO": round(prec_v, 2),
             "DESCUENTO": round(desc_v, 2),
-            "TOTAL": round(tot_v, 2),
+            "TOTAL": tot_v,
             "ESTADO PAGO": r.get("ESTADO PAGO") or r.get("estado_pago") or "Pendiente",
             "MÉTODO PAGO": r.get("MÉTODO PAGO") or r.get("metodo_pago") or "",
             "RUBRO": r.get("RUBRO") or r.get("rubro") or "",
@@ -2611,7 +2623,7 @@ elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
     catalogo_panel = get_catalogo_cached()
     insumos_panel_lista = sorted({c["insumo"] for c in catalogo_panel if c.get("insumo")})
 
-    st.subheader("Panel de monitoreo tipo Excel — Vista previa fusionada y exportación con fórmulas")
+    st.subheader("Panel de monitoreo tipo Excel — Vista previa editable y exportación con fórmulas")
 
     f1, f2, f3, f4, f5 = st.columns(5)
     with f1:
@@ -2665,13 +2677,47 @@ elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
 
     if not df_reg.empty:
         df_fusionado = _construir_df_fusionado(df_reg)
+        df_editable_panel = df_fusionado.drop(columns=["ID"], errors="ignore").copy()
+
+        st.markdown("**Vista previa editable tipo Excel (llena `NÚMERO DE FACTURA`, `CANT`, `PRECIO`, `RUBRO`, `ESTADO PAGO` o `MÉTODO PAGO` y guarda)**")
+        df_panel_edit = st.data_editor(
+            df_editable_panel,
+            num_rows="fixed",
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "SEM": st.column_config.TextColumn("SEM", required=True),
+                "OP": st.column_config.SelectboxColumn("OP", options=CENTROS_COSTO, required=True),
+                "PROVEEDOR": st.column_config.SelectboxColumn("PROVEEDOR", options=list(dict.fromkeys(todos_proveedores + df_editable_panel["PROVEEDOR"].tolist())), required=True),
+                "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=RUBROS, required=True),
+                "Insumo": st.column_config.TextColumn("Insumo", required=True),
+                "UM": st.column_config.TextColumn("UM", required=True),
+                "CANT": st.column_config.NumberColumn("CANT", min_value=0.0, step=0.5, format="%.2f"),
+                "PRECIO": st.column_config.NumberColumn("PRECIO", min_value=0.0, step=0.1, format="%.2f"),
+                "DESCUENTO": st.column_config.NumberColumn("DESCUENTO", min_value=0.0, step=0.1, format="%.2f"),
+                "TOTAL": st.column_config.NumberColumn("TOTAL", format="%.2f", disabled=True),
+                "NÚMERO DE FACTURA": st.column_config.TextColumn("NÚMERO DE FACTURA"),
+                "ESTADO PAGO": st.column_config.SelectboxColumn("ESTADO PAGO", options=ESTADOS_PAGO),
+                "MÉTODO PAGO": st.column_config.SelectboxColumn("MÉTODO PAGO", options=[""] + METODOS_PAGO),
+                "EERR": st.column_config.TextColumn("EERR", disabled=True),
+            },
+            key=EDITOR_PANEL_KEY,
+        )
+
+        # Recalcular TOTAL = CANT * PRECIO y EERR en vivo en la vista previa
+        df_panel_calc = df_panel_edit.copy()
+        df_panel_calc["CANT"] = pd.to_numeric(df_panel_calc["CANT"], errors="coerce").fillna(0.0)
+        df_panel_calc["PRECIO"] = pd.to_numeric(df_panel_calc["PRECIO"], errors="coerce").fillna(0.0)
+        df_panel_calc["DESCUENTO"] = pd.to_numeric(df_panel_calc["DESCUENTO"], errors="coerce").fillna(0.0)
+        df_panel_calc["TOTAL"] = (df_panel_calc["CANT"] * df_panel_calc["PRECIO"]).round(2)
+        df_panel_calc["EERR"] = df_panel_calc["RUBRO"].apply(obtener_eerr)
 
         m1, m2, m3, m4 = st.columns(4)
-        total_general = float(df_fusionado["TOTAL"].sum())
-        total_pendiente = float(df_fusionado[df_fusionado["ESTADO PAGO"] == "Pendiente"]["TOTAL"].sum())
-        total_cancelado = float(df_fusionado[df_fusionado["ESTADO PAGO"] == "Cancelado"]["TOTAL"].sum())
+        total_general = float(df_panel_calc["TOTAL"].sum())
+        total_pendiente = float(df_panel_calc[df_panel_calc["ESTADO PAGO"] == "Pendiente"]["TOTAL"].sum())
+        total_cancelado = float(df_panel_calc[df_panel_calc["ESTADO PAGO"] == "Cancelado"]["TOTAL"].sum())
         with m1:
-            st.metric("Ítems en vista", len(df_fusionado))
+            st.metric("Ítems en vista", len(df_panel_calc))
         with m2:
             st.metric("Total filtrado", _fmt_soles(total_general))
         with m3:
@@ -2679,20 +2725,61 @@ elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
         with m4:
             st.metric("Pendiente", _fmt_soles(total_pendiente))
 
+        if st.button("Guardar cambios de la vista previa en base de datos", type="primary", key="btn_guardar_cambios_panel"):
+            try:
+                ids_originales = df_fusionado["ID"].tolist()
+                filas_reemplazo = []
+                for idx_r, r_ed in df_panel_calc.iterrows():
+                    orig_row = df_reg.iloc[idx_r] if idx_r < len(df_reg) else {}
+                    est_v = str(r_ed.get("ESTADO PAGO") or "Pendiente").strip()
+                    met_v = "" if est_v == "Pendiente" else str(r_ed.get("MÉTODO PAGO") or "").strip()
+                    rub_v = str(r_ed.get("RUBRO") or "Insumos menores").strip()
+                    filas_reemplazo.append({
+                        "semana_abastece": normalizar_semana(r_ed.get("SEM")) or "0",
+                        "fecha_pedido": orig_row.get("fecha_pedido") if isinstance(orig_row, dict) else getattr(orig_row, "fecha_pedido", date.today()),
+                        "fecha_pago": orig_row.get("fecha_pago") if isinstance(orig_row, dict) else getattr(orig_row, "fecha_pago", None),
+                        "estado_pago": est_v,
+                        "metodo_pago": met_v,
+                        "numero_factura": str(r_ed.get("NÚMERO DE FACTURA") or "").strip(),
+                        "centro_costo": _normalizar_op_valor(r_ed.get("OP"), "ACP"),
+                        "rubro": rub_v,
+                        "proveedor": _normalizar_nombre_proveedor(r_ed.get("PROVEEDOR")),
+                        "insumo": str(r_ed.get("Insumo") or "").strip(),
+                        "unidad": str(r_ed.get("UM") or "und").strip() or "und",
+                        "cantidad": float(r_ed.get("CANT") or 0.0),
+                        "precio": float(r_ed.get("PRECIO") or 0.0),
+                        "descuento": float(r_ed.get("DESCUENTO") or 0.0),
+                        "archivo_factura_url": orig_row.get("archivo_factura_url") if isinstance(orig_row, dict) else getattr(orig_row, "archivo_factura_url", None),
+                        "documentos_respaldo": orig_row.get("documentos_respaldo") if isinstance(orig_row, dict) else getattr(orig_row, "documentos_respaldo", None),
+                    })
+
+                for id_ant in ids_originales:
+                    if int(id_ant) > 0:
+                        eliminar_presupuesto_por_id(int(id_ant))
+                guardar_presupuesto_filas(filas_reemplazo)
+                limpiar_caches_bd()
+                if EDITOR_PANEL_KEY in st.session_state:
+                    del st.session_state[EDITOR_PANEL_KEY]
+                st.session_state.mensaje_sap = f"Guardados {len(filas_reemplazo)} registro(s) actualizados desde el panel"
+                st.success("Cambios guardados correctamente en la base de datos.")
+                st.rerun()
+            except Exception as ex:
+                st.error(f"No se pudieron guardar los cambios: {ex}")
+
         st.markdown("**Vista previa fusionada con colores (Coral/Celeste + Verde FOSSO)**")
         st.dataframe(
-            _estilizar_vista_previa_fusionada(df_fusionado),
+            _estilizar_vista_previa_fusionada(df_panel_calc),
             use_container_width=True,
             hide_index=True,
         )
 
         st.info(
             f"**Total filtrado (`=SUBTOTAL(9, TOTAL)`):** {_fmt_soles(total_general)}  |  "
-            f"**Registros filtrados (`=SUBTOTAL(3, Insumo)`):** {len(df_fusionado)}"
+            f"**Registros filtrados (`=SUBTOTAL(3, Insumo)`):** {len(df_panel_calc)}"
         )
 
         resumen_rubro = (
-            df_fusionado.groupby("RUBRO", as_index=False)
+            df_panel_calc.groupby("RUBRO", as_index=False)
             .agg(ITEMS=("Insumo", "count"), TOTAL_RUBRO=("TOTAL", "sum"))
             .assign(
                 **{
@@ -2789,13 +2876,21 @@ elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
         col_prov_export = f_prov if f_prov != "Todos" else "PROVEEDOR"
 
         df_export_ren = df_reg.copy()
-        df_export_ren["SEM"] = df_reg["SEM"]
-        df_export_ren["OP"] = df_reg["OP"]
-        df_export_ren["FACTURA"] = df_reg["FACTURA"]
+        df_export_ren["SEM"] = df_panel_calc["SEM"].values
+        df_export_ren["OP"] = df_panel_calc["OP"].values
+        df_export_ren["FACTURA"] = df_panel_calc["NÚMERO DE FACTURA"].values
+        df_export_ren["insumo"] = df_panel_calc["Insumo"].values
+        df_export_ren["unidad"] = df_panel_calc["UM"].values
+        df_export_ren["cantidad"] = df_panel_calc["CANT"].values
+        df_export_ren["precio"] = df_panel_calc["PRECIO"].values
+        df_export_ren["descuento"] = df_panel_calc["DESCUENTO"].values
+        df_export_ren["rubro"] = df_panel_calc["RUBRO"].values
+        df_export_ren["estado_pago"] = df_panel_calc["ESTADO PAGO"].values
+        df_export_ren["metodo_pago"] = df_panel_calc["MÉTODO PAGO"].values
 
         subtitulo_panel = f"SEM: {f_sem} | OP: {f_cc} | PROVEEDOR: {f_prov} | RUBRO: {f_rubro}"
         excel_fusionado_bytes = _exportar_excel_fusionado_con_formulas(
-            df_fusionado=df_fusionado,
+            df_fusionado=df_panel_calc,
             subtitulo=subtitulo_panel,
             logo_path=LOGO_PATH,
         )
@@ -2807,7 +2902,7 @@ elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
         )
         nombre_det_xlsx = f"reporte_presupuesto_fosso_{f_cc}_{col_prov_export}_sem{f_sem}".replace(" ", "_") + ".xlsx"
         excel_detallado_bytes = _excel_detallado_con_respaldo_bytes(
-            df_reg=df_reg,
+            df_reg=df_export_ren,
             respaldos_guardados=st.session_state.respaldos_guardados,
             f_sem=f_sem,
             f_cc=f_cc,
@@ -2865,7 +2960,7 @@ elif modulo == "Panel Excel (Semana / Fundo / Proveedor)":
                 data=tabla_a_pdf_bytes(
                     "Reporte de presupuestos - FOSSO",
                     subtitulo_panel,
-                    df_fusionado,
+                    df_panel_calc,
                     True,
                     LOGO_PATH,
                 ),
