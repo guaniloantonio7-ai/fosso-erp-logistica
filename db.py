@@ -157,6 +157,8 @@ INSUMOS_MAESTROS = [
 PROVEEDORES_MAESTROS = [
     "MAKRO TRUX",
     "MAKRO CIX",
+    "SHUGUR",
+    "YUGOCORP",
     "QPOLLO",
     "AGUSTIN",
     "GAS NORTE",
@@ -238,6 +240,16 @@ def _normalizar_proveedor(nombre: str) -> str:
     if upper == "MAKRI CIX":
         return "MAKRO CIX"
     return txt
+
+
+def registrar_proveedor_en_sesion(nombre_proveedor: str) -> str:
+    prov_limpio = _normalizar_proveedor(nombre_proveedor)
+    if not prov_limpio or prov_limpio.upper() in PROVEEDORES_EXCLUIDOS:
+        return ""
+    creados = st.session_state.setdefault("proveedores_creados_sesion", [])
+    if prov_limpio not in creados and prov_limpio not in PROVEEDORES_MAESTROS:
+        creados.append(prov_limpio)
+    return prov_limpio
 
 
 def normalizar_semana(valor: str) -> str:
@@ -375,7 +387,10 @@ def obtener_proveedores_pedidos():
     except Exception:
         bd_provs = []
 
-    filtrados_bd = [p for p in bd_provs if p and p.strip().upper() not in PROVEEDORES_EXCLUIDOS]
+    creados_sesion = [_normalizar_proveedor(p) for p in st.session_state.get("proveedores_creados_sesion", [])]
+    filtrados_bd = [
+        p for p in (bd_provs + creados_sesion) if p and p.strip().upper() not in PROVEEDORES_EXCLUIDOS
+    ]
     return list(dict.fromkeys(PROVEEDORES_MAESTROS + filtrados_bd))
 
 
@@ -389,7 +404,7 @@ def guardar_orden_pedido(
     items: list,
 ):
     sem_limpia = normalizar_semana(semana_abastece) or "0"
-    prov_limpio = _normalizar_proveedor(proveedor) or "GENERAL"
+    prov_limpio = registrar_proveedor_en_sesion(proveedor) or _normalizar_proveedor(proveedor) or "GENERAL"
     conn = get_connection()
     try:
         with conn.cursor() as cur:
@@ -478,7 +493,7 @@ def guardar_presupuesto_filas(filas: list):
                 total = round((cant * prec) - desc, 2)
 
                 und_limpia = str(f.get("unidad") or "und").strip() or "und"
-                prov_limpio = _normalizar_proveedor(f.get("proveedor"))
+                prov_limpio = registrar_proveedor_en_sesion(f.get("proveedor")) or _normalizar_proveedor(f.get("proveedor"))
                 fac_limpia = str(f.get("numero_factura") or "").strip()
                 cc_limpio = str(f.get("centro_costo") or CENTROS_COSTO[0]).strip()
                 if cc_limpio not in CENTROS_COSTO:
@@ -634,6 +649,11 @@ def eliminar_proveedor_bd(proveedor: str, eliminar_registros: bool = False):
     prov_norm = _normalizar_proveedor(proveedor)
     if not prov_norm:
         return
+
+    creados = st.session_state.get("proveedores_creados_sesion", [])
+    if prov_norm in creados:
+        creados.remove(prov_norm)
+
     if prov_norm == "MAKRO TRUX":
         objetivos = ["MAKRO TRUX", "MAKRO"]
     elif prov_norm == "MAKRO CIX":
