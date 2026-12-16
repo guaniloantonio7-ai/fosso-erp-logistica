@@ -122,12 +122,12 @@ def _parsear_filas_pegadas(texto: str, proveedor_por_defecto: str = "") -> list[
             if _es_columna_insumo(c0):
                 continue
 
-        # Detecta si la primera columna es PROVEEDOR y la segunda es INSUMO
         tiene_col_proveedor = False
         if len(partes) >= 5:
             tiene_col_proveedor = True
-        elif len(partes) >= 2 and c1 and not c1.lower() in {"und", "unidad", "kg", "lt", "paqt", "saco", "balde", "caja", "bolsa", "rollo", "m", "gl"}:
-            # Si la 3ra columna es numérica o la 2da parece un insumo (ej. tiene medidas/x/nombres)
+        elif len(partes) >= 2 and c1 and not c1.lower() in {
+            "und", "unidad", "kg", "lt", "paqt", "saco", "balde", "caja", "bolsa", "rollo", "m", "gl"
+        }:
             c2_num = _parsear_cantidad(partes[2] if len(partes) > 2 else "")
             if c2_num > 0 or len(c1) > 8:
                 tiene_col_proveedor = True
@@ -939,7 +939,7 @@ if modulo == "Orden de pedido":
             else:
                 proveedor_general = (origen_prov or "").strip()
         else:
-            st.caption("Modo varios proveedores: define el proveedor de cada fila en la tabla o al pegar/añadir.")
+            st.caption("Modo varios proveedores: selecciona el proveedor en cada fila de la tabla.")
             proveedor_general = ""
     with c2:
         st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
@@ -960,10 +960,8 @@ if modulo == "Orden de pedido":
 
     observaciones = st.text_input("Observaciones generales", placeholder="Indicaciones generales de entrega o despacho")
 
-    st.markdown("**Seleccionar o agregar insumo (con proveedor por fila o general)**")
+    st.markdown("**Seleccionar o agregar insumo (selecciona o escribe proveedor para predecir)**")
 
-    if "txt_prov_fila_v3" not in st.session_state:
-        st.session_state["txt_prov_fila_v3"] = ""
     if "txt_ins_ord_v3" not in st.session_state:
         st.session_state["txt_ins_ord_v3"] = ""
     if "txt_und_ord_v3" not in st.session_state:
@@ -974,6 +972,7 @@ if modulo == "Orden de pedido":
         st.session_state["txt_obs_ord_v3"] = ""
 
     OPCION_NUEVO_INS = "+ Escribir nuevo insumo..."
+    OPCION_NUEVO_PROV = "+ Otro proveedor..."
 
     def _on_cambiar_insumo_ord():
         sel = st.session_state.get("sel_ins_ord_v3", "")
@@ -995,7 +994,14 @@ if modulo == "Orden de pedido":
         und = st.session_state.get("txt_und_ord_v3", "").strip()
         cant_val = _parsear_cantidad(st.session_state.get("txt_cnt_ord_v3", "1"))
         obs_item = st.session_state.get("txt_obs_ord_v3", "").strip()
-        prov_fila = (st.session_state.get("txt_prov_fila_v3", "") or "").strip() or (prov_gral_actual or "").strip()
+
+        sel_pf = st.session_state.get("sel_prov_fila_v3", "")
+        if sel_pf == OPCION_NUEVO_PROV:
+            prov_fila = (st.session_state.get("txt_prov_fila_nueva_v3", "") or "").strip()
+        else:
+            prov_fila = (sel_pf or "").strip()
+        if not prov_fila:
+            prov_fila = (prov_gral_actual or "").strip()
 
         if not nom or not und or cant_val <= 0:
             st.session_state["ord_aviso_v3"] = "Selecciona o escribe un insumo, indica la unidad y una cantidad mayor a 0."
@@ -1019,12 +1025,13 @@ if modulo == "Orden de pedido":
 
     f_pr, f_ins, f_und, f_cnt, f_obs, f_btn = st.columns([1.6, 2.3, 0.9, 0.9, 1.4, 1.0])
     with f_pr:
-        st.text_input(
-            "Proveedor fila",
-            value=proveedor_general,
-            placeholder="Proveedor de este ítem",
-            key="txt_prov_fila_v3",
+        sel_prov_fila = st.selectbox(
+            "Seleccionar proveedor",
+            [""] + proveedores_hist + [OPCION_NUEVO_PROV],
+            key="sel_prov_fila_v3",
         )
+        if sel_prov_fila == OPCION_NUEVO_PROV:
+            st.text_input("Escribir proveedor", placeholder="Nombre proveedor", key="txt_prov_fila_nueva_v3")
     with f_ins:
         sugerencia_sel = st.selectbox(
             "Insumo",
@@ -1113,7 +1120,12 @@ if modulo == "Orden de pedido":
         )
         b_c1, b_c2, b_c3, b_c4, b_c5 = st.columns([1.5, 0.9, 1.1, 1.3, 1.2])
         with b_c1:
-            prov_bloque_txt = st.text_input("Proveedor en bloque", value=proveedor_general, placeholder="Proveedor", key="prov_bloque_txt")
+            prov_bloque_sel = st.selectbox(
+                "Seleccionar proveedor",
+                [""] + proveedores_hist,
+                index=proveedores_hist.index(proveedor_general) + 1 if proveedor_general in proveedores_hist else 0,
+                key="sel_prov_bloque",
+            )
         with b_c2:
             cant_bloque_txt = st.text_input("Cantidad", value="1", key="cnt_bloque_txt")
         with b_c3:
@@ -1131,7 +1143,7 @@ if modulo == "Orden de pedido":
                     if cnt_b <= 0:
                         st.warning("Ingresa una cantidad mayor a 0.")
                     else:
-                        prov_b = (st.session_state.get("prov_bloque_txt") or "").strip() or proveedor_general
+                        prov_b = (st.session_state.get("sel_prov_bloque") or "").strip() or proveedor_general
                         obs_b = st.session_state.get("obs_bloque_txt", "").strip()
                         for nom_b in blo_sel:
                             und_b = (
@@ -1230,7 +1242,7 @@ if modulo == "Orden de pedido":
     st.divider()
     st.subheader("Vista previa tipo Excel — Orden de pedido (PROVEEDOR / INSUMO / UNIDAD / CANTIDAD / OBSERVACIONES)")
     st.caption(
-        f"Edita cualquier celda y presiona **Enter** o marca **Eliminar** en 1 o varias filas | "
+        f"Haz clic en **PROVEEDOR** para seleccionar o escribir y predecir | Presiona **Enter** para avanzar | "
         f"**Fundo/CC:** {centro_costo} | **Semana:** {semana_abastece or '—'}"
     )
 
@@ -1264,6 +1276,15 @@ if modulo == "Orden de pedido":
         columns=["Eliminar", "PROVEEDOR", "INSUMO", "UNIDAD", "CANTIDAD", "OBSERVACIONES"],
     )
 
+    opciones_prov_tabla = list(
+        dict.fromkeys(
+            [""]
+            + proveedores_hist
+            + ([proveedor_general] if proveedor_general else [])
+            + [f["PROVEEDOR"] for f in filas_previa if f.get("PROVEEDOR")]
+        )
+    )
+
     df_previa_editada = st.data_editor(
         df_base_previa,
         num_rows="dynamic",
@@ -1271,7 +1292,11 @@ if modulo == "Orden de pedido":
         hide_index=False,
         column_config={
             "Eliminar": st.column_config.CheckboxColumn("Eliminar", default=False),
-            "PROVEEDOR": st.column_config.TextColumn("PROVEEDOR"),
+            "PROVEEDOR": st.column_config.SelectboxColumn(
+                "PROVEEDOR",
+                options=opciones_prov_tabla,
+                required=False,
+            ),
             "INSUMO": st.column_config.TextColumn("INSUMO", required=True),
             "UNIDAD": st.column_config.TextColumn("UNIDAD", required=True),
             "CANTIDAD": st.column_config.NumberColumn("CANTIDAD", min_value=0.0, step=0.5, format="%.2f"),
@@ -1412,13 +1437,12 @@ if modulo == "Orden de pedido":
                     st.error("Ingresa el número de semana (ej. 49 o 50) y al menos un ítem.")
                 elif faltan_prov:
                     st.error(
-                        f"Falta indicar PROVEEDOR en {len(faltan_prov)} fila(s): {', '.join(faltan_prov[:4])}. "
-                        "Completa la columna PROVEEDOR o selecciona un proveedor general."
+                        f"Falta seleccionar PROVEEDOR en {len(faltan_prov)} fila(s): {', '.join(faltan_prov[:4])}. "
+                        "Selecciona el proveedor en la tabla o elige un proveedor general."
                     )
                 else:
                     try:
                         cods_guardados = []
-                        # Agrupa por proveedor si hay varios proveedores; si es uno solo, guarda ese proveedor
                         if len(proveedores_unicos) == 1:
                             prov_unico = proveedores_unicos[0]
                             items_limpios = [
