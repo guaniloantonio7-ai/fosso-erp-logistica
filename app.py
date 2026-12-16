@@ -38,8 +38,6 @@ from exportadores import (
     presupuesto_a_excel_formato_fosso,
 )
 
-st.set_page_config(page_title="FOSSO - ERP (Logística)", layout="wide")
-
 TIPOS_RESPALDO = [
     ("orden_compra", "Orden de compra"),
     ("cotizacion", "Cotización"),
@@ -72,6 +70,12 @@ def localizar_logo() -> str | None:
 
 
 LOGO_PATH = localizar_logo()
+
+st.set_page_config(
+    page_title="FOSSO - ERP (Logística)",
+    page_icon=LOGO_PATH if LOGO_PATH else "🟢",
+    layout="wide",
+)
 
 
 @st.cache_data(ttl=120, show_spinner=False)
@@ -291,7 +295,6 @@ def _escribir_hoja_estilizada(
                 cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=False)
         fila_actual += 1
 
-    # Fila de totales al pie de la tabla principal si existen las columnas numéricas
     if "TOTAL" in columnas:
         ws.row_dimensions[fila_actual].height = 24
         for idx_col, col_name in enumerate(columnas, start=1):
