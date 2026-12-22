@@ -1,12 +1,11 @@
+import hashlib
 import io
 import os
 import zipfile
 from datetime import date
 import pandas as pd
 import openpyxl
-from openpyxl.drawing.image import Image as XLImage
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-from openpyxl.utils import get_column_letter
+from openpyxl.styles import Font, PatternFill
 import streamlit as st
 
 from db import (
@@ -21,7 +20,6 @@ from db import (
     obtener_proveedores_verduras,
     obtener_memoria_predictiva,
     obtener_catalogo as _obtener_catalogo_bd,
-    cargar_catalogo_masivo,
     obtener_proveedores_pedidos as _obtener_proveedores_bd,
     registrar_proveedor_en_sesion,
     guardar_orden_pedido,
@@ -30,33 +28,29 @@ from db import (
     obtener_pendientes_orden_para_presupuesto,
     marcar_pendientes_presupuesto_completados,
     guardar_presupuesto_filas,
-    actualizar_pago_presupuesto_bd,
     consultar_presupuestos as _consultar_presupuestos_bd,
     obtener_semanas_presupuestos as _obtener_semanas_bd,
-    eliminar_proveedor_bd,
     eliminar_presupuesto_por_id,
-    eliminar_presupuestos_por_semana,
 )
 from ia_factura import analizar_factura_con_ia
 from exportadores import (
     EXCEL_MIME,
-    tabla_a_pdf_bytes,
-    orden_a_imagen_bytes,
     presupuesto_a_excel_formato_fosso,
 )
 
-TIPOS_RESPALDO = [
-    ("orden_compra", "Orden de compra"),
+TIPOS_EVIDENCIA = [
+    ("factura", "Factura"),
+    ("boleta", "Boleta"),
+    ("detraccion", "Detracción"),
+    ("guia", "Guía"),
     ("cotizacion", "Cotización"),
     ("voucher", "Voucher"),
-    ("comprobante_pago", "Comprobante de pago / Factura / Boleta"),
-    ("guia", "Guía"),
-    ("detraccion", "Detracción"),
 ]
 
 EDITOR_PEDIDO_KEY = "editor_pedido_fijo"
 EDITOR_PRES_KEY = "editor_presupuesto_fluido"
 EDITOR_PANEL_KEY = "editor_panel_fusionado"
+CARPETA_EVIDENCIAS_LOCAL = "evidencias_erp"
 
 
 def _normalizar_nombre_proveedor(nombre: str) -> str:
@@ -146,14 +140,106 @@ def _formato_variacion_precio(precio_actual: float, precio_anterior: float) -> s
     return f"({signo}S/ {abs(diff):.2f} | {signo}{abs(pct):.1f}%)"
 
 
-def _construir_resumen_respaldo(docs_dict: dict) -> str:
+def _hash_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
+def _construir_resumen_evidencias(evidencias_dict: dict) -> str:
     partes = []
-    for clave, etiqueta in TIPOS_RESPALDO:
-        archivos = docs_dict.get(clave) or []
+    for clave, etiqueta in TIPOS_EVIDENCIA:
+        archivos = evidencias_dict.get(clave) or []
         if archivos:
             nombres = ", ".join(a["nombre"] for a in archivos)
             partes.append(f"{etiqueta}: {nombres}")
-    return " | ".join(partes) if partes else "Sin documentos adjuntos"
+    return " | ".join(partes) if partes else "Sin evidencias adjuntas"
+
+
+def _comprimir_evidencias_zip(evidencias_dict: dict, excel_bytes: bytes | None = None, nombre_excel: str = "Presupuesto.xlsx") -> bytes:
+    buf = io.BytesIO()
+    hashes_vistos = set()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        if excel_bytes:
+            zf.writestr(nombre_excel, excel_bytes)
+        for clave, etiqueta in TIPOS_EVIDENCIA:
+            carpeta = etiqueta.replace("/", "_").replace(" ", "_")
+            for arch in evidencias_dict.get(clave) or []:
+                raw = arch.get("bytes")
+                if not raw:
+                    continue
+                h = arch.get("sha256") or _hash_bytes(raw)
+                if h in hashes_vistos:
+                    continue
+                hashes_vistos.add(h)
+                nombre_limpio = os.path.basename(arch.get("nombre") or "evidencia")
+                zf.writestr(f"evidencias/{carpeta}/{nombre_limpio}", raw)
+    return buf.getvalue()
+
+
+def _archivar_evidencias_en_memoria_erp(
+    semana: str,
+    centro_costo: str,
+    proveedor: str,
+    numero_factura: str,
+    evidencias_dict: dict,
+    observaciones: str = "",
+) -> dict:
+    # Deduplica por hash dentro del mismo paquete para reducir memoria
+    ev_compacta = {}
+    total_archivos = 0
+    bytes_originales = 0
+    for clave, _ in TIPOS_EVIDENCIA:
+        vistos = set()
+        lista_limpia = []
+        for a in evidencias_dict.get(clave) or []:
+            raw = a.get("bytes")
+            if not raw:
+                continue
+            h = a.get("sha256") or _hash_bytes(raw)
+            if h in vistos:
+                continue
+            vistos.add(h)
+            lista_limpia.append({"nombre": a["nombre"], "sha256": h, "bytes": raw})
+            total_archivos += 1
+            bytes_originales += len(raw)
+        ev_compacta[clave] = lista_limpia
+
+    zip_bytes = _comprimir_evidencias_zip(ev_compacta)
+    zip_hash = _hash_bytes(zip_bytes)
+
+    # Guardado opcional en disco local (si existe filesystem escribible) para no retener duplicados
+    ruta_local = None
+    try:
+        os.makedirs(CARPETA_EVIDENCIAS_LOCAL, exist_ok=True)
+        nombre_archivo = f"SEM{normalizar_semana(semana) or '0'}_{centro_costo}_{zip_hash}.zip"
+        ruta_cand = os.path.join(CARPETA_EVIDENCIAS_LOCAL, nombre_archivo)
+        if not os.path.exists(ruta_cand):
+            with open(ruta_cand, "wb") as f:
+                f.write(zip_bytes)
+        ruta_local = ruta_cand
+    except Exception:
+        ruta_local = None
+
+    registro = {
+        "id_paquete": zip_hash,
+        "semana": normalizar_semana(semana) or "0",
+        "centro_costo": centro_costo,
+        "proveedor": proveedor or "VARIOS",
+        "numero_factura": numero_factura or "",
+        "fecha_archivo": str(date.today()),
+        "observaciones": observaciones or "",
+        "resumen": _construir_resumen_evidencias(ev_compacta),
+        "cantidad_archivos": total_archivos,
+        "kb_originales": round(bytes_originales / 1024, 1),
+        "kb_comprimidos": round(len(zip_bytes) / 1024, 1),
+        "zip_bytes": zip_bytes,
+        "ruta_local": ruta_local,
+    }
+
+    archivo_erp = st.session_state.setdefault("archivo_evidencias_erp", [])
+    # Evita duplicar exactamente el mismo paquete en memoria
+    if not any(x.get("id_paquete") == zip_hash for x in archivo_erp):
+        archivo_erp.append(registro)
+    return registro
 
 
 def _normalizar_fila_presupuesto(
@@ -348,7 +434,7 @@ def _construir_df_fusionado(df_reg: pd.DataFrame) -> pd.DataFrame:
     return out[cols_orden]
 
 
-def _excel_orden_con_cabecera_bytes(proveedor_resumen, centro_costo, fecha_pedido, semana_abastece, observaciones, df_items_vista, logo_path=None) -> bytes:
+def _excel_orden_con_cabecera_bytes(proveedor_resumen, centro_costo, fecha_pedido, semana_abastece, observaciones, df_items_vista) -> bytes:
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "OrdenPedido"
@@ -368,11 +454,8 @@ def _excel_orden_con_cabecera_bytes(proveedor_resumen, centro_costo, fecha_pedid
         c.font = fuente_cab
     for _, r in df_items_vista.iterrows():
         ws.append([
-            r.get("proveedor", ""),
-            r.get("insumo", ""),
-            r.get("unidad", ""),
-            r.get("cantidad", ""),
-            r.get("observaciones", ""),
+            r.get("proveedor", ""), r.get("insumo", ""), r.get("unidad", ""),
+            r.get("cantidad", ""), r.get("observaciones", ""),
         ])
     out = io.BytesIO()
     wb.save(out)
@@ -450,7 +533,7 @@ st.session_state.setdefault("items_pedido", [])
 st.session_state.setdefault("cola_nuevos_pedido", [])
 st.session_state.setdefault("items_presupuesto", [])
 st.session_state.setdefault("cola_nuevos_presupuesto", [])
-st.session_state.setdefault("respaldos_guardados", [])
+st.session_state.setdefault("archivo_evidencias_erp", [])
 st.session_state.setdefault("observaciones_presupuesto", "")
 st.session_state.setdefault("panel_importado_df", None)
 st.session_state.setdefault("ia_semana", "")
@@ -487,17 +570,12 @@ if not st.session_state.entro_erp:
     st.stop()
 
 
-# SIDEBAR (navegación instantánea al primer clic)
+# SIDEBAR
 with st.sidebar:
     if LOGO_PATH:
         st.image(LOGO_PATH, use_container_width=True)
     st.markdown("<h3 style='color:#1B6B3A; margin-bottom:2px;'>FOSSO ERP</h3>", unsafe_allow_html=True)
-    st.radio(
-        "Módulos",
-        MODULOS,
-        key="nav_modulo_radio",
-        on_change=_sincronizar_modulo_radio,
-    )
+    st.radio("Módulos", MODULOS, key="nav_modulo_radio", on_change=_sincronizar_modulo_radio)
     st.divider()
     with st.expander("Crear nuevo proveedor", expanded=False):
         st.text_input("Nombre del proveedor", key="txt_crear_prov_sidebar")
@@ -562,7 +640,7 @@ if modulo == "Orden de pedido":
     with st.expander("Proveedores de verduras", expanded=False):
         v1, v2 = st.columns([2, 1])
         with v1:
-            prov_verdura_sel = st.selectbox("Proveedor de verduras", [""] + proveedores_verduras, key="sel_prov_verdura")
+            st.selectbox("Proveedor de verduras", [""] + proveedores_verduras, key="sel_prov_verdura")
         with v2:
             st.text_input("Nuevo proveedor de verduras", placeholder="Ej. CARLOS", key="txt_nuevo_verdura")
             st.button("Agregar verdura", on_click=_crear_proveedor_y_limpiar, args=("txt_nuevo_verdura", "aviso_verdura", True))
@@ -605,13 +683,9 @@ if modulo == "Orden de pedido":
                 prec_ant = float(mem_prev.get("ultimo_precio") or 0.0)
                 var_txt = _formato_variacion_precio(prec_f, prec_ant) if prec_f > 0 else "—"
                 st.session_state.cola_nuevos_pedido.append({
-                    "PROVEEDOR": prov_f,
-                    "INSUMO": nom,
-                    "UNIDAD": und_f,
-                    "CANTIDAD": cnt_f if cnt_f > 0 else 1.0,
-                    "PRECIO_REF": prec_f,
-                    "VARIACION": var_txt,
-                    "OBSERVACIONES": "",
+                    "PROVEEDOR": prov_f, "INSUMO": nom, "UNIDAD": und_f,
+                    "CANTIDAD": cnt_f if cnt_f > 0 else 1.0, "PRECIO_REF": prec_f,
+                    "VARIACION": var_txt, "OBSERVACIONES": "",
                 })
                 st.rerun()
 
@@ -619,10 +693,8 @@ if modulo == "Orden de pedido":
         ref_lista = st.session_state.cola_nuevos_pedido or st.session_state.items_pedido
         ultimo_it = ref_lista[-1]
         k1, k2 = st.columns([2, 2])
-        with k1:
-            st.metric("Último insumo", ultimo_it.get("INSUMO", "—"))
-        with k2:
-            st.metric("Variación de precio vs última vez", ultimo_it.get("VARIACION", "Sin base"))
+        k1.metric("Último insumo", ultimo_it.get("INSUMO", "—"))
+        k2.metric("Variación de precio vs última vez", ultimo_it.get("VARIACION", "Sin base"))
 
     with st.expander("Importar desde CSV", expanded=False):
         txt_csv = st.text_area("Pega filas (PROVEEDOR | INSUMO | UNIDAD | CANTIDAD | OBS)", height=90, key="txt_csv_ord")
@@ -641,12 +713,8 @@ if modulo == "Orden de pedido":
                 mem_b = memoria_pred.get(nom_b) or {}
                 st.session_state.cola_nuevos_pedido.append({
                     "PROVEEDOR": _normalizar_nombre_proveedor(mem_b.get("ultimo_proveedor") or proveedor_general),
-                    "INSUMO": nom_b,
-                    "UNIDAD": mem_b.get("unidad") or "und",
-                    "CANTIDAD": 1.0,
-                    "PRECIO_REF": float(mem_b.get("ultimo_precio") or 0.0),
-                    "VARIACION": "—",
-                    "OBSERVACIONES": "",
+                    "INSUMO": nom_b, "UNIDAD": mem_b.get("unidad") or "und", "CANTIDAD": 1.0,
+                    "PRECIO_REF": float(mem_b.get("ultimo_precio") or 0.0), "VARIACION": "—", "OBSERVACIONES": "",
                 })
             st.rerun()
 
@@ -673,8 +741,7 @@ if modulo == "Orden de pedido":
                 continue
             prov = _normalizar_nombre_proveedor(r.get("PROVEEDOR") or proveedor_general)
             items_save.append({
-                "proveedor": prov,
-                "insumo": nom,
+                "proveedor": prov, "insumo": nom,
                 "unidad": str(r.get("UNIDAD") or "und").strip() or "und",
                 "cantidad": _parsear_cantidad(r.get("CANTIDAD")),
                 "observaciones": str(r.get("OBSERVACIONES") or "").strip(),
@@ -683,25 +750,18 @@ if modulo == "Orden de pedido":
             st.error("Ingresa SEM y al menos un insumo.")
         else:
             cod = guardar_orden_pedido(
-                proveedor=items_save[0]["proveedor"] or "GENERAL",
-                tipo_pedido="Insumos menores",
-                centro_costo=centro_costo,
-                fecha_pedido=fecha_pedido,
-                semana_abastece=semana_abastece,
-                observaciones=observaciones,
-                items=items_save,
-                enlazar_presupuesto=True,
+                proveedor=items_save[0]["proveedor"] or "GENERAL", tipo_pedido="Insumos menores",
+                centro_costo=centro_costo, fecha_pedido=fecha_pedido, semana_abastece=semana_abastece,
+                observaciones=observaciones, items=items_save, enlazar_presupuesto=True,
             )
             limpiar_caches_bd()
             st.session_state.mensaje_sap = f"Orden {cod} guardada y enviada a Presupuestos como pendiente"
-            st.success(f"Orden **{cod}** guardada. Sus filas pendientes ya están disponibles en **Presupuestos**.")
+            st.success(f"Orden **{cod}** guardada.")
 
     with st.expander("Historial de Órdenes de Pedido (filtrar por SEM y OP para editar)"):
         h1, h2 = st.columns(2)
-        with h1:
-            h_sem = st.selectbox("Filtrar SEM", ["Todas"] + get_semanas_cached(), key="hist_sem_ord")
-        with h2:
-            h_op = st.selectbox("Filtrar OP", ["Todos"] + CENTROS_COSTO, key="hist_op_ord")
+        h_sem = h1.selectbox("Filtrar SEM", ["Todas"] + get_semanas_cached(), key="hist_sem_ord")
+        h_op = h2.selectbox("Filtrar OP", ["Todos"] + CENTROS_COSTO, key="hist_op_ord")
         hist_rows = consultar_historial_ordenes(h_sem, h_op)
         if hist_rows:
             df_hist = pd.DataFrame(hist_rows)
@@ -713,12 +773,8 @@ if modulo == "Orden de pedido":
             if st.button("Guardar cambios en historial de orden", key="btn_save_hist_ord"):
                 base_ord = df_hist[df_hist["orden_id"] == oid_sel].iloc[0]
                 actualizar_historial_orden(
-                    int(oid_sel),
-                    base_ord["proveedor"],
-                    base_ord["centro_costo"],
-                    base_ord["semana_abastece"],
-                    base_ord["observaciones"] or "",
-                    sub_edit.to_dict("records"),
+                    int(oid_sel), base_ord["proveedor"], base_ord["centro_costo"],
+                    base_ord["semana_abastece"], base_ord["observaciones"] or "", sub_edit.to_dict("records"),
                 )
                 limpiar_caches_bd()
                 st.success("Orden actualizada en el historial.")
@@ -752,7 +808,6 @@ elif modulo == "Presupuestos":
         idx_prov = (([""] + todos_proveedores).index(prov_ia)) if prov_ia in todos_proveedores else 0
         proveedor_p = st.selectbox("Proveedor", [""] + todos_proveedores, index=idx_prov, key="prov_pres")
 
-    # Enlace automático desde Órdenes de Pedido pendientes
     pendientes_ord = obtener_pendientes_orden_para_presupuesto(semana_pres or "Todas", centro_costo_p)
     if pendientes_ord:
         with st.expander(f"Órdenes de pedido pendientes de completar ({len(pendientes_ord)} fila(s))", expanded=True):
@@ -761,15 +816,9 @@ elif modulo == "Presupuestos":
             if st.button("Cargar pendientes a vista previa de presupuesto", type="primary"):
                 for r in pendientes_ord:
                     st.session_state.cola_nuevos_presupuesto.append(_normalizar_fila_presupuesto({
-                        "SEM": r["semana_abastece"],
-                        "OP": r["centro_costo"],
-                        "PROVEEDOR": r["proveedor"],
-                        "FACTURA": numero_factura,
-                        "INSUMO": r["insumo"],
-                        "UNIDAD": r["unidad"],
-                        "CANTIDAD": r["cantidad"],
-                        "PRECIO": r["precio_sugerido"] or 0.0,
-                        "ESTADO PAGO": "Pendiente",
+                        "SEM": r["semana_abastece"], "OP": r["centro_costo"], "PROVEEDOR": r["proveedor"],
+                        "FACTURA": numero_factura, "INSUMO": r["insumo"], "UNIDAD": r["unidad"],
+                        "CANTIDAD": r["cantidad"], "PRECIO": r["precio_sugerido"] or 0.0, "ESTADO PAGO": "Pendiente",
                     }))
                 marcar_pendientes_presupuesto_completados([int(r["id"]) for r in pendientes_ord])
                 st.rerun()
@@ -777,7 +826,6 @@ elif modulo == "Presupuestos":
     st.divider()
     st.subheader("2. Subir Archivo .xlsx")
     tab_xlsx_p, tab_ia_p = st.tabs(["Archivo .xlsx / .csv", "Analisis con IA"])
-
     archivo_subido = None
     with tab_xlsx_p:
         arch_pres_up = st.file_uploader("Selecciona archivo (.xlsx, .xls, .csv)", type=["xlsx", "xls", "csv"], key="up_pres_excel")
@@ -786,9 +834,8 @@ elif modulo == "Presupuestos":
             filas_imp = _parsear_dataframe_presupuesto(df_raw, semana_pres or "0", centro_costo_p, proveedor_p, numero_factura, estado_pago, metodo_pago)
             st.session_state.cola_nuevos_presupuesto.extend(filas_imp)
             st.rerun()
-
     with tab_ia_p:
-        st.caption("Sube una **foto** o un **PDF** de factura/boleta electrónica para transcribir automáticamente insumos, cantidades y precios.")
+        st.caption("Sube una **foto** o un **PDF** de factura/boleta electrónica para transcribir insumos, cantidades y precios.")
         archivo_subido = st.file_uploader("Subir foto o PDF de factura / boleta", type=["png", "jpg", "jpeg", "pdf"], key="up_ia_factura_pres")
         if archivo_subido and st.button("Analizar con IA", type="primary"):
             mime = archivo_subido.type or ("application/pdf" if archivo_subido.name.lower().endswith(".pdf") else "image/jpeg")
@@ -803,21 +850,15 @@ elif modulo == "Presupuestos":
                 for it in resultado.get("items", []):
                     rub_det = it.get("rubro_sugerido") if it.get("rubro_sugerido") in rubros_actuales else "Insumos menores"
                     nuevos.append(_normalizar_fila_presupuesto({
-                        "SEM": semana_pres or "0",
-                        "OP": centro_costo_p,
+                        "SEM": semana_pres or "0", "OP": centro_costo_p,
                         "PROVEEDOR": proveedor_p or st.session_state.ia_proveedor or "",
                         "FACTURA": numero_factura.strip() or st.session_state.ia_factura_num or "",
-                        "INSUMO": it.get("insumo", ""),
-                        "UNIDAD": it.get("unidad", "und"),
-                        "CANTIDAD": float(it.get("cantidad") or 1),
-                        "PRECIO": float(it.get("precio") or 0),
-                        "DESCUENTO": float(it.get("descuento") or 0),
-                        "RUBRO": rub_det,
-                        "ESTADO PAGO": estado_pago,
-                        "MÉTODO PAGO": metodo_pago,
+                        "INSUMO": it.get("insumo", ""), "UNIDAD": it.get("unidad", "und"),
+                        "CANTIDAD": float(it.get("cantidad") or 1), "PRECIO": float(it.get("precio") or 0),
+                        "DESCUENTO": float(it.get("descuento") or 0), "RUBRO": rub_det,
+                        "ESTADO PAGO": estado_pago, "MÉTODO PAGO": metodo_pago,
                     }))
                 st.session_state.cola_nuevos_presupuesto.extend(nuevos)
-                st.session_state.mensaje_sap = f"IA transcribió {len(nuevos)} ítems desde {archivo_subido.name}"
                 st.rerun()
             except Exception as e:
                 st.error(str(e))
@@ -841,17 +882,10 @@ elif modulo == "Presupuestos":
         if ins_p:
             prov_pred = proveedor_p or (memoria_pred.get(ins_p) or {}).get("ultimo_proveedor") or ""
             st.session_state.cola_nuevos_presupuesto.append(_normalizar_fila_presupuesto({
-                "SEM": semana_pres or "0",
-                "OP": centro_costo_p,
-                "PROVEEDOR": prov_pred,
-                "FACTURA": numero_factura,
-                "INSUMO": ins_p,
-                "UNIDAD": und_p,
-                "CANTIDAD": cant_p,
-                "PRECIO": prec_p,
-                "RUBRO": rub_p,
-                "ESTADO PAGO": estado_pago,
-                "MÉTODO PAGO": metodo_pago,
+                "SEM": semana_pres or "0", "OP": centro_costo_p, "PROVEEDOR": prov_pred,
+                "FACTURA": numero_factura, "INSUMO": ins_p, "UNIDAD": und_p,
+                "CANTIDAD": cant_p, "PRECIO": prec_p, "RUBRO": rub_p,
+                "ESTADO PAGO": estado_pago, "MÉTODO PAGO": metodo_pago,
             }))
             st.rerun()
 
@@ -873,13 +907,11 @@ elif modulo == "Presupuestos":
         if EDITOR_PRES_KEY in st.session_state:
             del st.session_state[EDITOR_PRES_KEY]
 
+    filas_calc = []
     if st.session_state.items_presupuesto:
         df_pres_base = pd.DataFrame(st.session_state.items_presupuesto)
         df_pres_edit = st.data_editor(
-            df_pres_base,
-            num_rows="dynamic",
-            use_container_width=True,
-            hide_index=True,
+            df_pres_base, num_rows="dynamic", use_container_width=True, hide_index=True,
             column_config={
                 "COSTO SIN IGV": st.column_config.NumberColumn("COSTO SIN IGV", format="%.2f", disabled=True),
                 "TOTAL": st.column_config.NumberColumn("TOTAL", format="%.2f", disabled=True),
@@ -893,7 +925,6 @@ elif modulo == "Presupuestos":
         total_con_igv = sum(x["TOTAL"] for x in filas_calc)
         total_sin_igv = round(total_con_igv / 1.18, 2) if total_con_igv > 0 else 0.0
         igv_calc = round(total_con_igv - total_sin_igv, 2)
-
         res_igv_df = pd.DataFrame([
             {"CONCEPTO": "Costo sin IGV", "MONTO": total_sin_igv},
             {"CONCEPTO": "IGV (18%)", "MONTO": igv_calc},
@@ -901,100 +932,82 @@ elif modulo == "Presupuestos":
         ])
         st.dataframe(res_igv_df.style.format({"MONTO": "S/ {:,.2f}"}), use_container_width=True, hide_index=True)
 
-        st.divider()
-        st.subheader("4. Documentos de respaldo y Observaciones")
-        tab_resp, tab_obs = st.tabs(["Documentos de respaldo", "Observaciones"])
-        docs_subidos_actuales = {}
-        with tab_resp:
-            c_d1, c_d2, c_d3 = st.columns(3)
-            with c_d1:
-                f_oc = st.file_uploader("Orden de compra", type=["pdf", "png", "jpg", "jpeg", "xlsx", "xls"], accept_multiple_files=True, key="doc_oc")
-                f_comp = st.file_uploader("Comprobante de pago / Factura / Boleta", type=["pdf", "png", "jpg", "jpeg", "xlsx", "xls"], accept_multiple_files=True, key="doc_comp")
-            with c_d2:
-                f_cot = st.file_uploader("Cotización", type=["pdf", "png", "jpg", "jpeg", "xlsx", "xls"], accept_multiple_files=True, key="doc_cot")
-                f_guia = st.file_uploader("Guía", type=["pdf", "png", "jpg", "jpeg", "xlsx", "xls"], accept_multiple_files=True, key="doc_guia")
-            with c_d3:
-                f_vouch = st.file_uploader("Voucher", type=["pdf", "png", "jpg", "jpeg", "xlsx", "xls"], accept_multiple_files=True, key="doc_vouch")
-                f_det = st.file_uploader("Detracción", type=["pdf", "png", "jpg", "jpeg", "xlsx", "xls"], accept_multiple_files=True, key="doc_det")
+    st.divider()
+    st.subheader("4. Adjuntar evidencias de orden")
+    e1, e2, e3 = st.columns(3)
+    tipos_up = ["pdf", "png", "jpg", "jpeg", "xlsx", "xls"]
+    with e1:
+        ev_fac = st.file_uploader("Factura", type=tipos_up, accept_multiple_files=True, key="ev_factura")
+        ev_guia = st.file_uploader("Guía", type=tipos_up, accept_multiple_files=True, key="ev_guia")
+    with e2:
+        ev_bol = st.file_uploader("Boleta", type=tipos_up, accept_multiple_files=True, key="ev_boleta")
+        ev_cot = st.file_uploader("Cotización", type=tipos_up, accept_multiple_files=True, key="ev_cotizacion")
+    with e3:
+        ev_det = st.file_uploader("Detracción", type=tipos_up, accept_multiple_files=True, key="ev_detraccion")
+        ev_vouch = st.file_uploader("Voucher", type=tipos_up, accept_multiple_files=True, key="ev_voucher")
 
-            mapa_up = {
-                "orden_compra": f_oc,
-                "cotizacion": f_cot,
-                "voucher": f_vouch,
-                "comprobante_pago": f_comp,
-                "guia": f_guia,
-                "detraccion": f_det,
-            }
-            chips = []
-            for clave, etiq in TIPOS_RESPALDO:
-                arr = mapa_up.get(clave) or []
-                docs_subidos_actuales[clave] = [{"nombre": u.name, "bytes": u.getvalue()} for u in arr]
-                chips.append(f"**{etiq}**: {len(arr)}" if arr else f"~~{etiq}~~")
-            st.markdown("Checklist: " + " | ".join(chips))
+    mapa_ev = {
+        "factura": ev_fac, "boleta": ev_bol, "detraccion": ev_det,
+        "guia": ev_guia, "cotizacion": ev_cot, "voucher": ev_vouch,
+    }
+    evidencias_dict = {
+        k: [{"nombre": u.name, "sha256": _hash_bytes(u.getvalue()), "bytes": u.getvalue()} for u in (v or [])]
+        for k, v in mapa_ev.items()
+    }
+    resumen_ev = _construir_resumen_evidencias(evidencias_dict)
+    obs_pres = st.text_area("Observaciones de evidencia / orden", value=st.session_state.observaciones_presupuesto, key="txt_obs_pres")
+    st.session_state.observaciones_presupuesto = obs_pres
 
-        with tab_obs:
-            obs_pres = st.text_area("Observaciones", value=st.session_state.observaciones_presupuesto, key="txt_obs_pres")
-            st.session_state.observaciones_presupuesto = obs_pres
+    excel_pres_bytes = None
+    if filas_calc:
+        df_exp_fosso = pd.DataFrame([{
+            "SEM": x["SEM"], "OP": x["OP"], "PROVEEDOR": x["PROVEEDOR"], "RUBRO": x["RUBRO"],
+            "Insumo": x["INSUMO"], "UM": x["UNIDAD"], "CANT": x["CANTIDAD"], "PRECIO": x["PRECIO"],
+            "DESCUENTO": x["DESCUENTO"], "TOTAL": x["TOTAL"], "NÚMERO DE FACTURA": x["FACTURA"],
+            "ESTADO PAGO": x["ESTADO PAGO"], "MÉTODO PAGO": x["MÉTODO PAGO"], "EERR": x["EERR"],
+        } for x in filas_calc])
+        excel_pres_bytes = presupuesto_a_excel_formato_fosso(df_exp_fosso, LOGO_PATH)
 
-        resumen_respaldo = _construir_resumen_respaldo(docs_subidos_actuales)
+    zip_descarga_bytes = _comprimir_evidencias_zip(
+        evidencias_dict,
+        excel_bytes=excel_pres_bytes,
+        nombre_excel=f"Presupuesto_{centro_costo_p}_Sem{semana_pres or '0'}.xlsx",
+    )
 
-        b1, b2, b3 = st.columns(3)
-        with b1:
-            if st.button("Guardar presupuesto en BD", type="primary", use_container_width=True):
+    b1, b2, b3 = st.columns(3)
+    with b1:
+        if st.button("Guardar y archivar en ERP (sin descargar)", type="primary", use_container_width=True):
+            if filas_calc:
                 filas_bd = [{
-                    "semana_abastece": x["SEM"],
-                    "fecha_pedido": fecha_pedido_p,
+                    "semana_abastece": x["SEM"], "fecha_pedido": fecha_pedido_p,
                     "fecha_pago": fecha_pago_p if x["ESTADO PAGO"] == "Cancelado" else None,
-                    "estado_pago": x["ESTADO PAGO"],
-                    "metodo_pago": x["MÉTODO PAGO"],
-                    "numero_factura": x["FACTURA"],
-                    "centro_costo": x["OP"],
-                    "rubro": x["RUBRO"],
-                    "proveedor": x["PROVEEDOR"],
-                    "insumo": x["INSUMO"],
-                    "unidad": x["UNIDAD"],
-                    "cantidad": x["CANTIDAD"],
-                    "precio": x["PRECIO"],
-                    "descuento": x["DESCUENTO"],
+                    "estado_pago": x["ESTADO PAGO"], "metodo_pago": x["MÉTODO PAGO"],
+                    "numero_factura": x["FACTURA"], "centro_costo": x["OP"], "rubro": x["RUBRO"],
+                    "proveedor": x["PROVEEDOR"], "insumo": x["INSUMO"], "unidad": x["UNIDAD"],
+                    "cantidad": x["CANTIDAD"], "precio": x["PRECIO"], "descuento": x["DESCUENTO"],
                     "archivo_factura_url": archivo_subido.name if archivo_subido else None,
-                    "documentos_respaldo": resumen_respaldo,
+                    "documentos_respaldo": resumen_ev,
                 } for x in filas_calc]
                 guardar_presupuesto_filas(filas_bd)
-                if any(docs_subidos_actuales.values()) or obs_pres.strip():
-                    st.session_state.respaldos_guardados.append({
-                        "semana": semana_pres or "0",
-                        "centro_costo": centro_costo_p,
-                        "proveedor": proveedor_p,
-                        "numero_factura": numero_factura,
-                        "fecha_registro": str(date.today()),
-                        "observaciones": obs_pres.strip(),
-                        "docs": docs_subidos_actuales,
-                        "resumen": resumen_respaldo,
-                    })
                 limpiar_caches_bd()
-                st.success("Presupuesto y respaldo guardados en base de datos.")
-        with b2:
-            if st.button("Importar al panel", use_container_width=True):
-                st.session_state.panel_importado_df = pd.DataFrame(filas_calc)
-                _ir_a_modulo("Panel de Vista previa")
-                st.rerun()
-        with b3:
-            df_ord_export = pd.DataFrame([{
-                "proveedor": x["PROVEEDOR"],
-                "insumo": x["INSUMO"],
-                "unidad": x["UNIDAD"],
-                "cantidad": _fmt_cant(x["CANTIDAD"]),
-                "observaciones": x["FACTURA"],
-            } for x in filas_calc])
-            st.download_button(
-                "Exportar Orden de Pedido (.xlsx)",
-                data=_excel_orden_con_cabecera_bytes(
-                    proveedor_p or "VARIOS", centro_costo_p, fecha_pedido_p, semana_pres or "0", numero_factura, df_ord_export, LOGO_PATH
-                ),
-                file_name=f"Orden_desde_Presupuesto_{centro_costo_p}_Sem{semana_pres or '0'}.xlsx",
-                mime=EXCEL_MIME,
-                use_container_width=True,
+            paquete = _archivar_evidencias_en_memoria_erp(
+                semana_pres or "0", centro_costo_p, proveedor_p, numero_factura, evidencias_dict, obs_pres.strip(),
             )
+            st.session_state.mensaje_sap = f"Archivado ZIP {paquete['id_paquete']} ({paquete['kb_comprimidos']} KB)"
+            st.success(f"Guardado y comprimido en memoria del ERP ({paquete['kb_originales']} KB → {paquete['kb_comprimidos']} KB). Puedes descargarlo luego en **Panel de Vista previa**.")
+    with b2:
+        st.download_button(
+            "Descargar Excel + Evidencias (.zip)",
+            data=zip_descarga_bytes,
+            file_name=f"Presupuesto_Evidencias_{centro_costo_p}_Sem{semana_pres or '0'}.zip",
+            mime="application/zip",
+            use_container_width=True,
+        )
+    with b3:
+        if filas_calc and st.button("Importar al panel", use_container_width=True):
+            st.session_state.panel_importado_df = pd.DataFrame(filas_calc)
+            _ir_a_modulo("Panel de Vista previa")
+            st.rerun()
 
 
 # ==========================================
@@ -1007,7 +1020,7 @@ elif modulo == "Panel de Vista previa":
     st.subheader("Panel de Vista previa (editable, filtrable y con exportación)")
 
     if st.session_state.panel_importado_df is not None and not st.session_state.panel_importado_df.empty:
-        st.info("Mostrando datos importados desde **Presupuestos**. Puedes editarlos o limpiar la importación para volver al filtro de BD.")
+        st.info("Mostrando datos importados desde **Presupuestos**.")
         if st.button("Volver a filtro de Base de Datos"):
             st.session_state.panel_importado_df = None
             st.rerun()
@@ -1015,16 +1028,11 @@ elif modulo == "Panel de Vista previa":
         st.session_state.panel_importado_df = df_panel_edit
     else:
         f1, f2, f3, f4, f5 = st.columns(5)
-        with f1:
-            f_sem = st.selectbox("SEM", ["Todas"] + semanas_bd)
-        with f2:
-            f_cc = st.selectbox("OP / Centro de costo", ["Todos"] + CENTROS_COSTO)
-        with f3:
-            f_prov = st.selectbox("Proveedor", ["Todos"] + todos_proveedores)
-        with f4:
-            f_mp = st.selectbox("Método de pago", ["Todos", ""] + METODOS_PAGO)
-        with f5:
-            f_ep = st.selectbox("Estado de pago", ["Todos"] + ESTADOS_PAGO)
+        f_sem = f1.selectbox("SEM", ["Todas"] + semanas_bd)
+        f_cc = f2.selectbox("OP / Centro de costo", ["Todos"] + CENTROS_COSTO)
+        f_prov = f3.selectbox("Proveedor", ["Todos"] + todos_proveedores)
+        f_mp = f4.selectbox("Método de pago", ["Todos", ""] + METODOS_PAGO)
+        f_ep = f5.selectbox("Estado de pago", ["Todos"] + ESTADOS_PAGO)
 
         registros = get_presupuestos_cached(f_sem, f_prov, f_cc, f_mp, f_ep)
         if registros:
@@ -1037,10 +1045,7 @@ elif modulo == "Panel de Vista previa":
             df_editable = df_fusionado.drop(columns=["ID"], errors="ignore")
 
             df_panel_edit = st.data_editor(
-                df_editable,
-                num_rows="fixed",
-                use_container_width=True,
-                hide_index=True,
+                df_editable, num_rows="fixed", use_container_width=True, hide_index=True,
                 column_config={
                     "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_actuales, required=True),
                     "ESTADO PAGO": st.column_config.SelectboxColumn("ESTADO PAGO", options=ESTADOS_PAGO),
@@ -1064,8 +1069,7 @@ elif modulo == "Panel de Vista previa":
             if st.button("Guardar cambios de la vista previa en BD", type="primary"):
                 ids_orig = df_fusionado["ID"].tolist()
                 filas_rep = [{
-                    "semana_abastece": normalizar_semana(r.get("SEM")) or "0",
-                    "fecha_pedido": date.today(),
+                    "semana_abastece": normalizar_semana(r.get("SEM")) or "0", "fecha_pedido": date.today(),
                     "estado_pago": r.get("ESTADO PAGO") or "Pendiente",
                     "metodo_pago": "" if (r.get("ESTADO PAGO") == "Pendiente") else (r.get("MÉTODO PAGO") or ""),
                     "numero_factura": str(r.get("NÚMERO DE FACTURA") or "").strip(),
@@ -1074,8 +1078,7 @@ elif modulo == "Panel de Vista previa":
                     "proveedor": _normalizar_nombre_proveedor(r.get("PROVEEDOR")),
                     "insumo": str(r.get("Insumo") or "").strip(),
                     "unidad": str(r.get("UM") or "und").strip() or "und",
-                    "cantidad": float(r.get("CANT") or 0.0),
-                    "precio": float(r.get("PRECIO") or 0.0),
+                    "cantidad": float(r.get("CANT") or 0.0), "precio": float(r.get("PRECIO") or 0.0),
                     "descuento": float(r.get("DESCUENTO") or 0.0),
                 } for _, r in df_panel_edit.iterrows()]
                 for i_ant in ids_orig:
@@ -1087,3 +1090,23 @@ elif modulo == "Panel de Vista previa":
                 st.rerun()
         else:
             st.info("No hay registros con ese filtro.")
+
+    with st.expander("Archivo comprimido de evidencias en el ERP (descarga diferida)"):
+        paquetes = st.session_state.get("archivo_evidencias_erp") or []
+        if not paquetes:
+            st.info("Aún no hay paquetes de evidencias archivados en esta sesión.")
+        else:
+            for p in reversed(paquetes):
+                c_txt, c_dl = st.columns([4, 1.5])
+                c_txt.markdown(
+                    f"**SEM {p['semana']} | {p['centro_costo']} | {p['proveedor']}** — {p['resumen']} "
+                    f"(`{p['cantidad_archivos']} archivo(s)`, `{p['kb_originales']} KB → {p['kb_comprimidos']} KB`)"
+                )
+                c_dl.download_button(
+                    "Descargar .zip",
+                    data=p["zip_bytes"],
+                    file_name=f"Evidencias_SEM{p['semana']}_{p['centro_costo']}_{p['id_paquete']}.zip",
+                    mime="application/zip",
+                    key=f"dl_zip_{p['id_paquete']}",
+                    use_container_width=True,
+                )
