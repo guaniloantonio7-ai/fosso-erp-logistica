@@ -52,6 +52,7 @@ EDITOR_PEDIDO_KEY = "editor_pedido_fijo"
 EDITOR_PRES_KEY = "editor_presupuesto_fluido"
 EDITOR_PANEL_KEY = "editor_panel_fusionado"
 CARPETA_EVIDENCIAS_LOCAL = "evidencias_erp"
+COLS_ORDEN_DESDE_PRES = ["PROVEEDOR", "INSUMO", "UNIDAD", "CANTIDAD", "OBSERVACIONES"]
 
 
 def _normalizar_nombre_proveedor(nombre: str) -> str:
@@ -97,14 +98,6 @@ def _sanitizar_semana_key(key_name: str):
 
 
 def _parsear_cantidad_coma_excel(valor, decimales: int = 2) -> float:
-    """
-    Maneja decimales igual que Excel y evita el bug de 1.9800000000000002 -> 19800000000000002:
-    - Si es número real (int/float), lo redondea directo.
-    - Si tiene ',' y '.' (ej. '1.651,00' o '1,651.00'), el último separador es el decimal.
-    - Si solo tiene ',' (ej. '1,98'), la coma es decimal.
-    - Si solo tiene '.' (ej. '1.9800000000000002' o '4.4'), el punto es decimal.
-    - Siempre redondea a `decimales` (por defecto 2).
-    """
     if valor is None:
         return 0.0
     if isinstance(valor, (int, float)):
@@ -146,7 +139,6 @@ def _parsear_cantidad_coma_excel(valor, decimales: int = 2) -> float:
 
 
 def _fmt_numero_excel(val, decimales: int = 2) -> str:
-    """Formatea números como Excel: punto para miles y coma para decimales."""
     n = round(float(val or 0.0), decimales)
     signo = "-" if n < 0 else ""
     base = f"{abs(n):,.{decimales}f}"
@@ -172,11 +164,24 @@ def _separar_factura_y_observacion(valor_fac: str) -> tuple[str, str]:
     return "", txt
 
 
+def _rubros_con_predictivos(rubros_act: list[str]) -> list[str]:
+    base = list(rubros_act or [])
+    for extra in ["Verduras", "Frutas", "Abarrotes", "Carnes", "Lácteos", "Limpieza"]:
+        if extra not in base:
+            base.append(extra)
+    return base
+
+
 def _mapear_rubro_migracion(rubro_raw: str, rubros_act: list[str]) -> str:
     limpio = str(rubro_raw or "").strip()
     clave = limpio.lower()
+    opciones = _rubros_con_predictivos(rubros_act)
     if not clave or clave == "nan":
         return "Insumos menores"
+    if clave.startswith("ver"):
+        return "Verduras"
+    if clave.startswith("fru"):
+        return "Frutas"
     if clave in {"abarrotes", "menestras", "menestra", "abarrote"}:
         return "Insumos menores"
     if clave in {"huevo", "huevos"}:
@@ -187,8 +192,9 @@ def _mapear_rubro_migracion(rubro_raw: str, rubros_act: list[str]) -> str:
         return "Gas de cocina"
     if clave in {"gastos logisticos", "gastos logísticos", "flete"}:
         return "Gastos logísticos"
-    if limpio in rubros_act:
-        return limpio
+    for op in opciones:
+        if op.lower() == clave:
+            return op
     return "Insumos menores"
 
 
@@ -367,10 +373,16 @@ def _normalizar_fila_presupuesto(
     rub = _mapear_rubro_migracion(rub_raw, rubros_act)
     eerr = obtener_eerr(rub)
 
-    est_raw = str(raw.get("ESTADO PAGO") or raw.get("estado_pago") or def_estado or "Pendiente").strip()
-    est = est_raw if est_raw in ESTADOS_PAGO else "Pendiente"
     met_raw = str(raw.get("MÉTODO PAGO") or raw.get("metodo_pago") or def_metodo or "").strip()
-    met = "" if est == "Pendiente" else (met_raw if met_raw in METODOS_PAGO else METODOS_PAGO[0])
+    if met_raw.lower() in {"nan", "none", "-", "pendiente"}:
+        met_raw = ""
+    est_raw = str(raw.get("ESTADO PAGO") or raw.get("estado_pago") or "").strip()
+    if not met_raw:
+        est = "Pendiente"
+        met = ""
+    else:
+        est = est_raw if est_raw in ESTADOS_PAGO else "Cancelado"
+        met = met_raw if met_raw in METODOS_PAGO else METODOS_PAGO[0]
 
     if "TOTAL" in raw and raw.get("TOTAL") not in (None, ""):
         total_con_igv = _parsear_cantidad_coma_excel(raw.get("TOTAL"), decimales=2)
@@ -459,10 +471,10 @@ def _parsear_excel_migracion_fosso(
             "DESCUENTO": 0.0,
             "TOTAL": total_con_igv,
             "RUBRO": rub,
-            "ESTADO PAGO": def_estado,
-            "MÉTODO PAGO": def_metodo,
+            "ESTADO PAGO": "Pendiente" if not def_metodo else def_estado,
+            "MÉTODO PAGO": def_metodo or "",
             "OBSERVACIONES": obs,
-        }, def_sem, def_op, prov, fac, def_estado, def_metodo, rubros_act=rubros_act, registrar_prov=False))
+        }, def_sem, def_op, prov, fac, "Pendiente", def_metodo or "", rubros_act=rubros_act, registrar_prov=False))
 
     return filas, proveedores_nuevos
 
@@ -474,6 +486,38 @@ def _leer_excel_rapido(uploaded_file) -> pd.DataFrame:
     if nombre.endswith(".csv"):
         return pd.read_csv(bio, header=None, dtype=object, sep=None, engine="python")
     return pd.read_excel(bio, header=None, engine="openpyxl")
+
+
+def _orden_desde_presupuesto_excel(filas_calc: list[dict], centro_costo: str, semana: str) -> bytes:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "OrdenPedido"
+    verde = PatternFill(start_color="1B6B3A", end_color="1B6B3A", fill_type="solid")
+    fuente = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+    ws.append(COLS_ORDEN_DESDE_PRES)
+    for c_i in range(1, len(COLS_ORDEN_DESDE_PRES) + 1):
+        cell = ws.cell(row=1, column=c_i)
+        cell.fill = verde
+        cell.font = fuente
+    for x in filas_calc:
+        ws.append([
+            x.get("PROVEEDOR", ""),
+            x.get("INSUMO", ""),
+            x.get("UNIDAD", "und"),
+            round(float(x.get("CANTIDAD", 0.0)), 2),
+            x.get("OBSERVACIONES", ""),
+        ])
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def _orden_desde_presupuesto_csv(filas_calc: list[dict]) -> bytes:
+    df_ord = pd.DataFrame([
+        {col: x.get(col, "") for col in COLS_ORDEN_DESDE_PRES}
+        for x in filas_calc
+    ], columns=COLS_ORDEN_DESDE_PRES)
+    return df_ord.to_csv(index=False, sep=";").encode("utf-8-sig")
 
 
 def _parsear_filas_pegadas(texto: str, proveedor_por_defecto: str = "") -> list[dict]:
@@ -541,34 +585,6 @@ def _construir_df_fusionado(df_reg: pd.DataFrame) -> pd.DataFrame:
     out["MÉTODO PAGO"] = df_reg.get("metodo_pago", pd.Series([""] * len(df_reg))).fillna("").astype(str)
     out["EERR"] = out["RUBRO"].apply(obtener_eerr).astype(str)
     return out[cols_orden]
-
-
-def _excel_orden_con_cabecera_bytes(proveedor_resumen, centro_costo, fecha_pedido, semana_abastece, observaciones, df_items_vista) -> bytes:
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "OrdenPedido"
-    verde_fosso = PatternFill(start_color="1B6B3A", end_color="1B6B3A", fill_type="solid")
-    fuente_cab = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
-    ws.append(["PROVEEDOR(ES)", proveedor_resumen or "—"])
-    ws.append(["OP", _normalizar_op_valor(centro_costo, "—")])
-    ws.append(["FECHA PEDIDO", str(fecha_pedido)])
-    ws.append(["SEM", normalizar_semana(semana_abastece) or "—"])
-    ws.append(["OBSERVACIONES", observaciones or "—"])
-    ws.append([])
-    cab = ["PROVEEDOR", "INSUMO", "UNIDAD", "CANTIDAD", "OBSERVACIONES"]
-    ws.append(cab)
-    for col_i in range(1, 6):
-        c = ws.cell(row=ws.max_row, column=col_i)
-        c.fill = verde_fosso
-        c.font = fuente_cab
-    for _, r in df_items_vista.iterrows():
-        ws.append([
-            r.get("proveedor", ""), r.get("insumo", ""), r.get("unidad", ""),
-            r.get("cantidad", ""), r.get("observaciones", ""),
-        ])
-    out = io.BytesIO()
-    wb.save(out)
-    return out.getvalue()
 
 
 def localizar_logo() -> str | None:
@@ -686,7 +702,7 @@ with st.sidebar:
         if st.session_state.get("aviso_crear_prov_sidebar"):
             st.caption(st.session_state["aviso_crear_prov_sidebar"])
     with st.expander("Crear nuevo rubro", expanded=False):
-        nuevo_rub_txt = st.text_input("Nombre del rubro", placeholder="Ej. Embalajes", key="txt_crear_rubro_sidebar")
+        nuevo_rub_txt = st.text_input("Nombre del rubro", placeholder="Ej. Verduras", key="txt_crear_rubro_sidebar")
         if st.button("Guardar rubro", use_container_width=True, key="btn_crear_rubro_sidebar"):
             r_ok = registrar_nuevo_rubro(nuevo_rub_txt)
             if r_ok:
@@ -698,7 +714,7 @@ with st.sidebar:
         st.rerun()
 
 modulo = st.session_state.modulo_activo
-rubros_actuales = obtener_rubros_actuales()
+rubros_actuales = _rubros_con_predictivos(obtener_rubros_actuales())
 memoria_pred = obtener_memoria_predictiva()
 
 st.markdown(
@@ -736,16 +752,6 @@ if modulo == "Orden de pedido":
         semana_abastece = normalizar_semana(semana_raw)
 
     observaciones = st.text_input("Observaciones generales", key="obs_ord_gral")
-
-    with st.expander("Proveedores de verduras", expanded=False):
-        v1, v2 = st.columns([2, 1])
-        with v1:
-            st.selectbox("Proveedor de verduras", [""] + proveedores_verduras, key="sel_prov_verdura")
-        with v2:
-            st.text_input("Nuevo proveedor de verduras", placeholder="Ej. CARLOS", key="txt_nuevo_verdura")
-            st.button("Agregar verdura", on_click=_crear_proveedor_y_limpiar, args=("txt_nuevo_verdura", "aviso_verdura", True))
-        if st.session_state.get("aviso_verdura"):
-            st.caption(st.session_state["aviso_verdura"])
 
     def _on_cambiar_insumo_ord():
         sel = st.session_state.get("sel_ins_ord_v3", "")
@@ -789,35 +795,6 @@ if modulo == "Orden de pedido":
                 })
                 st.rerun()
 
-    if st.session_state.cola_nuevos_pedido or st.session_state.items_pedido:
-        ref_lista = st.session_state.cola_nuevos_pedido or st.session_state.items_pedido
-        ultimo_it = ref_lista[-1]
-        k1, k2 = st.columns([2, 2])
-        k1.metric("Último insumo", ultimo_it.get("INSUMO", "—"))
-        k2.metric("Variación de precio vs última vez", ultimo_it.get("VARIACION", "Sin base"))
-
-    with st.expander("Importar desde CSV", expanded=False):
-        txt_csv = st.text_area("Pega filas (PROVEEDOR | INSUMO | UNIDAD | CANTIDAD | OBS)", height=90, key="txt_csv_ord")
-        if st.button("Cargar CSV a vista previa", key="btn_csv_ord"):
-            filas_pg = _parsear_filas_pegadas(txt_csv, proveedor_general)
-            for fp in filas_pg:
-                fp["PRECIO_REF"] = round(float((memoria_pred.get(fp["INSUMO"]) or {}).get("ultimo_precio") or 0.0), 2)
-                fp["VARIACION"] = "—"
-            st.session_state.cola_nuevos_pedido.extend(filas_pg)
-            st.rerun()
-
-    with st.expander("Importar varios insumos", expanded=False):
-        blo_sel = st.multiselect("Selecciona insumos", nombres_catalogo, key="ms_blo_ord")
-        if st.button("Agregar seleccionados", key="btn_blo_ord"):
-            for nom_b in blo_sel:
-                mem_b = memoria_pred.get(nom_b) or {}
-                st.session_state.cola_nuevos_pedido.append({
-                    "PROVEEDOR": _normalizar_nombre_proveedor(mem_b.get("ultimo_proveedor") or proveedor_general),
-                    "INSUMO": nom_b, "UNIDAD": mem_b.get("unidad") or "und", "CANTIDAD": 1.0,
-                    "PRECIO_REF": round(float(mem_b.get("ultimo_precio") or 0.0), 2), "VARIACION": "—", "OBSERVACIONES": "",
-                })
-            st.rerun()
-
     if st.session_state.cola_nuevos_pedido:
         st.session_state.items_pedido.extend(st.session_state.cola_nuevos_pedido)
         st.session_state.cola_nuevos_pedido = []
@@ -825,8 +802,6 @@ if modulo == "Orden de pedido":
             del st.session_state[EDITOR_PEDIDO_KEY]
 
     st.subheader("Panel de Vista previa")
-    st.caption(f" | OP: {centro_costo} | SEM: {semana_abastece or '—'} |")
-
     df_ped_base = pd.DataFrame(
         st.session_state.items_pedido,
         columns=["PROVEEDOR", "INSUMO", "UNIDAD", "CANTIDAD", "PRECIO_REF", "VARIACION", "OBSERVACIONES"],
@@ -893,28 +868,21 @@ elif modulo == "Presupuestos":
         idx_prov = (([""] + todos_proveedores).index(prov_ia)) if prov_ia in todos_proveedores else 0
         proveedor_p = st.selectbox("Proveedor", [""] + todos_proveedores, index=idx_prov, key="prov_pres")
 
-    pendientes_ord = obtener_pendientes_orden_para_presupuesto(semana_pres or "Todas", centro_costo_p)
-    if pendientes_ord:
-        with st.expander(f"Órdenes de pedido pendientes de completar ({len(pendientes_ord)} fila(s))", expanded=True):
-            df_pend = pd.DataFrame(pendientes_ord)
-            st.dataframe(df_pend[["id", "codigo_orden", "semana_abastece", "centro_costo", "proveedor", "insumo", "unidad", "cantidad", "precio_sugerido"]], use_container_width=True, hide_index=True)
-            if st.button("Cargar pendientes a vista previa de presupuesto", type="primary"):
-                for r in pendientes_ord:
-                    st.session_state.cola_nuevos_presupuesto.append(_normalizar_fila_presupuesto({
-                        "SEM": r["semana_abastece"], "OP": r["centro_costo"], "PROVEEDOR": r["proveedor"],
-                        "FACTURA": numero_factura, "INSUMO": r["insumo"], "UNIDAD": r["unidad"],
-                        "CANTIDAD": r["cantidad"], "PRECIO": r["precio_sugerido"] or 0.0, "ESTADO PAGO": "Pendiente",
-                    }, rubros_act=rubros_actuales))
-                marcar_pendientes_presupuesto_completados([int(r["id"]) for r in pendientes_ord])
-                st.rerun()
-
     st.divider()
     st.subheader("2. Subir Archivo .xlsx")
     tab_xlsx_p, tab_ia_p = st.tabs(["Archivo .xlsx / .csv", "Analisis con IA"])
     archivo_subido = None
 
     with tab_xlsx_p:
-        arch_pres_up = st.file_uploader("Selecciona archivo (.xlsx, .xls, .csv)", type=["xlsx", "xls", "csv"], key="up_pres_excel")
+        imp1, imp2, imp3 = st.columns([1.4, 1.1, 2.5])
+        with imp1:
+            op_import_sel = st.selectbox("Fundo / OP del Excel", CENTROS_COSTO, index=CENTROS_COSTO.index(centro_costo_p) if centro_costo_p in CENTROS_COSTO else 0, key="sel_op_imp_pres")
+        with imp2:
+            sem_import_raw = st.text_input("SEM del Excel", value=semana_pres or "", placeholder="Ej. 51", key="txt_sem_imp_pres", on_change=_sanitizar_semana_key, args=("txt_sem_imp_pres",))
+            sem_import_sel = normalizar_semana(sem_import_raw) or semana_pres or "0"
+        with imp3:
+            arch_pres_up = st.file_uploader("Selecciona archivo (.xlsx, .xls, .csv)", type=["xlsx", "xls", "csv"], key="up_pres_excel")
+
         if arch_pres_up is not None:
             if st.button("Importar Excel a vista previa", type="primary", key="btn_imp_excel_pres"):
                 try:
@@ -923,10 +891,10 @@ elif modulo == "Presupuestos":
                         filas_imp, provs_nuevos = _parsear_excel_migracion_fosso(
                             df_raw,
                             rubros_act=rubros_actuales,
-                            def_sem=semana_pres or "0",
-                            def_op=centro_costo_p,
-                            def_estado=estado_pago,
-                            def_metodo=metodo_pago,
+                            def_sem=sem_import_sel,
+                            def_op=op_import_sel,
+                            def_estado="Pendiente",
+                            def_metodo="",
                         )
                     for pn in provs_nuevos:
                         registrar_proveedor_en_sesion(pn)
@@ -934,14 +902,16 @@ elif modulo == "Presupuestos":
                     st.session_state.cola_nuevos_presupuesto = []
                     if EDITOR_PRES_KEY in st.session_state:
                         del st.session_state[EDITOR_PRES_KEY]
-                    st.session_state.aviso_importacion_pres = f"Se cargaron {len(filas_imp)} filas desde '{arch_pres_up.name}' en la Vista previa de Presupuesto."
-                    st.session_state.mensaje_sap = f"Migrados {len(filas_imp)} ítems desde {arch_pres_up.name}"
+                    st.session_state.aviso_importacion_pres = (
+                        f"Se cargaron {len(filas_imp)} filas para **{op_import_sel}** | **SEM {sem_import_sel}** "
+                        f"(pago: Pendiente) desde '{arch_pres_up.name}'."
+                    )
+                    st.session_state.mensaje_sap = f"Migrados {len(filas_imp)} ítems ({op_import_sel} · SEM {sem_import_sel})"
                     st.rerun()
                 except Exception as exc:
                     st.error(f"Error al leer el Excel: {exc}")
 
     with tab_ia_p:
-        st.caption("Sube una **foto** o un **PDF** de factura/boleta electrónica para transcribir insumos, cantidades y precios.")
         archivo_subido = st.file_uploader("Subir foto o PDF de factura / boleta", type=["png", "jpg", "jpeg", "pdf"], key="up_ia_factura_pres")
         if archivo_subido and st.button("Analizar con IA", type="primary"):
             mime = archivo_subido.type or ("application/pdf" if archivo_subido.name.lower().endswith(".pdf") else "image/jpeg")
@@ -963,7 +933,7 @@ elif modulo == "Presupuestos":
                         "CANTIDAD": _parsear_cantidad_coma_excel(it.get("cantidad") or 1, decimales=2),
                         "PRECIO": _parsear_cantidad_coma_excel(it.get("precio") or 0, decimales=2),
                         "DESCUENTO": _parsear_cantidad_coma_excel(it.get("descuento") or 0, decimales=2),
-                        "RUBRO": rub_det, "ESTADO PAGO": estado_pago, "MÉTODO PAGO": metodo_pago,
+                        "RUBRO": rub_det, "ESTADO PAGO": "Pendiente", "MÉTODO PAGO": "",
                     }, rubros_act=rubros_actuales))
                 st.session_state.cola_nuevos_presupuesto.extend(nuevos)
                 st.rerun()
@@ -999,27 +969,13 @@ elif modulo == "Presupuestos":
             }, rubros_act=rubros_actuales))
             st.rerun()
 
-    with st.expander("Pegar columna de precios desde Excel (Ctrl+C / Ctrl+V)"):
-        txt_precios = st.text_area("Pega una columna de precios (uno por fila)", height=90, key="txt_pegar_precios")
-        if st.button("Aplicar columna de precios"):
-            precios_list = [_parsear_cantidad_coma_excel(x, decimales=2) for x in txt_precios.splitlines() if x.strip()]
-            actuales = st.session_state.items_presupuesto
-            for idx_p, val_p in enumerate(precios_list):
-                if idx_p < len(actuales):
-                    actuales[idx_p]["PRECIO"] = val_p
-                    actuales[idx_p] = _normalizar_fila_presupuesto(actuales[idx_p], rubros_act=rubros_actuales)
-            st.session_state.items_presupuesto = actuales
-            if EDITOR_PRES_KEY in st.session_state:
-                del st.session_state[EDITOR_PRES_KEY]
-            st.rerun()
-
     if st.session_state.cola_nuevos_presupuesto:
         st.session_state.items_presupuesto.extend(st.session_state.cola_nuevos_presupuesto)
         st.session_state.cola_nuevos_presupuesto = []
         if EDITOR_PRES_KEY in st.session_state:
             del st.session_state[EDITOR_PRES_KEY]
 
-    st.subheader("Vista previa de Presupuesto (verifica antes de enviar al Panel)")
+    st.subheader("Vista previa de Presupuesto (edición fluida, sin recargas)")
     col_vp_titulo, col_vp_btn = st.columns([4, 1.4])
     with col_vp_btn:
         if st.button("Limpiar vista previa", use_container_width=True, key="btn_limpiar_vp_pres"):
@@ -1040,6 +996,11 @@ elif modulo == "Presupuestos":
             use_container_width=True,
             hide_index=True,
             column_config={
+                "SEM": st.column_config.TextColumn("SEM"),
+                "OP": st.column_config.SelectboxColumn("OP", options=CENTROS_COSTO, required=True),
+                "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_actuales, required=True),
+                "ESTADO PAGO": st.column_config.SelectboxColumn("ESTADO PAGO", options=ESTADOS_PAGO),
+                "MÉTODO PAGO": st.column_config.SelectboxColumn("MÉTODO PAGO", options=[""] + METODOS_PAGO),
                 "CANTIDAD": st.column_config.NumberColumn("CANTIDAD", format="%.2f"),
                 "PRECIO": st.column_config.NumberColumn("PRECIO", format="%.2f"),
                 "DESCUENTO": st.column_config.NumberColumn("DESCUENTO", format="%.2f"),
@@ -1049,12 +1010,38 @@ elif modulo == "Presupuestos":
             },
             key=EDITOR_PRES_KEY,
         )
-        filas_calc = [
-            _normalizar_fila_presupuesto(r.to_dict(), rubros_act=rubros_actuales, registrar_prov=False)
-            for _, r in df_pres_edit.iterrows()
-            if str(r.get("INSUMO") or "").strip()
-        ]
-        st.session_state.items_presupuesto = filas_calc
+
+        # Cálculo ligero en memoria sin mutar session_state ni disparar rerun por cada letra
+        for _, r in df_pres_edit.iterrows():
+            if not str(r.get("INSUMO") or "").strip():
+                continue
+            row_d = r.to_dict()
+            cant_v = _parsear_cantidad_coma_excel(row_d.get("CANTIDAD"), 2)
+            prec_v = _parsear_cantidad_coma_excel(row_d.get("PRECIO"), 2)
+            desc_v = _parsear_cantidad_coma_excel(row_d.get("DESCUENTO"), 2)
+            rub_v = _mapear_rubro_migracion(row_d.get("RUBRO"), rubros_actuales)
+            met_v = str(row_d.get("MÉTODO PAGO") or "").strip()
+            est_v = "Pendiente" if not met_v else (str(row_d.get("ESTADO PAGO") or "Cancelado"))
+            total_v = round((cant_v * prec_v) - desc_v, 2)
+            sin_igv_v = round(total_v / 1.18, 2) if total_v > 0 else 0.0
+            filas_calc.append({
+                "SEM": normalizar_semana(row_d.get("SEM")) or "0",
+                "OP": _normalizar_op_valor(row_d.get("OP"), centro_costo_p),
+                "PROVEEDOR": _normalizar_nombre_proveedor(row_d.get("PROVEEDOR")),
+                "FACTURA": str(row_d.get("FACTURA") or "").strip(),
+                "INSUMO": str(row_d.get("INSUMO") or "").strip(),
+                "UNIDAD": str(row_d.get("UNIDAD") or "und").strip() or "und",
+                "CANTIDAD": cant_v,
+                "PRECIO": prec_v,
+                "DESCUENTO": desc_v,
+                "COSTO SIN IGV": sin_igv_v,
+                "TOTAL": total_v,
+                "RUBRO": rub_v,
+                "EERR": obtener_eerr(rub_v),
+                "ESTADO PAGO": est_v,
+                "MÉTODO PAGO": "" if est_v == "Pendiente" else met_v,
+                "OBSERVACIONES": str(row_d.get("OBSERVACIONES") or "").strip(),
+            })
 
         total_con_igv = round(sum(x["TOTAL"] for x in filas_calc), 2)
         total_sin_igv = round(total_con_igv / 1.18, 2) if total_con_igv > 0 else 0.0
@@ -1065,6 +1052,27 @@ elif modulo == "Presupuestos":
             {"CONCEPTO": "Costo con IGV", "MONTO": _fmt_soles(total_con_igv)},
         ])
         st.dataframe(res_igv_df, use_container_width=True, hide_index=True)
+
+        # Descarga directa de Orden de Pedido derivada del presupuesto cargado
+        sem_ord_dl = filas_calc[0]["SEM"] if filas_calc else (semana_pres or "0")
+        op_ord_dl = filas_calc[0]["OP"] if filas_calc else centro_costo_p
+        d_ord1, d_ord2 = st.columns(2)
+        with d_ord1:
+            st.download_button(
+                "Descargar Orden de pedido (.xlsx)",
+                data=_orden_desde_presupuesto_excel(filas_calc, op_ord_dl, sem_ord_dl),
+                file_name=f"OrdenPedido_{op_ord_dl}_Sem{sem_ord_dl}.xlsx",
+                mime=EXCEL_MIME,
+                use_container_width=True,
+            )
+        with d_ord2:
+            st.download_button(
+                "Descargar Orden de pedido (.csv)",
+                data=_orden_desde_presupuesto_csv(filas_calc),
+                file_name=f"OrdenPedido_{op_ord_dl}_Sem{sem_ord_dl}.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
     else:
         st.info("Aún no hay filas en la vista previa. Sube un Excel en el punto 2 o agrega ítems en el punto 3.")
 
@@ -1114,6 +1122,7 @@ elif modulo == "Presupuestos":
     b1, b2, b3 = st.columns(3)
     with b1:
         if st.button("Guardar en la nube", type="primary", use_container_width=True):
+            st.session_state.items_presupuesto = filas_calc
             if filas_calc:
                 filas_bd = [{
                     "semana_abastece": x["SEM"], "fecha_pedido": fecha_pedido_p,
@@ -1142,6 +1151,7 @@ elif modulo == "Presupuestos":
         )
     with b3:
         if filas_calc and st.button("Enviar a Panel de Vista previa", use_container_width=True):
+            st.session_state.items_presupuesto = filas_calc
             st.session_state.panel_importado_df = pd.DataFrame(filas_calc)
             _ir_a_modulo("Panel de Vista previa")
             st.rerun()
@@ -1166,6 +1176,10 @@ elif modulo == "Panel de Vista previa":
             num_rows="dynamic",
             use_container_width=True,
             column_config={
+                "OP": st.column_config.SelectboxColumn("OP", options=CENTROS_COSTO, required=True),
+                "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_actuales, required=True),
+                "ESTADO PAGO": st.column_config.SelectboxColumn("ESTADO PAGO", options=ESTADOS_PAGO),
+                "MÉTODO PAGO": st.column_config.SelectboxColumn("MÉTODO PAGO", options=[""] + METODOS_PAGO),
                 "CANTIDAD": st.column_config.NumberColumn("CANTIDAD", format="%.2f"),
                 "PRECIO": st.column_config.NumberColumn("PRECIO", format="%.2f"),
                 "DESCUENTO": st.column_config.NumberColumn("DESCUENTO", format="%.2f"),
@@ -1174,7 +1188,6 @@ elif modulo == "Panel de Vista previa":
             },
             key="editor_panel_importado",
         )
-        st.session_state.panel_importado_df = df_panel_edit
     else:
         f1, f2, f3, f4, f5 = st.columns(5)
         f_sem = f1.selectbox("SEM", ["Todas"] + semanas_bd)
@@ -1196,6 +1209,7 @@ elif modulo == "Panel de Vista previa":
             df_panel_edit = st.data_editor(
                 df_editable, num_rows="fixed", use_container_width=True, hide_index=True,
                 column_config={
+                    "OP": st.column_config.SelectboxColumn("OP", options=CENTROS_COSTO, required=True),
                     "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_actuales, required=True),
                     "ESTADO PAGO": st.column_config.SelectboxColumn("ESTADO PAGO", options=ESTADOS_PAGO),
                     "MÉTODO PAGO": st.column_config.SelectboxColumn("MÉTODO PAGO", options=[""] + METODOS_PAGO),
@@ -1209,24 +1223,26 @@ elif modulo == "Panel de Vista previa":
                 key=EDITOR_PANEL_KEY,
             )
 
-            df_panel_edit["TOTAL"] = ((pd.to_numeric(df_panel_edit["CANT"], errors="coerce").fillna(0) * pd.to_numeric(df_panel_edit["PRECIO"], errors="coerce").fillna(0)) - pd.to_numeric(df_panel_edit["DESCUENTO"], errors="coerce").fillna(0)).round(2)
-            df_panel_edit["COSTO SIN IGV"] = (df_panel_edit["TOTAL"] / 1.18).round(2)
-            df_panel_edit["EERR"] = df_panel_edit["RUBRO"].apply(obtener_eerr)
+            tot_calc = (
+                (pd.to_numeric(df_panel_edit["CANT"], errors="coerce").fillna(0) * pd.to_numeric(df_panel_edit["PRECIO"], errors="coerce").fillna(0))
+                - pd.to_numeric(df_panel_edit["DESCUENTO"], errors="coerce").fillna(0)
+            ).round(2)
+            sin_igv_calc = (tot_calc / 1.18).round(2)
 
             m1, m2, m3 = st.columns(3)
-            m1.metric("Costo sin IGV", _fmt_soles(df_panel_edit["COSTO SIN IGV"].sum()))
-            m2.metric("IGV (18%)", _fmt_soles(df_panel_edit["TOTAL"].sum() - df_panel_edit["COSTO SIN IGV"].sum()))
-            m3.metric("Costo con IGV", _fmt_soles(df_panel_edit["TOTAL"].sum()))
+            m1.metric("Costo sin IGV", _fmt_soles(sin_igv_calc.sum()))
+            m2.metric("IGV (18%)", _fmt_soles(tot_calc.sum() - sin_igv_calc.sum()))
+            m3.metric("Costo con IGV", _fmt_soles(tot_calc.sum()))
 
             if st.button("Guardar cambios de la vista previa en BD", type="primary"):
                 ids_orig = df_fusionado["ID"].tolist()
                 filas_rep = [{
                     "semana_abastece": normalizar_semana(r.get("SEM")) or "0", "fecha_pedido": date.today(),
-                    "estado_pago": r.get("ESTADO PAGO") or "Pendiente",
-                    "metodo_pago": "" if (r.get("ESTADO PAGO") == "Pendiente") else (r.get("MÉTODO PAGO") or ""),
+                    "estado_pago": "Pendiente" if not str(r.get("MÉTODO PAGO") or "").strip() else (r.get("ESTADO PAGO") or "Cancelado"),
+                    "metodo_pago": "" if not str(r.get("MÉTODO PAGO") or "").strip() else str(r.get("MÉTODO PAGO") or "").strip(),
                     "numero_factura": str(r.get("NÚMERO DE FACTURA") or "").strip(),
                     "centro_costo": _normalizar_op_valor(r.get("OP"), "ACP"),
-                    "rubro": r.get("RUBRO") or "Insumos menores",
+                    "rubro": _mapear_rubro_migracion(r.get("RUBRO"), rubros_actuales),
                     "proveedor": _normalizar_nombre_proveedor(r.get("PROVEEDOR")),
                     "insumo": str(r.get("Insumo") or "").strip(),
                     "unidad": str(r.get("UM") or "und").strip() or "und",
