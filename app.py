@@ -96,14 +96,21 @@ def _sanitizar_semana_key(key_name: str):
         st.session_state[key_name] = limpio
 
 
-def _parsear_cantidad_coma_excel(valor) -> float:
-    """Comportamiento tipo Excel: coma decimal, punto ignorado (miles) y paréntesis como negativo."""
+def _parsear_cantidad_coma_excel(valor, decimales: int = 2) -> float:
+    """
+    Maneja decimales igual que Excel y evita el bug de 1.9800000000000002 -> 19800000000000002:
+    - Si es número real (int/float), lo redondea directo.
+    - Si tiene ',' y '.' (ej. '1.651,00' o '1,651.00'), el último separador es el decimal.
+    - Si solo tiene ',' (ej. '1,98'), la coma es decimal.
+    - Si solo tiene '.' (ej. '1.9800000000000002' o '4.4'), el punto es decimal.
+    - Siempre redondea a `decimales` (por defecto 2).
+    """
     if valor is None:
         return 0.0
     if isinstance(valor, (int, float)):
         if pd.isna(valor):
             return 0.0
-        return float(valor)
+        return round(float(valor), decimales)
 
     txt = str(valor).replace("\xa0", " ").strip()
     if not txt or txt.lower() in {"nan", "none", "-"}:
@@ -118,18 +125,33 @@ def _parsear_cantidad_coma_excel(valor) -> float:
         txt = txt[1:].strip()
 
     txt = re.sub(r"S/\s*", "", txt, flags=re.IGNORECASE).replace(" ", "")
-    txt = txt.replace(".", "").replace(",", ".")
+
+    if "," in txt and "." in txt:
+        if txt.rfind(",") > txt.rfind("."):
+            # Formato es-PE/ES: 1.651,00
+            txt = txt.replace(".", "").replace(",", ".")
+        else:
+            # Formato en-US: 1,651.00
+            txt = txt.replace(",", "")
+    elif "," in txt:
+        # Solo coma: 1,98
+        txt = txt.replace(",", ".")
+    elif "." in txt:
+        # Solo punto: si hay más de un punto (ej. 1.250.000), son miles; si hay uno solo (ej. 1.98 o 1.9800000000000002), es decimal
+        if txt.count(".") > 1:
+            txt = txt.replace(".", "")
 
     try:
         num = float(txt)
-        return -abs(num) if negativo else num
+        num = -abs(num) if negativo else num
+        return round(num, decimales)
     except ValueError:
         return 0.0
 
 
 def _fmt_numero_excel(val, decimales: int = 2) -> str:
     """Formatea números como Excel: punto para miles y coma para decimales."""
-    n = float(val or 0.0)
+    n = round(float(val or 0.0), decimales)
     signo = "-" if n < 0 else ""
     base = f"{abs(n):,.{decimales}f}"
     return signo + base.replace(",", "X").replace(".", ",").replace("X", ".")
@@ -333,13 +355,16 @@ def _normalizar_fila_presupuesto(
     ins = str(raw.get("INSUMO") or raw.get("Insumo") or raw.get("insumo") or "").strip()
     und = str(raw.get("UNIDAD") or raw.get("UM") or raw.get("unidad") or "und").strip() or "und"
     cant = max(0.0, _parsear_cantidad_coma_excel(
-        raw.get("CANTIDAD") if "CANTIDAD" in raw else (raw.get("CANT") if "CANT" in raw else raw.get("cantidad", 1.0))
+        raw.get("CANTIDAD") if "CANTIDAD" in raw else (raw.get("CANT") if "CANT" in raw else raw.get("cantidad", 1.0)),
+        decimales=2,
     ))
     prec = max(0.0, _parsear_cantidad_coma_excel(
-        raw.get("PRECIO") if "PRECIO" in raw else raw.get("precio", 0.0)
+        raw.get("PRECIO") if "PRECIO" in raw else raw.get("precio", 0.0),
+        decimales=2,
     ))
     desc = max(0.0, _parsear_cantidad_coma_excel(
-        raw.get("DESCUENTO") if "DESCUENTO" in raw else raw.get("descuento", 0.0)
+        raw.get("DESCUENTO") if "DESCUENTO" in raw else raw.get("descuento", 0.0),
+        decimales=2,
     ))
 
     rub_raw = str(raw.get("RUBRO") or raw.get("rubro") or "Insumos menores").strip()
@@ -352,7 +377,7 @@ def _normalizar_fila_presupuesto(
     met = "" if est == "Pendiente" else (met_raw if met_raw in METODOS_PAGO else METODOS_PAGO[0])
 
     if "TOTAL" in raw and raw.get("TOTAL") not in (None, ""):
-        total_con_igv = round(_parsear_cantidad_coma_excel(raw.get("TOTAL")), 2)
+        total_con_igv = _parsear_cantidad_coma_excel(raw.get("TOTAL"), decimales=2)
     else:
         total_con_igv = round((cant * prec) - desc, 2)
     costo_sin_igv = round(total_con_igv / 1.18, 2) if total_con_igv > 0 else 0.0
@@ -365,11 +390,11 @@ def _normalizar_fila_presupuesto(
         "FACTURA": fac,
         "INSUMO": ins,
         "UNIDAD": und,
-        "CANTIDAD": cant,
-        "PRECIO": prec,
-        "DESCUENTO": desc,
-        "COSTO SIN IGV": costo_sin_igv,
-        "TOTAL": total_con_igv,
+        "CANTIDAD": round(cant, 2),
+        "PRECIO": round(prec, 2),
+        "DESCUENTO": round(desc, 2),
+        "COSTO SIN IGV": round(costo_sin_igv, 2),
+        "TOTAL": round(total_con_igv, 2),
         "RUBRO": rub,
         "EERR": eerr,
         "ESTADO PAGO": est,
@@ -392,13 +417,14 @@ def _parsear_excel_migracion_fosso(
     proveedores_nuevos = []
 
     for _, row in df_raw.iterrows():
-        vals = [str(x).strip() if pd.notna(x) else "" for x in row.tolist()]
-        if not any(vals) or all(v.lower() in {"", "nan"} for v in vals):
+        raw_vals = row.tolist()
+        vals_str = [str(x).strip() if pd.notna(x) else "" for x in raw_vals]
+        if not any(vals_str) or all(v.lower() in {"", "nan"} for v in vals_str):
             continue
 
-        c0 = vals[0] if len(vals) > 0 else ""
-        c1 = vals[1] if len(vals) > 1 else ""
-        c2 = vals[2] if len(vals) > 2 else ""
+        c0 = vals_str[0] if len(vals_str) > 0 else ""
+        c1 = vals_str[1] if len(vals_str) > 1 else ""
+        c2 = vals_str[2] if len(vals_str) > 2 else ""
 
         if c0.upper() == "PROVEEDOR" and c2.lower() in {"insumo", "insumos"}:
             continue
@@ -410,14 +436,18 @@ def _parsear_excel_migracion_fosso(
             proveedores_nuevos.append(prov)
 
         rub = _mapear_rubro_migracion(c1, rubros_act)
-        um = (vals[3] if len(vals) > 3 and vals[3].lower() != "nan" else "") or "und"
-        cant = _parsear_cantidad_coma_excel(vals[4] if len(vals) > 4 else 0)
-        prec = _parsear_cantidad_coma_excel(vals[5] if len(vals) > 5 else 0)
-        total_raw = vals[6] if len(vals) > 6 else ""
-        fac_raw = vals[7] if len(vals) > 7 else ""
+        um = (vals_str[3] if len(vals_str) > 3 and vals_str[3].lower() != "nan" else "") or "und"
+        cant = _parsear_cantidad_coma_excel(raw_vals[4] if len(raw_vals) > 4 else 0, decimales=2)
+        prec = _parsear_cantidad_coma_excel(raw_vals[5] if len(raw_vals) > 5 else 0, decimales=2)
+        total_raw = raw_vals[6] if len(raw_vals) > 6 else None
+        fac_raw = vals_str[7] if len(vals_str) > 7 else ""
         fac, obs = _separar_factura_y_observacion(fac_raw)
 
-        total_con_igv = _parsear_cantidad_coma_excel(total_raw) if total_raw else round(cant * prec, 2)
+        total_con_igv = (
+            _parsear_cantidad_coma_excel(total_raw, decimales=2)
+            if (total_raw is not None and pd.notna(total_raw) and str(total_raw).strip() != "")
+            else round(cant * prec, 2)
+        )
         if prec <= 0 and cant > 0 and total_con_igv > 0:
             prec = round(total_con_igv / cant, 2)
 
@@ -446,8 +476,9 @@ def _leer_excel_rapido(uploaded_file) -> pd.DataFrame:
     raw_bytes = uploaded_file.getvalue()
     bio = io.BytesIO(raw_bytes)
     if nombre.endswith(".csv"):
-        return pd.read_csv(bio, header=None, dtype=str, sep=None, engine="python")
-    return pd.read_excel(bio, header=None, dtype=str, engine="openpyxl")
+        return pd.read_csv(bio, header=None, dtype=object, sep=None, engine="python")
+    # Sin dtype=str para que los números de Excel entren como float reales y no se pierda el punto decimal
+    return pd.read_excel(bio, header=None, engine="openpyxl")
 
 
 def _parsear_filas_pegadas(texto: str, proveedor_por_defecto: str = "") -> list[dict]:
@@ -472,12 +503,12 @@ def _parsear_filas_pegadas(texto: str, proveedor_por_defecto: str = "") -> list[
         if len(partes) >= 5:
             prov_fila = registrar_proveedor_en_sesion(c0) or prov_def
             nom, und = c1, (partes[2] or "und")
-            cnt_val = _parsear_cantidad_coma_excel(partes[3] or 1)
+            cnt_val = _parsear_cantidad_coma_excel(partes[3] or 1, decimales=2)
             obs_val = partes[4]
         else:
             prov_fila = prov_def
             nom, und = c0, (partes[1] if len(partes) > 1 and partes[1] else "und")
-            cnt_val = _parsear_cantidad_coma_excel(partes[2] if len(partes) > 2 and partes[2] else 1)
+            cnt_val = _parsear_cantidad_coma_excel(partes[2] if len(partes) > 2 and partes[2] else 1, decimales=2)
             obs_val = partes[3] if len(partes) > 3 else ""
         if not nom or nom.lower() == "nan":
             continue
@@ -504,9 +535,9 @@ def _construir_df_fusionado(df_reg: pd.DataFrame) -> pd.DataFrame:
     out["RUBRO"] = df_reg["rubro"].fillna("Insumos menores").astype(str)
     out["Insumo"] = df_reg["insumo"].fillna("").astype(str)
     out["UM"] = df_reg["unidad"].fillna("und").astype(str)
-    out["CANT"] = pd.to_numeric(df_reg["cantidad"], errors="coerce").fillna(0.0)
-    out["PRECIO"] = pd.to_numeric(df_reg["precio"], errors="coerce").fillna(0.0)
-    out["DESCUENTO"] = pd.to_numeric(df_reg.get("descuento", 0.0), errors="coerce").fillna(0.0)
+    out["CANT"] = pd.to_numeric(df_reg["cantidad"], errors="coerce").fillna(0.0).round(2)
+    out["PRECIO"] = pd.to_numeric(df_reg["precio"], errors="coerce").fillna(0.0).round(2)
+    out["DESCUENTO"] = pd.to_numeric(df_reg.get("descuento", 0.0), errors="coerce").fillna(0.0).round(2)
     out["TOTAL"] = ((out["CANT"] * out["PRECIO"]) - out["DESCUENTO"]).round(2)
     out["COSTO SIN IGV"] = (out["TOTAL"] / 1.18).round(2)
     out["NÚMERO DE FACTURA"] = df_reg["FACTURA"].fillna("").astype(str)
@@ -751,8 +782,8 @@ if modulo == "Orden de pedido":
             if nom:
                 prov_f = _normalizar_nombre_proveedor(sel_prov_fila) or proveedor_general
                 und_f = st.session_state.get("txt_und_ord_v3", "und").strip() or "und"
-                cnt_f = _parsear_cantidad_coma_excel(st.session_state.get("txt_cnt_ord_v3", "1"))
-                prec_f = _parsear_cantidad_coma_excel(st.session_state.get("txt_prec_ord_v3", "0"))
+                cnt_f = _parsear_cantidad_coma_excel(st.session_state.get("txt_cnt_ord_v3", "1"), decimales=2)
+                prec_f = _parsear_cantidad_coma_excel(st.session_state.get("txt_prec_ord_v3", "0"), decimales=2)
                 mem_prev = memoria_pred.get(nom) or {}
                 prec_ant = float(mem_prev.get("ultimo_precio") or 0.0)
                 var_txt = _formato_variacion_precio(prec_f, prec_ant) if prec_f > 0 else "—"
@@ -775,7 +806,7 @@ if modulo == "Orden de pedido":
         if st.button("Cargar CSV a vista previa", key="btn_csv_ord"):
             filas_pg = _parsear_filas_pegadas(txt_csv, proveedor_general)
             for fp in filas_pg:
-                fp["PRECIO_REF"] = float((memoria_pred.get(fp["INSUMO"]) or {}).get("ultimo_precio") or 0.0)
+                fp["PRECIO_REF"] = round(float((memoria_pred.get(fp["INSUMO"]) or {}).get("ultimo_precio") or 0.0), 2)
                 fp["VARIACION"] = "—"
             st.session_state.cola_nuevos_pedido.extend(filas_pg)
             st.rerun()
@@ -788,7 +819,7 @@ if modulo == "Orden de pedido":
                 st.session_state.cola_nuevos_pedido.append({
                     "PROVEEDOR": _normalizar_nombre_proveedor(mem_b.get("ultimo_proveedor") or proveedor_general),
                     "INSUMO": nom_b, "UNIDAD": mem_b.get("unidad") or "und", "CANTIDAD": 1.0,
-                    "PRECIO_REF": float(mem_b.get("ultimo_precio") or 0.0), "VARIACION": "—", "OBSERVACIONES": "",
+                    "PRECIO_REF": round(float(mem_b.get("ultimo_precio") or 0.0), 2), "VARIACION": "—", "OBSERVACIONES": "",
                 })
             st.rerun()
 
@@ -805,7 +836,16 @@ if modulo == "Orden de pedido":
         st.session_state.items_pedido,
         columns=["PROVEEDOR", "INSUMO", "UNIDAD", "CANTIDAD", "PRECIO_REF", "VARIACION", "OBSERVACIONES"],
     )
-    df_ped_edit = st.data_editor(df_ped_base, num_rows="dynamic", use_container_width=True, key=EDITOR_PEDIDO_KEY)
+    df_ped_edit = st.data_editor(
+        df_ped_base,
+        num_rows="dynamic",
+        use_container_width=True,
+        column_config={
+            "CANTIDAD": st.column_config.NumberColumn("CANTIDAD", format="%.2f"),
+            "PRECIO_REF": st.column_config.NumberColumn("PRECIO_REF", format="%.2f"),
+        },
+        key=EDITOR_PEDIDO_KEY,
+    )
 
     if st.button("Guardar orden de pedido (y enlazar a Presupuesto)", type="primary"):
         items_save = []
@@ -817,7 +857,7 @@ if modulo == "Orden de pedido":
             items_save.append({
                 "proveedor": prov, "insumo": nom,
                 "unidad": str(r.get("UNIDAD") or "und").strip() or "und",
-                "cantidad": _parsear_cantidad_coma_excel(r.get("CANTIDAD")),
+                "cantidad": _parsear_cantidad_coma_excel(r.get("CANTIDAD"), decimales=2),
                 "observaciones": str(r.get("OBSERVACIONES") or "").strip(),
             })
         if not semana_abastece or not items_save:
@@ -925,9 +965,9 @@ elif modulo == "Presupuestos":
                         "PROVEEDOR": proveedor_p or st.session_state.ia_proveedor or "",
                         "FACTURA": numero_factura.strip() or st.session_state.ia_factura_num or "",
                         "INSUMO": it.get("insumo", ""), "UNIDAD": it.get("unidad", "und"),
-                        "CANTIDAD": _parsear_cantidad_coma_excel(it.get("cantidad") or 1),
-                        "PRECIO": _parsear_cantidad_coma_excel(it.get("precio") or 0),
-                        "DESCUENTO": _parsear_cantidad_coma_excel(it.get("descuento") or 0),
+                        "CANTIDAD": _parsear_cantidad_coma_excel(it.get("cantidad") or 1, decimales=2),
+                        "PRECIO": _parsear_cantidad_coma_excel(it.get("precio") or 0, decimales=2),
+                        "DESCUENTO": _parsear_cantidad_coma_excel(it.get("descuento") or 0, decimales=2),
                         "RUBRO": rub_det, "ESTADO PAGO": estado_pago, "MÉTODO PAGO": metodo_pago,
                     }, rubros_act=rubros_actuales))
                 st.session_state.cola_nuevos_presupuesto.extend(nuevos)
@@ -946,10 +986,10 @@ elif modulo == "Presupuestos":
     with r2:
         und_p = st.text_input("Unidad", value="und", key="und_pres")
     with r3:
-        cant_p = st.number_input("Cantidad", min_value=0.0, value=1.0, step=0.5, key="cant_pres")
+        cant_p = st.number_input("Cantidad", min_value=0.0, value=1.0, step=0.5, format="%.2f", key="cant_pres")
     with r4:
-        prec_def = float((memoria_pred.get(ins_p) or {}).get("ultimo_precio") or 0.0)
-        prec_p = st.number_input("Precio", min_value=0.0, value=prec_def, step=0.1, key="prec_pres")
+        prec_def = round(float((memoria_pred.get(ins_p) or {}).get("ultimo_precio") or 0.0), 2)
+        prec_p = st.number_input("Precio", min_value=0.0, value=prec_def, step=0.1, format="%.2f", key="prec_pres")
     with r5:
         rub_p = st.selectbox("Rubro", rubros_actuales, key="rub_pres")
 
@@ -967,7 +1007,7 @@ elif modulo == "Presupuestos":
     with st.expander("Pegar columna de precios desde Excel (Ctrl+C / Ctrl+V)"):
         txt_precios = st.text_area("Pega una columna de precios (uno por fila)", height=90, key="txt_pegar_precios")
         if st.button("Aplicar columna de precios"):
-            precios_list = [_parsear_cantidad_coma_excel(x) for x in txt_precios.splitlines() if x.strip()]
+            precios_list = [_parsear_cantidad_coma_excel(x, decimales=2) for x in txt_precios.splitlines() if x.strip()]
             actuales = st.session_state.items_presupuesto
             for idx_p, val_p in enumerate(precios_list):
                 if idx_p < len(actuales):
@@ -994,6 +1034,9 @@ elif modulo == "Presupuestos":
             use_container_width=True,
             hide_index=True,
             column_config={
+                "CANTIDAD": st.column_config.NumberColumn("CANTIDAD", format="%.2f"),
+                "PRECIO": st.column_config.NumberColumn("PRECIO", format="%.2f"),
+                "DESCUENTO": st.column_config.NumberColumn("DESCUENTO", format="%.2f"),
                 "COSTO SIN IGV": st.column_config.NumberColumn("COSTO SIN IGV", format="%.2f", disabled=True),
                 "TOTAL": st.column_config.NumberColumn("TOTAL", format="%.2f", disabled=True),
                 "EERR": st.column_config.TextColumn("EERR", disabled=True),
@@ -1007,7 +1050,7 @@ elif modulo == "Presupuestos":
         ]
         st.session_state.items_presupuesto = filas_calc
 
-        total_con_igv = sum(x["TOTAL"] for x in filas_calc)
+        total_con_igv = round(sum(x["TOTAL"] for x in filas_calc), 2)
         total_sin_igv = round(total_con_igv / 1.18, 2) if total_con_igv > 0 else 0.0
         igv_calc = round(total_con_igv - total_sin_igv, 2)
         res_igv_df = pd.DataFrame([
@@ -1112,7 +1155,19 @@ elif modulo == "Panel de Vista previa":
         if st.button("Volver a filtro de Base de Datos"):
             st.session_state.panel_importado_df = None
             st.rerun()
-        df_panel_edit = st.data_editor(st.session_state.panel_importado_df, num_rows="dynamic", use_container_width=True, key="editor_panel_importado")
+        df_panel_edit = st.data_editor(
+            st.session_state.panel_importado_df,
+            num_rows="dynamic",
+            use_container_width=True,
+            column_config={
+                "CANTIDAD": st.column_config.NumberColumn("CANTIDAD", format="%.2f"),
+                "PRECIO": st.column_config.NumberColumn("PRECIO", format="%.2f"),
+                "DESCUENTO": st.column_config.NumberColumn("DESCUENTO", format="%.2f"),
+                "COSTO SIN IGV": st.column_config.NumberColumn("COSTO SIN IGV", format="%.2f", disabled=True),
+                "TOTAL": st.column_config.NumberColumn("TOTAL", format="%.2f", disabled=True),
+            },
+            key="editor_panel_importado",
+        )
         st.session_state.panel_importado_df = df_panel_edit
     else:
         f1, f2, f3, f4, f5 = st.columns(5)
@@ -1138,6 +1193,9 @@ elif modulo == "Panel de Vista previa":
                     "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_actuales, required=True),
                     "ESTADO PAGO": st.column_config.SelectboxColumn("ESTADO PAGO", options=ESTADOS_PAGO),
                     "MÉTODO PAGO": st.column_config.SelectboxColumn("MÉTODO PAGO", options=[""] + METODOS_PAGO),
+                    "CANT": st.column_config.NumberColumn("CANT", format="%.2f"),
+                    "PRECIO": st.column_config.NumberColumn("PRECIO", format="%.2f"),
+                    "DESCUENTO": st.column_config.NumberColumn("DESCUENTO", format="%.2f"),
                     "COSTO SIN IGV": st.column_config.NumberColumn("COSTO SIN IGV", format="%.2f", disabled=True),
                     "TOTAL": st.column_config.NumberColumn("TOTAL", format="%.2f", disabled=True),
                     "EERR": st.column_config.TextColumn("EERR", disabled=True),
@@ -1166,9 +1224,9 @@ elif modulo == "Panel de Vista previa":
                     "proveedor": _normalizar_nombre_proveedor(r.get("PROVEEDOR")),
                     "insumo": str(r.get("Insumo") or "").strip(),
                     "unidad": str(r.get("UM") or "und").strip() or "und",
-                    "cantidad": _parsear_cantidad_coma_excel(r.get("CANT")),
-                    "precio": _parsear_cantidad_coma_excel(r.get("PRECIO")),
-                    "descuento": _parsear_cantidad_coma_excel(r.get("DESCUENTO")),
+                    "cantidad": _parsear_cantidad_coma_excel(r.get("CANT"), decimales=2),
+                    "precio": _parsear_cantidad_coma_excel(r.get("PRECIO"), decimales=2),
+                    "descuento": _parsear_cantidad_coma_excel(r.get("DESCUENTO"), decimales=2),
                     "documentos_respaldo": str(r.get("OBSERVACIONES") or "").strip(),
                 } for _, r in df_panel_edit.iterrows()]
                 for i_ant in ids_orig:
