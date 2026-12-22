@@ -183,7 +183,6 @@ def _archivar_evidencias_en_memoria_erp(
     evidencias_dict: dict,
     observaciones: str = "",
 ) -> dict:
-    # Deduplica por hash dentro del mismo paquete para reducir memoria
     ev_compacta = {}
     total_archivos = 0
     bytes_originales = 0
@@ -206,7 +205,6 @@ def _archivar_evidencias_en_memoria_erp(
     zip_bytes = _comprimir_evidencias_zip(ev_compacta)
     zip_hash = _hash_bytes(zip_bytes)
 
-    # Guardado opcional en disco local (si existe filesystem escribible) para no retener duplicados
     ruta_local = None
     try:
         os.makedirs(CARPETA_EVIDENCIAS_LOCAL, exist_ok=True)
@@ -236,7 +234,6 @@ def _archivar_evidencias_en_memoria_erp(
     }
 
     archivo_erp = st.session_state.setdefault("archivo_evidencias_erp", [])
-    # Evita duplicar exactamente el mismo paquete en memoria
     if not any(x.get("id_paquete") == zip_hash for x in archivo_erp):
         archivo_erp.append(registro)
     return registro
@@ -976,7 +973,7 @@ elif modulo == "Presupuestos":
 
     b1, b2, b3 = st.columns(3)
     with b1:
-        if st.button("Guardar y archivar en ERP (sin descargar)", type="primary", use_container_width=True):
+        if st.button("Guardar en la nube", type="primary", use_container_width=True):
             if filas_calc:
                 filas_bd = [{
                     "semana_abastece": x["SEM"], "fecha_pedido": fecha_pedido_p,
@@ -993,7 +990,7 @@ elif modulo == "Presupuestos":
             paquete = _archivar_evidencias_en_memoria_erp(
                 semana_pres or "0", centro_costo_p, proveedor_p, numero_factura, evidencias_dict, obs_pres.strip(),
             )
-            st.session_state.mensaje_sap = f"Archivado ZIP {paquete['id_paquete']} ({paquete['kb_comprimidos']} KB)"
+            st.session_state.mensaje_sap = f"Guardado en la nube ZIP {paquete['id_paquete']} ({paquete['kb_comprimidos']} KB)"
             st.success(f"Guardado y comprimido en memoria del ERP ({paquete['kb_originales']} KB → {paquete['kb_comprimidos']} KB). Puedes descargarlo luego en **Panel de Vista previa**.")
     with b2:
         st.download_button(
