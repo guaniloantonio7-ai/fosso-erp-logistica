@@ -128,16 +128,12 @@ def _parsear_cantidad_coma_excel(valor, decimales: int = 2) -> float:
 
     if "," in txt and "." in txt:
         if txt.rfind(",") > txt.rfind("."):
-            # Formato es-PE/ES: 1.651,00
             txt = txt.replace(".", "").replace(",", ".")
         else:
-            # Formato en-US: 1,651.00
             txt = txt.replace(",", "")
     elif "," in txt:
-        # Solo coma: 1,98
         txt = txt.replace(",", ".")
     elif "." in txt:
-        # Solo punto: si hay más de un punto (ej. 1.250.000), son miles; si hay uno solo (ej. 1.98 o 1.9800000000000002), es decimal
         if txt.count(".") > 1:
             txt = txt.replace(".", "")
 
@@ -477,7 +473,6 @@ def _leer_excel_rapido(uploaded_file) -> pd.DataFrame:
     bio = io.BytesIO(raw_bytes)
     if nombre.endswith(".csv"):
         return pd.read_csv(bio, header=None, dtype=object, sep=None, engine="python")
-    # Sin dtype=str para que los números de Excel entren como float reales y no se pierda el punto decimal
     return pd.read_excel(bio, header=None, engine="openpyxl")
 
 
@@ -1025,6 +1020,17 @@ elif modulo == "Presupuestos":
             del st.session_state[EDITOR_PRES_KEY]
 
     st.subheader("Vista previa de Presupuesto (verifica antes de enviar al Panel)")
+    col_vp_titulo, col_vp_btn = st.columns([4, 1.4])
+    with col_vp_btn:
+        if st.button("Limpiar vista previa", use_container_width=True, key="btn_limpiar_vp_pres"):
+            st.session_state.items_presupuesto = []
+            st.session_state.cola_nuevos_presupuesto = []
+            st.session_state.aviso_importacion_pres = ""
+            if EDITOR_PRES_KEY in st.session_state:
+                del st.session_state[EDITOR_PRES_KEY]
+            st.session_state.mensaje_sap = "Vista previa de Presupuesto limpiada"
+            st.rerun()
+
     filas_calc = []
     if st.session_state.items_presupuesto:
         df_pres_base = pd.DataFrame(st.session_state.items_presupuesto)
