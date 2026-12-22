@@ -1,6 +1,7 @@
 import hashlib
 import io
 import os
+import re
 import zipfile
 from datetime import date
 import pandas as pd
@@ -55,6 +56,8 @@ CARPETA_EVIDENCIAS_LOCAL = "evidencias_erp"
 
 def _normalizar_nombre_proveedor(nombre: str) -> str:
     txt = str(nombre or "").strip()
+    if not txt or txt.lower() == "nan":
+        return ""
     upper = txt.upper()
     if upper == "MAKRO":
         return "MAKRO TRUX"
@@ -93,25 +96,63 @@ def _sanitizar_semana_key(key_name: str):
         st.session_state[key_name] = limpio
 
 
-def _parsear_cantidad(valor) -> float:
+def _parsear_cantidad_coma_excel(valor) -> float:
+    """Regla 5: usa coma como separador decimal e ignora puntos (separador de miles)."""
     if valor is None:
         return 0.0
     if isinstance(valor, (int, float)):
+        if pd.isna(valor):
+            return 0.0
         return float(valor)
-    txt = str(valor).strip().replace("S/", "").replace("s/", "").replace(" ", "")
+    txt = str(valor).strip()
     if not txt or txt.lower() == "nan":
         return 0.0
-    if "." in txt and "," in txt:
-        if txt.rfind(",") > txt.rfind("."):
-            txt = txt.replace(".", "").replace(",", ".")
-        else:
-            txt = txt.replace(",", "")
-    elif "," in txt:
-        txt = txt.replace(",", ".")
+    txt = re.sub(r"S/\s*", "", txt, flags=re.IGNORECASE).replace(" ", "")
+    txt = txt.replace(".", "")
+    txt = txt.replace(",", ".")
     try:
         return float(txt)
     except ValueError:
         return 0.0
+
+
+def _separar_factura_y_observacion(valor_fac: str) -> tuple[str, str]:
+    """Regla 7 y 8: si la celda de factura trae observación/nota, la mueve a OBSERVACIONES."""
+    txt = str(valor_fac or "").strip()
+    if not txt or txt.lower() == "nan":
+        return "", ""
+    # Patrón típico de comprobante peruano: F001-123, E001-21, B001-45, 001-12345
+    es_comprobante = bool(re.fullmatch(r"[FEBTfe0-9]{1,4}\s*-\s*\d{1,10}", txt))
+    if es_comprobante:
+        return re.sub(r"\s+", "", txt.upper()), ""
+    # Si contiene un comprobante seguido de texto extra, separa ambos
+    m = re.search(r"\b([FEBTfe0-9]{1,4}-\d{1,10})\b", txt)
+    if m and len(txt) > len(m.group(1)) + 2:
+        fac = m.group(1).upper()
+        obs = (txt[:m.start()] + txt[m.end():]).strip(" -|/;,")
+        return fac, obs
+    return "", txt
+
+
+def _mapear_rubro_migracion(rubro_raw: str, rubros_act: list[str]) -> str:
+    """Regla 4: ABARROTES y MENESTRAS -> Insumos menores; HUEVO -> Huevos."""
+    limpio = str(rubro_raw or "").strip()
+    clave = limpio.lower()
+    if not clave or clave == "nan":
+        return "Insumos menores"
+    if clave in {"abarrotes", "menestras", "menestra", "abarrote"}:
+        return "Insumos menores"
+    if clave in {"huevo", "huevos"}:
+        return "Huevos"
+    if clave in {"gas", "gas cocina"}:
+        return "Gas"
+    if clave == "gas de cocina":
+        return "Gas de cocina"
+    if clave in {"gastos logisticos", "gastos logísticos", "flete"}:
+        return "Gastos logísticos"
+    if limpio in rubros_act:
+        return limpio
+    return "Insumos menores"
 
 
 def _es_columna_insumo(txt: str) -> bool:
@@ -255,22 +296,44 @@ def _normalizar_fila_presupuesto(
         or "0"
     )
     op = _normalizar_op_valor(raw.get("OP") or raw.get("centro_costo") or raw.get("fundo"), def_op) or CENTROS_COSTO[0]
-    prov = registrar_proveedor_en_sesion(raw.get("PROVEEDOR") or raw.get("proveedor") or def_prov) or _normalizar_nombre_proveedor(def_prov)
-    fac = str(raw.get("FACTURA") or raw.get("NÚMERO DE FACTURA") or raw.get("numero_factura") or raw.get("factura") or def_fac or "").strip()
+    prov_raw = raw.get("PROVEEDOR") if "PROVEEDOR" in raw else raw.get("proveedor", def_prov)
+    prov = _normalizar_nombre_proveedor(prov_raw)
+    if prov:
+        registrar_proveedor_en_sesion(prov)
+
+    fac_raw = raw.get("FACTURA") if "FACTURA" in raw else (
+        raw.get("NÚMERO DE FACTURA") if "NÚMERO DE FACTURA" in raw else raw.get("numero_factura", def_fac)
+    )
+    fac, obs_extra = _separar_factura_y_observacion(fac_raw)
+    obs_raw = str(raw.get("OBSERVACIONES") or raw.get("observaciones") or "").strip()
+    obs = " | ".join([p for p in [obs_raw, obs_extra] if p])
+
     ins = str(raw.get("INSUMO") or raw.get("Insumo") or raw.get("insumo") or "").strip()
     und = str(raw.get("UNIDAD") or raw.get("UM") or raw.get("unidad") or "und").strip() or "und"
-    cant = max(0.0, _parsear_cantidad(raw.get("CANTIDAD") if "CANTIDAD" in raw else (raw.get("CANT") if "CANT" in raw else raw.get("cantidad", 1.0))))
-    prec = max(0.0, _parsear_cantidad(raw.get("PRECIO") if "PRECIO" in raw else raw.get("precio", 0.0)))
-    desc = max(0.0, _parsear_cantidad(raw.get("DESCUENTO") if "DESCUENTO" in raw else raw.get("descuento", 0.0)))
+    cant = max(0.0, _parsear_cantidad_coma_excel(
+        raw.get("CANTIDAD") if "CANTIDAD" in raw else (raw.get("CANT") if "CANT" in raw else raw.get("cantidad", 1.0))
+    ))
+    prec = max(0.0, _parsear_cantidad_coma_excel(
+        raw.get("PRECIO") if "PRECIO" in raw else raw.get("precio", 0.0)
+    ))
+    desc = max(0.0, _parsear_cantidad_coma_excel(
+        raw.get("DESCUENTO") if "DESCUENTO" in raw else raw.get("descuento", 0.0)
+    ))
+
     rub_raw = str(raw.get("RUBRO") or raw.get("rubro") or "Insumos menores").strip()
-    rub = rub_raw if rub_raw in rubros_act else "Insumos menores"
+    rub = _mapear_rubro_migracion(rub_raw, rubros_act)
     eerr = obtener_eerr(rub)
+
     est_raw = str(raw.get("ESTADO PAGO") or raw.get("estado_pago") or def_estado or "Pendiente").strip()
     est = est_raw if est_raw in ESTADOS_PAGO else "Pendiente"
     met_raw = str(raw.get("MÉTODO PAGO") or raw.get("metodo_pago") or def_metodo or "").strip()
     met = "" if est == "Pendiente" else (met_raw if met_raw in METODOS_PAGO else METODOS_PAGO[0])
 
-    total_con_igv = round((cant * prec) - desc, 2)
+    # Regla 6: si viene TOTAL en el Excel, ya tiene IGV incluido
+    if "TOTAL" in raw and raw.get("TOTAL") not in (None, ""):
+        total_con_igv = round(_parsear_cantidad_coma_excel(raw.get("TOTAL")), 2)
+    else:
+        total_con_igv = round((cant * prec) - desc, 2)
     costo_sin_igv = round(total_con_igv / 1.18, 2) if total_con_igv > 0 else 0.0
 
     return {
@@ -290,75 +353,68 @@ def _normalizar_fila_presupuesto(
         "EERR": eerr,
         "ESTADO PAGO": est,
         "MÉTODO PAGO": met,
+        "OBSERVACIONES": obs,
     }
 
 
-def _parsear_dataframe_presupuesto(
-    df_in: pd.DataFrame,
-    def_sem="0", def_op="ACP", def_prov="", def_fac="", def_estado="Pendiente", def_metodo="",
+def _parsear_excel_migracion_fosso(
+    df_raw: pd.DataFrame,
+    def_sem="0", def_op="ACP", def_estado="Pendiente", def_metodo="",
 ) -> list[dict]:
-    if df_in is None or df_in.empty:
+    """Parsea el formato de bloques de la foto: PROVEEDOR | RUBRO | Insumo | UM | CANT | PRECIO | TOTAL | NÚMERO DE FACTURA."""
+    if df_raw is None or df_raw.empty:
         return []
-    df_work = df_in.dropna(how="all").copy()
-    if df_work.empty:
-        return []
-
-    col_map = {}
-    for c in df_work.columns:
-        cl = str(c).strip().lower().replace("_", " ")
-        if cl in {"sem", "semana", "semana abastece", "sem abastece"}:
-            col_map[c] = "SEM"
-        elif cl in {"op", "centro costo", "centro de costo", "fundo", "operacion", "operación"}:
-            col_map[c] = "OP"
-        elif cl in {"proveedor", "proveedores"}:
-            col_map[c] = "PROVEEDOR"
-        elif cl in {"factura", "numero de factura", "número de factura", "nro factura", "comprobante"}:
-            col_map[c] = "FACTURA"
-        elif cl in {"insumo", "insumos", "producto", "productos", "descripcion", "descripción", "detalle"}:
-            col_map[c] = "INSUMO"
-        elif cl in {"unidad", "und", "um", "u.m."}:
-            col_map[c] = "UNIDAD"
-        elif cl in {"cantidad", "cant"}:
-            col_map[c] = "CANTIDAD"
-        elif cl in {"precio", "p. unit", "precio unitario"}:
-            col_map[c] = "PRECIO"
-        elif cl in {"descuento", "dscto", "desc"}:
-            col_map[c] = "DESCUENTO"
-        elif cl in {"rubro", "categoria", "categoría"}:
-            col_map[c] = "RUBRO"
-        elif cl in {"estado pago", "estado"}:
-            col_map[c] = "ESTADO PAGO"
-        elif cl in {"metodo pago", "método pago"}:
-            col_map[c] = "MÉTODO PAGO"
-
+    rubros_act = obtener_rubros_actuales()
     filas = []
-    if len(col_map) >= 2 and "INSUMO" in col_map.values():
-        df_ren = df_work.rename(columns=col_map)
-        for _, r in df_ren.iterrows():
-            ins_v = str(r.get("INSUMO") or "").strip()
-            if not ins_v or ins_v.lower() == "nan":
-                continue
-            filas.append(_normalizar_fila_presupuesto(r.to_dict(), def_sem, def_op, def_prov, def_fac, def_estado, def_metodo))
-        return filas
 
-    for _, r in df_work.iterrows():
-        vals = [str(x).strip() if pd.notna(x) else "" for x in r.tolist()]
-        if not any(vals):
+    for _, row in df_raw.iterrows():
+        vals = [str(x).strip() if pd.notna(x) else "" for x in row.tolist()]
+        if not any(vals) or all(v.lower() in {"", "nan"} for v in vals):
             continue
-        ins_v = vals[0]
-        if not ins_v or ins_v.lower() == "nan":
+
+        c0 = vals[0] if len(vals) > 0 else ""
+        c1 = vals[1] if len(vals) > 1 else ""
+        c2 = vals[2] if len(vals) > 2 else ""
+
+        # Omitir filas de encabezado repetidas entre bloques
+        if c0.upper() == "PROVEEDOR" and c2.lower() in {"insumo", "insumos"}:
             continue
+        if not c2 or c2.lower() == "nan":
+            continue
+
+        prov = _normalizar_nombre_proveedor(c0)
+        if prov:
+            registrar_proveedor_en_sesion(prov)
+
+        rub = _mapear_rubro_migracion(c1, rubros_act)
+        um = (vals[3] if len(vals) > 3 and vals[3].lower() != "nan" else "") or "und"
+        cant = _parsear_cantidad_coma_excel(vals[4] if len(vals) > 4 else 0)
+        prec = _parsear_cantidad_coma_excel(vals[5] if len(vals) > 5 else 0)
+        total_raw = vals[6] if len(vals) > 6 else ""
+        fac_raw = vals[7] if len(vals) > 7 else ""
+        fac, obs = _separar_factura_y_observacion(fac_raw)
+
+        total_con_igv = _parsear_cantidad_coma_excel(total_raw) if total_raw else round(cant * prec, 2)
+        if prec <= 0 and cant > 0 and total_con_igv > 0:
+            prec = round(total_con_igv / cant, 2)
+
         filas.append(_normalizar_fila_presupuesto({
-            "PROVEEDOR": def_prov,
             "SEM": def_sem,
             "OP": def_op,
-            "FACTURA": def_fac,
-            "INSUMO": ins_v,
-            "UNIDAD": vals[1] if len(vals) > 1 and vals[1] else "und",
-            "CANTIDAD": vals[2] if len(vals) > 2 and vals[2] else 1,
-            "PRECIO": vals[3] if len(vals) > 3 and vals[3] else 0,
-            "DESCUENTO": vals[4] if len(vals) > 4 and vals[4] else 0,
-        }, def_sem, def_op, def_prov, def_fac, def_estado, def_metodo))
+            "PROVEEDOR": prov,
+            "FACTURA": fac,
+            "INSUMO": c2,
+            "UNIDAD": um,
+            "CANTIDAD": cant,
+            "PRECIO": prec,
+            "DESCUENTO": 0.0,
+            "TOTAL": total_con_igv,
+            "RUBRO": rub,
+            "ESTADO PAGO": def_estado,
+            "MÉTODO PAGO": def_metodo,
+            "OBSERVACIONES": obs,
+        }, def_sem, def_op, prov, fac, def_estado, def_metodo))
+
     return filas
 
 
@@ -384,21 +440,18 @@ def _parsear_filas_pegadas(texto: str, proveedor_por_defecto: str = "") -> list[
         if len(partes) >= 5:
             prov_fila = registrar_proveedor_en_sesion(c0) or prov_def
             nom, und = c1, (partes[2] or "und")
-            cnt_val = _parsear_cantidad(partes[3] or 1)
+            cnt_val = _parsear_cantidad_coma_excel(partes[3] or 1)
             obs_val = partes[4]
         else:
             prov_fila = prov_def
             nom, und = c0, (partes[1] if len(partes) > 1 and partes[1] else "und")
-            cnt_val = _parsear_cantidad(partes[2] if len(partes) > 2 and partes[2] else 1)
+            cnt_val = _parsear_cantidad_coma_excel(partes[2] if len(partes) > 2 and partes[2] else 1)
             obs_val = partes[3] if len(partes) > 3 else ""
         if not nom or nom.lower() == "nan":
             continue
         parsed.append({
-            "PROVEEDOR": prov_fila,
-            "INSUMO": nom,
-            "UNIDAD": und,
-            "CANTIDAD": cnt_val if cnt_val > 0 else 1.0,
-            "OBSERVACIONES": obs_val,
+            "PROVEEDOR": prov_fila, "INSUMO": nom, "UNIDAD": und,
+            "CANTIDAD": cnt_val if cnt_val > 0 else 1.0, "OBSERVACIONES": obs_val,
         })
     return parsed
 
@@ -407,7 +460,7 @@ def _construir_df_fusionado(df_reg: pd.DataFrame) -> pd.DataFrame:
     cols_orden = [
         "ID", "SEM", "OP", "PROVEEDOR", "RUBRO", "Insumo", "UM",
         "CANT", "PRECIO", "DESCUENTO", "COSTO SIN IGV", "TOTAL",
-        "NÚMERO DE FACTURA", "ESTADO PAGO", "MÉTODO PAGO", "EERR",
+        "NÚMERO DE FACTURA", "OBSERVACIONES", "ESTADO PAGO", "MÉTODO PAGO", "EERR",
     ]
     if df_reg is None or df_reg.empty:
         return pd.DataFrame(columns=cols_orden)
@@ -425,6 +478,7 @@ def _construir_df_fusionado(df_reg: pd.DataFrame) -> pd.DataFrame:
     out["TOTAL"] = ((out["CANT"] * out["PRECIO"]) - out["DESCUENTO"]).round(2)
     out["COSTO SIN IGV"] = (out["TOTAL"] / 1.18).round(2)
     out["NÚMERO DE FACTURA"] = df_reg["FACTURA"].fillna("").astype(str)
+    out["OBSERVACIONES"] = df_reg.get("documentos_respaldo", pd.Series([""] * len(df_reg))).fillna("").astype(str)
     out["ESTADO PAGO"] = df_reg.get("estado_pago", pd.Series(["Pendiente"] * len(df_reg))).fillna("Pendiente").astype(str)
     out["MÉTODO PAGO"] = df_reg.get("metodo_pago", pd.Series([""] * len(df_reg))).fillna("").astype(str)
     out["EERR"] = out["RUBRO"].apply(obtener_eerr).astype(str)
@@ -674,8 +728,8 @@ if modulo == "Orden de pedido":
             if nom:
                 prov_f = _normalizar_nombre_proveedor(sel_prov_fila) or proveedor_general
                 und_f = st.session_state.get("txt_und_ord_v3", "und").strip() or "und"
-                cnt_f = _parsear_cantidad(st.session_state.get("txt_cnt_ord_v3", "1"))
-                prec_f = _parsear_cantidad(st.session_state.get("txt_prec_ord_v3", "0"))
+                cnt_f = _parsear_cantidad_coma_excel(st.session_state.get("txt_cnt_ord_v3", "1"))
+                prec_f = _parsear_cantidad_coma_excel(st.session_state.get("txt_prec_ord_v3", "0"))
                 mem_prev = memoria_pred.get(nom) or {}
                 prec_ant = float(mem_prev.get("ultimo_precio") or 0.0)
                 var_txt = _formato_variacion_precio(prec_f, prec_ant) if prec_f > 0 else "—"
@@ -740,7 +794,7 @@ if modulo == "Orden de pedido":
             items_save.append({
                 "proveedor": prov, "insumo": nom,
                 "unidad": str(r.get("UNIDAD") or "und").strip() or "und",
-                "cantidad": _parsear_cantidad(r.get("CANTIDAD")),
+                "cantidad": _parsear_cantidad_coma_excel(r.get("CANTIDAD")),
                 "observaciones": str(r.get("OBSERVACIONES") or "").strip(),
             })
         if not semana_abastece or not items_save:
@@ -827,9 +881,16 @@ elif modulo == "Presupuestos":
     with tab_xlsx_p:
         arch_pres_up = st.file_uploader("Selecciona archivo (.xlsx, .xls, .csv)", type=["xlsx", "xls", "csv"], key="up_pres_excel")
         if arch_pres_up and st.button("Importar Excel a vista previa", type="primary"):
-            df_raw = pd.read_csv(arch_pres_up) if arch_pres_up.name.lower().endswith(".csv") else pd.read_excel(arch_pres_up)
-            filas_imp = _parsear_dataframe_presupuesto(df_raw, semana_pres or "0", centro_costo_p, proveedor_p, numero_factura, estado_pago, metodo_pago)
+            if arch_pres_up.name.lower().endswith(".csv"):
+                df_raw = pd.read_csv(arch_pres_up, header=None, dtype=str)
+            else:
+                df_raw = pd.read_excel(arch_pres_up, header=None, dtype=str)
+            filas_imp = _parsear_excel_migracion_fosso(
+                df_raw, def_sem=semana_pres or "0", def_op=centro_costo_p,
+                def_estado=estado_pago, def_metodo=metodo_pago,
+            )
             st.session_state.cola_nuevos_presupuesto.extend(filas_imp)
+            st.session_state.mensaje_sap = f"Migrados {len(filas_imp)} ítems desde {arch_pres_up.name}"
             st.rerun()
     with tab_ia_p:
         st.caption("Sube una **foto** o un **PDF** de factura/boleta electrónica para transcribir insumos, cantidades y precios.")
@@ -845,7 +906,7 @@ elif modulo == "Presupuestos":
                     st.session_state.ia_proveedor = registrar_proveedor_en_sesion(resultado["proveedor_detectado"])
                 nuevos = []
                 for it in resultado.get("items", []):
-                    rub_det = it.get("rubro_sugerido") if it.get("rubro_sugerido") in rubros_actuales else "Insumos menores"
+                    rub_det = _mapear_rubro_migracion(it.get("rubro_sugerido", ""), rubros_actuales)
                     nuevos.append(_normalizar_fila_presupuesto({
                         "SEM": semana_pres or "0", "OP": centro_costo_p,
                         "PROVEEDOR": proveedor_p or st.session_state.ia_proveedor or "",
@@ -889,7 +950,7 @@ elif modulo == "Presupuestos":
     with st.expander("Pegar columna de precios desde Excel (Ctrl+C / Ctrl+V)"):
         txt_precios = st.text_area("Pega una columna de precios (uno por fila)", height=90, key="txt_pegar_precios")
         if st.button("Aplicar columna de precios"):
-            precios_list = [_parsear_cantidad(x) for x in txt_precios.splitlines() if x.strip()]
+            precios_list = [_parsear_cantidad_coma_excel(x) for x in txt_precios.splitlines() if x.strip()]
             actuales = st.session_state.items_presupuesto
             for idx_p, val_p in enumerate(precios_list):
                 if idx_p < len(actuales):
@@ -961,7 +1022,8 @@ elif modulo == "Presupuestos":
             "SEM": x["SEM"], "OP": x["OP"], "PROVEEDOR": x["PROVEEDOR"], "RUBRO": x["RUBRO"],
             "Insumo": x["INSUMO"], "UM": x["UNIDAD"], "CANT": x["CANTIDAD"], "PRECIO": x["PRECIO"],
             "DESCUENTO": x["DESCUENTO"], "TOTAL": x["TOTAL"], "NÚMERO DE FACTURA": x["FACTURA"],
-            "ESTADO PAGO": x["ESTADO PAGO"], "MÉTODO PAGO": x["MÉTODO PAGO"], "EERR": x["EERR"],
+            "OBSERVACIONES": x["OBSERVACIONES"], "ESTADO PAGO": x["ESTADO PAGO"],
+            "MÉTODO PAGO": x["MÉTODO PAGO"], "EERR": x["EERR"],
         } for x in filas_calc])
         excel_pres_bytes = presupuesto_a_excel_formato_fosso(df_exp_fosso, LOGO_PATH)
 
@@ -983,7 +1045,7 @@ elif modulo == "Presupuestos":
                     "proveedor": x["PROVEEDOR"], "insumo": x["INSUMO"], "unidad": x["UNIDAD"],
                     "cantidad": x["CANTIDAD"], "precio": x["PRECIO"], "descuento": x["DESCUENTO"],
                     "archivo_factura_url": archivo_subido.name if archivo_subido else None,
-                    "documentos_respaldo": resumen_ev,
+                    "documentos_respaldo": x["OBSERVACIONES"] or resumen_ev,
                 } for x in filas_calc]
                 guardar_presupuesto_filas(filas_bd)
                 limpiar_caches_bd()
@@ -991,7 +1053,7 @@ elif modulo == "Presupuestos":
                 semana_pres or "0", centro_costo_p, proveedor_p, numero_factura, evidencias_dict, obs_pres.strip(),
             )
             st.session_state.mensaje_sap = f"Guardado en la nube ZIP {paquete['id_paquete']} ({paquete['kb_comprimidos']} KB)"
-            st.success(f"Guardado y comprimido en memoria del ERP ({paquete['kb_originales']} KB → {paquete['kb_comprimidos']} KB). Puedes descargarlo luego en **Panel de Vista previa**.")
+            st.success(f"Guardado y comprimido en memoria del ERP ({paquete['kb_originales']} KB → {paquete['kb_comprimidos']} KB).")
     with b2:
         st.download_button(
             "Descargar Excel + Evidencias (.zip)",
@@ -1077,6 +1139,7 @@ elif modulo == "Panel de Vista previa":
                     "unidad": str(r.get("UM") or "und").strip() or "und",
                     "cantidad": float(r.get("CANT") or 0.0), "precio": float(r.get("PRECIO") or 0.0),
                     "descuento": float(r.get("DESCUENTO") or 0.0),
+                    "documentos_respaldo": str(r.get("OBSERVACIONES") or "").strip(),
                 } for _, r in df_panel_edit.iterrows()]
                 for i_ant in ids_orig:
                     if int(i_ant) > 0:
