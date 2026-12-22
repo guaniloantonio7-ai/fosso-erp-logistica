@@ -97,23 +97,46 @@ def _sanitizar_semana_key(key_name: str):
 
 
 def _parsear_cantidad_coma_excel(valor) -> float:
-    """Usa coma como separador decimal e ignora puntos (separador de miles)."""
+    """Comportamiento tipo Excel: coma decimal, punto ignorado (miles) y paréntesis como negativo."""
     if valor is None:
         return 0.0
     if isinstance(valor, (int, float)):
         if pd.isna(valor):
             return 0.0
         return float(valor)
-    txt = str(valor).strip()
-    if not txt or txt.lower() == "nan":
+
+    txt = str(valor).replace("\xa0", " ").strip()
+    if not txt or txt.lower() in {"nan", "none", "-"}:
         return 0.0
+
+    negativo = False
+    if txt.startswith("(") and txt.endswith(")"):
+        negativo = True
+        txt = txt[1:-1].strip()
+    elif txt.startswith("-"):
+        negativo = True
+        txt = txt[1:].strip()
+
     txt = re.sub(r"S/\s*", "", txt, flags=re.IGNORECASE).replace(" ", "")
-    txt = txt.replace(".", "")
-    txt = txt.replace(",", ".")
+    txt = txt.replace(".", "").replace(",", ".")
+
     try:
-        return float(txt)
+        num = float(txt)
+        return -abs(num) if negativo else num
     except ValueError:
         return 0.0
+
+
+def _fmt_numero_excel(val, decimales: int = 2) -> str:
+    """Formatea números como Excel: punto para miles y coma para decimales."""
+    n = float(val or 0.0)
+    signo = "-" if n < 0 else ""
+    base = f"{abs(n):,.{decimales}f}"
+    return signo + base.replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _fmt_soles(val) -> str:
+    return f"S/ {_fmt_numero_excel(val, 2)}"
 
 
 def _separar_factura_y_observacion(valor_fac: str) -> tuple[str, str]:
@@ -174,7 +197,7 @@ def _formato_variacion_precio(precio_actual: float, precio_anterior: float) -> s
     diff = precio_actual - precio_anterior
     pct = (diff / precio_anterior) * 100.0
     signo = "+" if diff >= 0 else "-"
-    return f"({signo}S/ {abs(diff):.2f} | {signo}{abs(pct):.1f}%)"
+    return f"({signo}S/ {_fmt_numero_excel(abs(diff), 2)} | {signo}{_fmt_numero_excel(abs(pct), 1)}%)"
 
 
 def _hash_bytes(data: bytes) -> str:
@@ -363,7 +386,6 @@ def _parsear_excel_migracion_fosso(
     def_estado="Pendiente",
     def_metodo="",
 ) -> tuple[list[dict], list[str]]:
-    """Parsea el formato de bloques sin tocar la BD en cada fila."""
     if df_raw is None or df_raw.empty:
         return [], []
     filas = []
@@ -573,16 +595,6 @@ def limpiar_caches_bd():
     get_presupuestos_cached.clear()
 
 
-def _fmt_soles(val) -> str:
-    n = float(val or 0)
-    return f"S/ {n:,.2f}"
-
-
-def _fmt_cant(val) -> str:
-    n = float(val or 0)
-    return str(int(n)) if n.is_integer() else f"{n:.2f}".rstrip("0").rstrip(".")
-
-
 # Estado inicial
 st.session_state.setdefault("entro_erp", False)
 st.session_state.setdefault("modulo_activo", "Orden de pedido")
@@ -715,7 +727,7 @@ if modulo == "Orden de pedido":
         if sel:
             st.session_state["txt_und_ord_v3"] = mem.get("unidad") or "und"
             prec_mem = float(mem.get("ultimo_precio") or 0.0)
-            st.session_state["txt_prec_ord_v3"] = f"{prec_mem:.2f}" if prec_mem > 0 else "0.00"
+            st.session_state["txt_prec_ord_v3"] = _fmt_numero_excel(prec_mem, 2) if prec_mem > 0 else "0,00"
             prov_mem = _normalizar_nombre_proveedor(mem.get("ultimo_proveedor") or "")
             if prov_mem:
                 st.session_state["sel_prov_fila_v3"] = prov_mem
@@ -731,7 +743,7 @@ if modulo == "Orden de pedido":
     with f_cnt:
         st.text_input("Cantidad", value="1", key="txt_cnt_ord_v3")
     with f_pr_u:
-        st.text_input("Precio pred.", value="0.00", key="txt_prec_ord_v3")
+        st.text_input("Precio pred.", value="0,00", key="txt_prec_ord_v3")
     with f_btn:
         st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
         if st.button("Añadir", type="primary", use_container_width=True):
@@ -913,9 +925,10 @@ elif modulo == "Presupuestos":
                         "PROVEEDOR": proveedor_p or st.session_state.ia_proveedor or "",
                         "FACTURA": numero_factura.strip() or st.session_state.ia_factura_num or "",
                         "INSUMO": it.get("insumo", ""), "UNIDAD": it.get("unidad", "und"),
-                        "CANTIDAD": float(it.get("cantidad") or 1), "PRECIO": float(it.get("precio") or 0),
-                        "DESCUENTO": float(it.get("descuento") or 0), "RUBRO": rub_det,
-                        "ESTADO PAGO": estado_pago, "MÉTODO PAGO": metodo_pago,
+                        "CANTIDAD": _parsear_cantidad_coma_excel(it.get("cantidad") or 1),
+                        "PRECIO": _parsear_cantidad_coma_excel(it.get("precio") or 0),
+                        "DESCUENTO": _parsear_cantidad_coma_excel(it.get("descuento") or 0),
+                        "RUBRO": rub_det, "ESTADO PAGO": estado_pago, "MÉTODO PAGO": metodo_pago,
                     }, rubros_act=rubros_actuales))
                 st.session_state.cola_nuevos_presupuesto.extend(nuevos)
                 st.rerun()
@@ -971,7 +984,6 @@ elif modulo == "Presupuestos":
         if EDITOR_PRES_KEY in st.session_state:
             del st.session_state[EDITOR_PRES_KEY]
 
-    # Vista previa SIEMPRE visible en Presupuestos para verificar antes de pasar al Panel
     st.subheader("Vista previa de Presupuesto (verifica antes de enviar al Panel)")
     filas_calc = []
     if st.session_state.items_presupuesto:
@@ -999,11 +1011,11 @@ elif modulo == "Presupuestos":
         total_sin_igv = round(total_con_igv / 1.18, 2) if total_con_igv > 0 else 0.0
         igv_calc = round(total_con_igv - total_sin_igv, 2)
         res_igv_df = pd.DataFrame([
-            {"CONCEPTO": "Costo sin IGV", "MONTO": total_sin_igv},
-            {"CONCEPTO": "IGV (18%)", "MONTO": igv_calc},
-            {"CONCEPTO": "Costo con IGV", "MONTO": total_con_igv},
+            {"CONCEPTO": "Costo sin IGV", "MONTO": _fmt_soles(total_sin_igv)},
+            {"CONCEPTO": "IGV (18%)", "MONTO": _fmt_soles(igv_calc)},
+            {"CONCEPTO": "Costo con IGV", "MONTO": _fmt_soles(total_con_igv)},
         ])
-        st.dataframe(res_igv_df.style.format({"MONTO": "S/ {:,.2f}"}), use_container_width=True, hide_index=True)
+        st.dataframe(res_igv_df, use_container_width=True, hide_index=True)
     else:
         st.info("Aún no hay filas en la vista previa. Sube un Excel en el punto 2 o agrega ítems en el punto 3.")
 
@@ -1069,8 +1081,8 @@ elif modulo == "Presupuestos":
             paquete = _archivar_evidencias_en_memoria_erp(
                 semana_pres or "0", centro_costo_p, proveedor_p, numero_factura, evidencias_dict, obs_pres.strip(),
             )
-            st.session_state.mensaje_sap = f"Guardado en la nube ZIP {paquete['id_paquete']} ({paquete['kb_comprimidos']} KB)"
-            st.success(f"Guardado y comprimido en memoria del ERP ({paquete['kb_originales']} KB → {paquete['kb_comprimidos']} KB).")
+            st.session_state.mensaje_sap = f"Guardado en la nube ZIP {paquete['id_paquete']} ({_fmt_numero_excel(paquete['kb_comprimidos'], 1)} KB)"
+            st.success(f"Guardado y comprimido en memoria del ERP ({_fmt_numero_excel(paquete['kb_originales'], 1)} KB → {_fmt_numero_excel(paquete['kb_comprimidos'], 1)} KB).")
     with b2:
         st.download_button(
             "Descargar Excel + Evidencias (.zip)",
@@ -1154,8 +1166,9 @@ elif modulo == "Panel de Vista previa":
                     "proveedor": _normalizar_nombre_proveedor(r.get("PROVEEDOR")),
                     "insumo": str(r.get("Insumo") or "").strip(),
                     "unidad": str(r.get("UM") or "und").strip() or "und",
-                    "cantidad": float(r.get("CANT") or 0.0), "precio": float(r.get("PRECIO") or 0.0),
-                    "descuento": float(r.get("DESCUENTO") or 0.0),
+                    "cantidad": _parsear_cantidad_coma_excel(r.get("CANT")),
+                    "precio": _parsear_cantidad_coma_excel(r.get("PRECIO")),
+                    "descuento": _parsear_cantidad_coma_excel(r.get("DESCUENTO")),
                     "documentos_respaldo": str(r.get("OBSERVACIONES") or "").strip(),
                 } for _, r in df_panel_edit.iterrows()]
                 for i_ant in ids_orig:
@@ -1177,7 +1190,7 @@ elif modulo == "Panel de Vista previa":
                 c_txt, c_dl = st.columns([4, 1.5])
                 c_txt.markdown(
                     f"**SEM {p['semana']} | {p['centro_costo']} | {p['proveedor']}** — {p['resumen']} "
-                    f"(`{p['cantidad_archivos']} archivo(s)`, `{p['kb_originales']} KB → {p['kb_comprimidos']} KB`)"
+                    f"(`{p['cantidad_archivos']} archivo(s)`, `{_fmt_numero_excel(p['kb_originales'], 1)} KB → {_fmt_numero_excel(p['kb_comprimidos'], 1)} KB`)"
                 )
                 c_dl.download_button(
                     "Descargar .zip",
