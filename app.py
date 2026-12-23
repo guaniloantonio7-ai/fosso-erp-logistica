@@ -50,9 +50,12 @@ TIPOS_EVIDENCIA = [
 EDITOR_PEDIDO_KEY = "editor_pedido_fijo"
 EDITOR_PRES_KEY = "editor_presupuesto_fluido"
 EDITOR_PANEL_KEY = "editor_panel_fusionado"
+EDITOR_CERRADO_KEY = "editor_presupuesto_cerrado"
 CARPETA_EVIDENCIAS_LOCAL = "evidencias_erp"
 CARPETA_BORRADORES_LOCAL = "borradores_erp"
 RUTA_BORRADOR_PRES = os.path.join(CARPETA_BORRADORES_LOCAL, "borrador_presupuesto.json")
+CARPETA_CERRADOS_LOCAL = "cerrados_erp"
+RUTA_CERRADOS_PRES = os.path.join(CARPETA_CERRADOS_LOCAL, "presupuestos_cerrados.json")
 COLS_ORDEN_DESDE_PRES = ["PROVEEDOR", "INSUMO", "UNIDAD", "CANTIDAD", "OBSERVACIONES"]
 RUBROS_EXONERADOS_IGV = {"verduras", "frutas", "tuberculos", "tubérculos"}
 
@@ -92,6 +95,85 @@ def _borrar_borrador_presupuesto_disco() -> None:
             os.remove(RUTA_BORRADOR_PRES)
     except Exception:
         pass
+
+
+def _guardar_cerrados_disco(cerrados: dict[str, dict]) -> None:
+    try:
+        os.makedirs(CARPETA_CERRADOS_LOCAL, exist_ok=True)
+        tmp_path = f"{RUTA_CERRADOS_PRES}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(cerrados or {}, f, ensure_ascii=False, default=str)
+        os.replace(tmp_path, RUTA_CERRADOS_PRES)
+    except Exception:
+        pass
+
+
+def _cargar_cerrados_disco() -> dict[str, dict]:
+    if not os.path.exists(RUTA_CERRADOS_PRES):
+        return {}
+    try:
+        with open(RUTA_CERRADOS_PRES, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        return {}
+    return {}
+
+
+def _eliminar_cerrado_por_clave(clave: str) -> None:
+    cerrados = st.session_state.setdefault("presupuestos_cerrados", {})
+    if clave in cerrados:
+        del cerrados[clave]
+        _guardar_cerrados_disco(cerrados)
+
+
+def _deduplicar_df_panel(df: pd.DataFrame) -> pd.DataFrame:
+    if df is None or df.empty:
+        return pd.DataFrame()
+    work = df.copy()
+    subset_cols = [
+        c for c in [
+            "SEM", "OP", "PROVEEDOR", "RUBRO", "Insumo", "UM",
+            "CANT", "PRECIO", "DESCUENTO", "NÚMERO DE FACTURA",
+        ]
+        if c in work.columns
+    ]
+    if subset_cols:
+        work = work.drop_duplicates(subset=subset_cols, keep="last").reset_index(drop=True)
+    return work
+
+
+def _df_a_filas_bd(df_src: pd.DataFrame, rubros_act: list[str], op_def: str = "ACP", sem_def: str = "0") -> list[dict]:
+    filas_bd = []
+    if df_src is None or df_src.empty:
+        return filas_bd
+    for _, r in df_src.iterrows():
+        ins = str(r.get("Insumo") if "Insumo" in r else r.get("INSUMO", "") or "").strip()
+        if not ins:
+            continue
+        met = str(r.get("MÉTODO PAGO") or "").strip()
+        est = "Pendiente" if not met else (str(r.get("ESTADO PAGO") or "Cancelado").strip() or "Cancelado")
+        op_val = _normalizar_op_valor(r.get("OP"), op_def)
+        sem_val = normalizar_semana(r.get("SEM")) or sem_def or "0"
+        filas_bd.append({
+            "semana_abastece": sem_val,
+            "fecha_pedido": date.today(),
+            "fecha_pago": date.today() if est == "Cancelado" else None,
+            "estado_pago": est,
+            "metodo_pago": met,
+            "numero_factura": str(r.get("NÚMERO DE FACTURA") if "NÚMERO DE FACTURA" in r else r.get("FACTURA", "") or "").strip(),
+            "centro_costo": op_val,
+            "rubro": _mapear_rubro_migracion(r.get("RUBRO"), rubros_act),
+            "proveedor": _normalizar_nombre_proveedor(r.get("PROVEEDOR") or ""),
+            "insumo": ins,
+            "unidad": str(r.get("UM") if "UM" in r else r.get("UNIDAD", "und") or "und").strip() or "und",
+            "cantidad": _parsear_cantidad_coma_excel(r.get("CANT") if "CANT" in r else r.get("CANTIDAD", 0.0), 2),
+            "precio": _parsear_cantidad_coma_excel(r.get("PRECIO", 0.0), 2),
+            "descuento": _parsear_cantidad_coma_excel(r.get("DESCUENTO", 0.0), 2),
+            "documentos_respaldo": str(r.get("OBSERVACIONES") or "").strip(),
+        })
+    return filas_bd
 
 
 def _es_rubro_exonerado_igv(rubro: str) -> bool:
@@ -874,7 +956,7 @@ def _filas_presupuesto_a_df_panel(filas: list[dict], lote_id: str = "") -> pd.Da
         met = str(x.get("MÉTODO PAGO") or "").strip()
         est = "Pendiente" if not met else str(x.get("ESTADO PAGO") or "Cancelado")
         rows.append({
-            "LOTE": lote_id or f"SEM {normalizar_semana(x.get('SEM')) or '0'} · {_normalizar_op_valor(x.get('OP'), 'ACP')}",
+            "LOTE": lote_id or f"{_normalizar_op_valor(x.get('OP'), 'ACP')} {normalizar_semana(x.get('SEM')) or '0'}",
             "SEM": normalizar_semana(x.get("SEM")) or "0",
             "OP": _normalizar_op_valor(x.get("OP"), "ACP"),
             "PROVEEDOR": _normalizar_nombre_proveedor(x.get("PROVEEDOR") or ""),
@@ -988,6 +1070,7 @@ st.session_state.setdefault("items_presupuesto", [])
 st.session_state.setdefault("cola_nuevos_presupuesto", [])
 st.session_state.setdefault("filas_calc_pres_actual", [])
 st.session_state.setdefault("historial_panel_vista_previa", [])
+st.session_state.setdefault("presupuestos_cerrados", _cargar_cerrados_disco())
 st.session_state.setdefault("archivo_evidencias_erp", [])
 st.session_state.setdefault("observaciones_presupuesto", "")
 st.session_state.setdefault("panel_importado_df", None)
@@ -995,7 +1078,6 @@ st.session_state.setdefault("ia_semana", "")
 st.session_state.setdefault("ia_proveedor", "")
 st.session_state.setdefault("ia_factura_num", "")
 st.session_state.setdefault("aviso_importacion_pres", "")
-st.session_state.setdefault("borrador_restaurado_avisado", False)
 st.session_state.setdefault("mensaje_sap", "Listo | Conexión activa con base central")
 
 if not st.session_state.items_presupuesto:
@@ -1491,7 +1573,7 @@ elif modulo == "Presupuestos":
 
             if st.button("Generar archivos para descargar (Orden / Excel / ZIP)", use_container_width=True):
                 with st.spinner("Generando archivos con formato FOSSO..."):
-                    df_exp_fosso = _filas_presupuesto_a_df_panel(filas_calc, lote_id=f"SEM {sem_ord_dl} · {op_ord_dl}")
+                    df_exp_fosso = _filas_presupuesto_a_df_panel(filas_calc, lote_id=f"{op_ord_dl} {sem_ord_dl}")
                     excel_pres_bytes = _exportar_presupuesto_excel_formato_imagen2(
                         df_exp_fosso,
                         LOGO_PATH,
@@ -1548,26 +1630,23 @@ elif modulo == "Presupuestos":
         if filas_calc and st.button("Enviar a Panel de Vista previa", type="primary", use_container_width=True):
             sem_lote = normalizar_semana(filas_calc[0].get("SEM")) or (semana_pres or "0")
             op_lote = _normalizar_op_valor(filas_calc[0].get("OP"), centro_costo_p)
-            lote_nombre = f"SEM {sem_lote} · {op_lote} ({date.today()})"
-            df_envio = _filas_presupuesto_a_df_panel(filas_calc, lote_id=lote_nombre)
+            lote_nombre = f"{op_lote} {sem_lote}"
+            df_envio = _deduplicar_df_panel(_filas_presupuesto_a_df_panel(filas_calc, lote_id=lote_nombre))
 
-            st.session_state.items_presupuesto = filas_calc
             st.session_state.panel_importado_df = df_envio
-            st.session_state["historial_panel_vista_previa"].append({
-                "lote": lote_nombre,
-                "fecha": str(date.today()),
-                "sem": sem_lote,
-                "op": op_lote,
-                "filas": df_envio.to_dict("records"),
-            })
+            st.session_state["historial_panel_vista_previa"] = [
+                {
+                    "lote": lote_nombre,
+                    "fecha": str(date.today()),
+                    "sem": sem_lote,
+                    "op": op_lote,
+                    "filas": df_envio.to_dict("records"),
+                }
+            ]
             _archivar_evidencias_en_memoria_erp(
                 sem_lote, op_lote, proveedor_p, numero_factura, evidencias_dict, obs_pres.strip(),
             )
-            _guardar_borrador_presupuesto_disco(
-                filas_calc,
-                meta={"sem": sem_lote, "op": op_lote, "observaciones": obs_pres.strip()},
-            )
-            st.session_state.mensaje_sap = f"Enviado y guardado en Panel de Vista previa: {lote_nombre}"
+            st.session_state.mensaje_sap = f"Enviado a Panel de Vista previa: {lote_nombre}"
             _ir_a_modulo("Panel de Vista previa")
             st.rerun()
 
@@ -1607,97 +1686,232 @@ elif modulo == "Panel de Vista previa":
     todos_proveedores = _lista_proveedores_actualizada(get_proveedores_cached()) + get_prov_verduras_cached()
     semanas_bd = get_semanas_cached()
     historial_lotes = st.session_state.get("historial_panel_vista_previa") or []
+    cerrados_dict: dict[str, dict] = st.session_state.setdefault("presupuestos_cerrados", {})
+    claves_cerradas_ord = sorted(cerrados_dict.keys())
 
-    st.subheader("Panel de Vista previa — Monitoreo de presupuestos")
+    st.subheader("Panel de Vista previa — Monitoreo y cierres")
 
-    fuentes = ["Todos los presupuestos (BD + Sesión)"]
-    if st.session_state.panel_importado_df is not None and not st.session_state.panel_importado_df.empty:
-        fuentes.append("Último envío desde Presupuestos")
-    for idx_l, lote in enumerate(reversed(historial_lotes), start=1):
-        fuentes.append(f"Lote #{idx_l}: {lote['lote']}")
+    nombres_tabs = ["Panel activo"] + claves_cerradas_ord
+    tabs_vp = st.tabs(nombres_tabs)
 
-    fuente_sel = st.selectbox("Presupuesto / Lote monitoreado", fuentes, key="sel_fuente_panel_vp")
-
-    df_base_panel = pd.DataFrame()
-    if fuente_sel == "Último envío desde Presupuestos" and st.session_state.panel_importado_df is not None:
-        df_base_panel = st.session_state.panel_importado_df.copy()
-    elif fuente_sel.startswith("Lote #"):
-        idx_real = len(historial_lotes) - int(fuente_sel.split("#")[1].split(":")[0])
-        if 0 <= idx_real < len(historial_lotes):
-            df_base_panel = pd.DataFrame(historial_lotes[idx_real]["filas"])
-    else:
-        partes_df = []
-        for lote in historial_lotes:
-            if lote.get("filas"):
-                partes_df.append(pd.DataFrame(lote["filas"]))
+    # --- Pestaña 0: Panel activo ---
+    with tabs_vp[0]:
+        fuentes = ["Sesión actual (sin duplicar BD)"]
         if st.session_state.panel_importado_df is not None and not st.session_state.panel_importado_df.empty:
-            partes_df.append(st.session_state.panel_importado_df.copy())
+            fuentes.append("Último envío desde Presupuestos")
+        fuentes.append("Base de datos ERP")
 
-        regs_bd = get_presupuestos_cached("Todas", "Todos", "Todos", "Todos", "Todos")
-        if regs_bd:
-            df_reg = pd.DataFrame(regs_bd)
-            df_reg["SEM"] = df_reg["semana_abastece"].apply(normalizar_semana)
-            df_reg["OP"] = df_reg["centro_costo"].apply(lambda x: _normalizar_op_valor(x, ""))
-            df_reg["PROVEEDOR"] = df_reg["proveedor"].apply(_normalizar_nombre_proveedor)
-            df_reg["FACTURA"] = df_reg["numero_factura"].fillna("")
-            df_bd_f = _construir_df_fusionado(df_reg).drop(columns=["ID"], errors="ignore")
-            df_bd_f["LOTE"] = "Base de Datos"
-            partes_df.append(df_bd_f)
+        top_f, top_limpiar = st.columns([4.2, 1.3])
+        with top_f:
+            fuente_sel = st.selectbox("Presupuesto / Lote monitoreado", fuentes, key="sel_fuente_panel_vp")
+        with top_limpiar:
+            st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
+            if st.button("Limpiar tabla de vista previa", use_container_width=True, key="btn_limpiar_panel_vp"):
+                st.session_state.panel_importado_df = None
+                st.session_state["historial_panel_vista_previa"] = []
+                st.session_state.items_presupuesto = []
+                st.session_state.cola_nuevos_presupuesto = []
+                st.session_state["filas_calc_pres_actual"] = []
+                if EDITOR_PANEL_KEY in st.session_state:
+                    del st.session_state[EDITOR_PANEL_KEY]
+                if EDITOR_PRES_KEY in st.session_state:
+                    del st.session_state[EDITOR_PRES_KEY]
+                _borrar_borrador_presupuesto_disco()
+                st.session_state.mensaje_sap = "Tabla de vista previa limpiada"
+                st.rerun()
 
-        if partes_df:
-            df_base_panel = pd.concat(partes_df, ignore_index=True)
-
-    if df_base_panel.empty:
-        st.info("No hay presupuestos cargados ni enviados aún. Importa uno en **Presupuestos** y pulsa **Enviar a Panel de Vista previa**.")
-    else:
-        for col_def, val_def in [
-            ("SEM", "0"), ("OP", "ACP"), ("PROVEEDOR", ""), ("RUBRO", "Insumos menores"),
-            ("Insumo", ""), ("UM", "und"), ("CANT", 0.0), ("COSTO SIN IGV", 0.0),
-            ("PRECIO", 0.0), ("DESCUENTO", 0.0), ("TOTAL", 0.0),
-            ("NÚMERO DE FACTURA", ""), ("ESTADO PAGO", "Pendiente"),
-            ("MÉTODO PAGO", ""), ("EERR", ""), ("OBSERVACIONES", ""),
-        ]:
-            if col_def not in df_base_panel.columns:
-                df_base_panel[col_def] = val_def
-
-        df_base_panel["SEM"] = df_base_panel["SEM"].apply(normalizar_semana)
-        df_base_panel["OP"] = df_base_panel["OP"].apply(lambda x: _normalizar_op_valor(x, "ACP"))
-        df_base_panel["PROVEEDOR"] = df_base_panel["PROVEEDOR"].apply(_normalizar_nombre_proveedor)
-        df_base_panel["ESTADO PAGO"] = df_base_panel["ESTADO PAGO"].fillna("Pendiente").astype(str)
-        df_base_panel["MÉTODO PAGO"] = df_base_panel["MÉTODO PAGO"].fillna("").astype(str)
-
-        sem_opts = ["Todas"] + sorted([s for s in set(semanas_bd + df_base_panel["SEM"].dropna().tolist()) if s])
-        op_opts = ["Todos"] + sorted([o for o in set(CENTROS_COSTO + df_base_panel["OP"].dropna().tolist()) if o])
-        prov_opts = ["Todos"] + sorted([p for p in set(todos_proveedores + df_base_panel["PROVEEDOR"].dropna().tolist()) if p])
-        rub_opts = ["Todos"] + sorted([r for r in set(rubros_actuales + df_base_panel["RUBRO"].dropna().tolist()) if r])
-
-        f1, f2, f3, f4, f5, f6 = st.columns(6)
-        f_sem = f1.selectbox("SEM", sem_opts, key="vp_f_sem")
-        f_cc = f2.selectbox("OP / Centro de costo", op_opts, key="vp_f_cc")
-        f_prov = f3.selectbox("Proveedor", prov_opts, key="vp_f_prov")
-        f_rub = f4.selectbox("Rubro", rub_opts, key="vp_f_rub")
-        f_mp = f5.selectbox("Método de pago", ["Todos", ""] + METODOS_PAGO, key="vp_f_mp")
-        f_ep = f6.selectbox("Estado de pago", ["Todos"] + ESTADOS_PAGO, key="vp_f_ep")
-
-        df_filt = df_base_panel.copy()
-        if f_sem != "Todas":
-            df_filt = df_filt[df_filt["SEM"] == f_sem]
-        if f_cc != "Todos":
-            df_filt = df_filt[df_filt["OP"] == f_cc]
-        if f_prov != "Todos":
-            df_filt = df_filt[df_filt["PROVEEDOR"] == f_prov]
-        if f_rub != "Todos":
-            df_filt = df_filt[df_filt["RUBRO"] == f_rub]
-        if f_mp != "Todos":
-            df_filt = df_filt[df_filt["MÉTODO PAGO"] == f_mp]
-        if f_ep != "Todos":
-            df_filt = df_filt[df_filt["ESTADO PAGO"] == f_ep]
-
-        if df_filt.empty:
-            st.warning("No hay registros con esa combinación de filtros.")
+        df_base_panel = pd.DataFrame()
+        if fuente_sel == "Último envío desde Presupuestos" and st.session_state.panel_importado_df is not None:
+            df_base_panel = _deduplicar_df_panel(st.session_state.panel_importado_df.copy())
+        elif fuente_sel == "Base de datos ERP":
+            regs_bd = get_presupuestos_cached("Todas", "Todos", "Todos", "Todos", "Todos")
+            if regs_bd:
+                df_reg = pd.DataFrame(regs_bd)
+                df_reg["SEM"] = df_reg["semana_abastece"].apply(normalizar_semana)
+                df_reg["OP"] = df_reg["centro_costo"].apply(lambda x: _normalizar_op_valor(x, ""))
+                df_reg["PROVEEDOR"] = df_reg["proveedor"].apply(_normalizar_nombre_proveedor)
+                df_reg["FACTURA"] = df_reg["numero_factura"].fillna("")
+                df_base_panel = _deduplicar_df_panel(_construir_df_fusionado(df_reg).drop(columns=["ID"], errors="ignore"))
         else:
-            df_panel_edit = st.data_editor(
-                df_filt,
+            partes_df = []
+            if st.session_state.panel_importado_df is not None and not st.session_state.panel_importado_df.empty:
+                partes_df.append(st.session_state.panel_importado_df.copy())
+            elif historial_lotes:
+                for lote in historial_lotes:
+                    if lote.get("filas"):
+                        partes_df.append(pd.DataFrame(lote["filas"]))
+            if partes_df:
+                df_base_panel = _deduplicar_df_panel(pd.concat(partes_df, ignore_index=True))
+
+        if df_base_panel.empty:
+            st.info("El panel está limpio. Envía un presupuesto desde **Presupuestos** o abre una pestaña cerrada (ej. `ACP 49`).")
+        else:
+            for col_def, val_def in [
+                ("SEM", "0"), ("OP", "ACP"), ("PROVEEDOR", ""), ("RUBRO", "Insumos menores"),
+                ("Insumo", ""), ("UM", "und"), ("CANT", 0.0), ("COSTO SIN IGV", 0.0),
+                ("PRECIO", 0.0), ("DESCUENTO", 0.0), ("TOTAL", 0.0),
+                ("NÚMERO DE FACTURA", ""), ("ESTADO PAGO", "Pendiente"),
+                ("MÉTODO PAGO", ""), ("EERR", ""), ("OBSERVACIONES", ""),
+            ]:
+                if col_def not in df_base_panel.columns:
+                    df_base_panel[col_def] = val_def
+
+            df_base_panel["SEM"] = df_base_panel["SEM"].apply(normalizar_semana)
+            df_base_panel["OP"] = df_base_panel["OP"].apply(lambda x: _normalizar_op_valor(x, "ACP"))
+            df_base_panel["PROVEEDOR"] = df_base_panel["PROVEEDOR"].apply(_normalizar_nombre_proveedor)
+            df_base_panel["ESTADO PAGO"] = df_base_panel["ESTADO PAGO"].fillna("Pendiente").astype(str)
+            df_base_panel["MÉTODO PAGO"] = df_base_panel["MÉTODO PAGO"].fillna("").astype(str)
+
+            sem_opts = ["Todas"] + sorted([s for s in set(semanas_bd + df_base_panel["SEM"].dropna().tolist()) if s])
+            op_opts = ["Todos"] + sorted([o for o in set(CENTROS_COSTO + df_base_panel["OP"].dropna().tolist()) if o])
+            prov_opts = ["Todos"] + sorted([p for p in set(todos_proveedores + df_base_panel["PROVEEDOR"].dropna().tolist()) if p])
+            rub_opts = ["Todos"] + sorted([r for r in set(rubros_actuales + df_base_panel["RUBRO"].dropna().tolist()) if r])
+
+            f1, f2, f3, f4, f5, f6 = st.columns(6)
+            f_sem = f1.selectbox("SEM", sem_opts, key="vp_f_sem")
+            f_cc = f2.selectbox("OP / Centro de costo", op_opts, key="vp_f_cc")
+            f_prov = f3.selectbox("Proveedor", prov_opts, key="vp_f_prov")
+            f_rub = f4.selectbox("Rubro", rub_opts, key="vp_f_rub")
+            f_mp = f5.selectbox("Método de pago", ["Todos", ""] + METODOS_PAGO, key="vp_f_mp")
+            f_ep = f6.selectbox("Estado de pago", ["Todos"] + ESTADOS_PAGO, key="vp_f_ep")
+
+            df_filt = df_base_panel.copy()
+            if f_sem != "Todas":
+                df_filt = df_filt[df_filt["SEM"] == f_sem]
+            if f_cc != "Todos":
+                df_filt = df_filt[df_filt["OP"] == f_cc]
+            if f_prov != "Todos":
+                df_filt = df_filt[df_filt["PROVEEDOR"] == f_prov]
+            if f_rub != "Todos":
+                df_filt = df_filt[df_filt["RUBRO"] == f_rub]
+            if f_mp != "Todos":
+                df_filt = df_filt[df_filt["MÉTODO PAGO"] == f_mp]
+            if f_ep != "Todos":
+                df_filt = df_filt[df_filt["ESTADO PAGO"] == f_ep]
+
+            if df_filt.empty:
+                st.warning("No hay registros con esa combinación de filtros.")
+            else:
+                df_panel_edit = st.data_editor(
+                    df_filt,
+                    num_rows="dynamic",
+                    use_container_width=True,
+                    hide_index=True,
+                    column_config={
+                        "OP": st.column_config.SelectboxColumn("OP", options=CENTROS_COSTO, required=True),
+                        "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_actuales, required=True),
+                        "ESTADO PAGO": st.column_config.SelectboxColumn("ESTADO PAGO", options=ESTADOS_PAGO),
+                        "MÉTODO PAGO": st.column_config.SelectboxColumn("MÉTODO PAGO", options=[""] + METODOS_PAGO),
+                        "CANT": st.column_config.NumberColumn("CANT", format="%.2f"),
+                        "COSTO SIN IGV": st.column_config.NumberColumn("COSTO SIN IGV", format="%.2f", disabled=True),
+                        "PRECIO": st.column_config.NumberColumn("PRECIO", format="%.2f"),
+                        "DESCUENTO": st.column_config.NumberColumn("DESCUENTO", format="%.2f"),
+                        "TOTAL": st.column_config.NumberColumn("TOTAL", format="%.2f", disabled=True),
+                    },
+                    key=EDITOR_PANEL_KEY,
+                )
+
+                cant_e = pd.to_numeric(df_panel_edit["CANT"], errors="coerce").fillna(0.0).round(2)
+                prec_e = pd.to_numeric(df_panel_edit["PRECIO"], errors="coerce").fillna(0.0).round(2)
+                desc_e = pd.to_numeric(df_panel_edit["DESCUENTO"], errors="coerce").fillna(0.0).round(2)
+                tot_e = ((cant_e * prec_e) - desc_e).round(2)
+                rub_e = df_panel_edit["RUBRO"].fillna("Insumos menores").astype(str)
+                sin_igv_e = pd.Series([_calcular_sin_igv(t, r) for t, r in zip(tot_e, rub_e)], index=df_panel_edit.index)
+
+                m1, m2, m3, m4 = st.columns(4)
+                m1.metric("Ítems", len(df_panel_edit))
+                m2.metric("Costo sin IGV", _fmt_soles(sin_igv_e.sum()))
+                m3.metric("IGV (18% gravado)", _fmt_soles(tot_e.sum() - sin_igv_e.sum()))
+                m4.metric("Costo con IGV", _fmt_soles(tot_e.sum()))
+
+                excel_monitoreo = _exportar_presupuesto_excel_formato_imagen2(
+                    df_panel_edit,
+                    LOGO_PATH,
+                    filtro_sem=f_sem,
+                    filtro_op=f_cc,
+                    filtro_prov=f_prov,
+                    filtro_rubro=f_rub,
+                )
+                c_exp, c_save, c_cerrar = st.columns(3)
+                with c_exp:
+                    st.download_button(
+                        "Exportar presupuesto filtrado (.xlsx)",
+                        data=excel_monitoreo,
+                        file_name=f"Reporte_Presupuestos_{f_cc}_Sem{f_sem}.xlsx",
+                        mime=EXCEL_MIME,
+                        use_container_width=True,
+                    )
+                with c_save:
+                    if st.button("Guardar cambios filtrados en BD", use_container_width=True):
+                        filas_rep = _df_a_filas_bd(df_panel_edit, rubros_actuales)
+                        if filas_rep:
+                            guardar_presupuesto_filas(filas_rep)
+                            limpiar_caches_bd()
+                            st.success(f"Se guardaron {len(filas_rep)} filas en la base de datos.")
+                            st.rerun()
+                with c_cerrar:
+                    if st.button("Cerrar presupuesto", type="primary", use_container_width=True):
+                        df_cierre = df_panel_edit.copy()
+                        df_cierre["OP"] = df_cierre["OP"].apply(lambda x: _normalizar_op_valor(x, "ACP"))
+                        df_cierre["SEM"] = df_cierre["SEM"].apply(lambda x: normalizar_semana(x) or "0")
+                        df_cierre = df_cierre[df_cierre["Insumo"].fillna("").astype(str).str.strip() != ""]
+
+                        claves_cerradas = []
+                        for (op_g, sem_g), grp in df_cierre.groupby(["OP", "SEM"]):
+                            clave_c = f"{op_g} {sem_g}"
+                            filas_grupo = grp.to_dict("records")
+                            cerrados_dict[clave_c] = {
+                                "clave": clave_c,
+                                "op": op_g,
+                                "sem": sem_g,
+                                "fecha_cierre": str(date.today()),
+                                "filas": filas_grupo,
+                            }
+                            filas_bd_grp = _df_a_filas_bd(grp, rubros_actuales, op_def=op_g, sem_def=sem_g)
+                            if filas_bd_grp:
+                                guardar_presupuesto_filas(filas_bd_grp)
+                            claves_cerradas.append(clave_c)
+
+                        limpiar_caches_bd()
+                        _guardar_cerrados_disco(cerrados_dict)
+
+                        # Limpiar panel activo y borrador para iniciar nueva semana/OP
+                        st.session_state.panel_importado_df = None
+                        st.session_state["historial_panel_vista_previa"] = []
+                        st.session_state.items_presupuesto = []
+                        st.session_state.cola_nuevos_presupuesto = []
+                        st.session_state["filas_calc_pres_actual"] = []
+                        if EDITOR_PANEL_KEY in st.session_state:
+                            del st.session_state[EDITOR_PANEL_KEY]
+                        if EDITOR_PRES_KEY in st.session_state:
+                            del st.session_state[EDITOR_PRES_KEY]
+                        _borrar_borrador_presupuesto_disco()
+
+                        st.session_state.mensaje_sap = f"Cerrado y guardado en BD: {', '.join(claves_cerradas)}"
+                        st.rerun()
+
+    # --- Pestañas dinámicas por cada OP SEM cerrada (ej. ACP 49) ---
+    for idx_t, clave_cerrada in enumerate(claves_cerradas_ord, start=1):
+        with tabs_vp[idx_t]:
+            paquete_c = cerrados_dict.get(clave_cerrada) or {}
+            st.caption(
+                f"Presupuesto cerrado **{clave_cerrada}** · "
+                f"OP: **{paquete_c.get('op')}** · SEM: **{paquete_c.get('sem')}** · "
+                f"Fecha cierre: {paquete_c.get('fecha_cierre', '')}"
+            )
+
+            col_del_chk, col_del_btn = st.columns([4.2, 1.4])
+            with col_del_chk:
+                conf_del = st.checkbox(f"Confirmar eliminar {clave_cerrada}", key=f"chk_del_{clave_cerrada}")
+            with col_del_btn:
+                if st.button("Eliminar semana cerrada", use_container_width=True, disabled=not conf_del, key=f"btn_del_{clave_cerrada}"):
+                    _eliminar_cerrado_por_clave(clave_cerrada)
+                    st.session_state.mensaje_sap = f"Semana cerrada eliminada: {clave_cerrada}"
+                    st.rerun()
+
+            df_c_base = pd.DataFrame(paquete_c.get("filas") or [])
+            df_c_edit = st.data_editor(
+                df_c_base,
                 num_rows="dynamic",
                 use_container_width=True,
                 hide_index=True,
@@ -1712,62 +1926,58 @@ elif modulo == "Panel de Vista previa":
                     "DESCUENTO": st.column_config.NumberColumn("DESCUENTO", format="%.2f"),
                     "TOTAL": st.column_config.NumberColumn("TOTAL", format="%.2f", disabled=True),
                 },
-                key=EDITOR_PANEL_KEY,
+                key=f"{EDITOR_CERRADO_KEY}_{clave_cerrada}",
             )
 
-            cant_e = pd.to_numeric(df_panel_edit["CANT"], errors="coerce").fillna(0.0).round(2)
-            prec_e = pd.to_numeric(df_panel_edit["PRECIO"], errors="coerce").fillna(0.0).round(2)
-            desc_e = pd.to_numeric(df_panel_edit["DESCUENTO"], errors="coerce").fillna(0.0).round(2)
-            tot_e = ((cant_e * prec_e) - desc_e).round(2)
-            rub_e = df_panel_edit["RUBRO"].fillna("Insumos menores").astype(str)
-            sin_igv_e = pd.Series([_calcular_sin_igv(t, r) for t, r in zip(tot_e, rub_e)], index=df_panel_edit.index)
+            cant_c = pd.to_numeric(df_c_edit.get("CANT", 0.0), errors="coerce").fillna(0.0).round(2)
+            prec_c = pd.to_numeric(df_c_edit.get("PRECIO", 0.0), errors="coerce").fillna(0.0).round(2)
+            desc_c = pd.to_numeric(df_c_edit.get("DESCUENTO", 0.0), errors="coerce").fillna(0.0).round(2)
+            tot_c = ((cant_c * prec_c) - desc_c).round(2)
+            rub_c = df_c_edit.get("RUBRO", pd.Series(["Insumos menores"] * len(df_c_edit))).fillna("Insumos menores").astype(str)
+            sin_igv_c = pd.Series([_calcular_sin_igv(t, r) for t, r in zip(tot_c, rub_c)], index=df_c_edit.index)
 
-            m1, m2, m3, m4 = st.columns(4)
-            m1.metric("Ítems", len(df_panel_edit))
-            m2.metric("Costo sin IGV", _fmt_soles(sin_igv_e.sum()))
-            m3.metric("IGV (18% gravado)", _fmt_soles(tot_e.sum() - sin_igv_e.sum()))
-            m4.metric("Costo con IGV", _fmt_soles(tot_e.sum()))
+            cm1, cm2, cm3, cm4 = st.columns(4)
+            cm1.metric("Ítems", len(df_c_edit))
+            cm2.metric("Costo sin IGV", _fmt_soles(sin_igv_c.sum()))
+            cm3.metric("IGV (18% gravado)", _fmt_soles(tot_c.sum() - sin_igv_c.sum()))
+            cm4.metric("Costo con IGV", _fmt_soles(tot_c.sum()))
 
-            excel_monitoreo = _exportar_presupuesto_excel_formato_imagen2(
-                df_panel_edit,
-                LOGO_PATH,
-                filtro_sem=f_sem,
-                filtro_op=f_cc,
-                filtro_prov=f_prov,
-                filtro_rubro=f_rub,
-            )
-            c_exp, c_save = st.columns(2)
-            with c_exp:
+            ca1, ca2, ca3 = st.columns(3)
+            with ca1:
+                if st.button("Guardar cambios en cerrado", type="primary", use_container_width=True, key=f"btn_save_c_{clave_cerrada}"):
+                    cerrados_dict[clave_cerrada]["filas"] = df_c_edit.to_dict("records")
+                    _guardar_cerrados_disco(cerrados_dict)
+                    filas_bd_c = _df_a_filas_bd(
+                        df_c_edit,
+                        rubros_actuales,
+                        op_def=str(paquete_c.get("op") or "ACP"),
+                        sem_def=str(paquete_c.get("sem") or "0"),
+                    )
+                    if filas_bd_c:
+                        guardar_presupuesto_filas(filas_bd_c)
+                        limpiar_caches_bd()
+                    st.session_state.mensaje_sap = f"Cambios guardados en {clave_cerrada} y BD"
+                    st.success(f"Cambios guardados en **{clave_cerrada}**.")
+            with ca2:
+                excel_cerrado = _exportar_presupuesto_excel_formato_imagen2(
+                    df_c_edit,
+                    LOGO_PATH,
+                    filtro_sem=str(paquete_c.get("sem") or "Todas"),
+                    filtro_op=str(paquete_c.get("op") or "Todos"),
+                )
                 st.download_button(
-                    "Exportar presupuesto filtrado (.xlsx)",
-                    data=excel_monitoreo,
-                    file_name=f"Reporte_Presupuestos_{f_cc}_Sem{f_sem}.xlsx",
+                    "Exportar cerrado (.xlsx)",
+                    data=excel_cerrado,
+                    file_name=f"Cerrado_{clave_cerrada.replace(' ', '_')}.xlsx",
                     mime=EXCEL_MIME,
                     use_container_width=True,
+                    key=f"dl_c_{clave_cerrada}",
                 )
-            with c_save:
-                if st.button("Guardar cambios filtrados en BD", type="primary", use_container_width=True):
-                    filas_rep = [{
-                        "semana_abastece": normalizar_semana(r.get("SEM")) or "0",
-                        "fecha_pedido": date.today(),
-                        "estado_pago": "Pendiente" if not str(r.get("MÉTODO PAGO") or "").strip() else (r.get("ESTADO PAGO") or "Cancelado"),
-                        "metodo_pago": "" if not str(r.get("MÉTODO PAGO") or "").strip() else str(r.get("MÉTODO PAGO") or "").strip(),
-                        "numero_factura": str(r.get("NÚMERO DE FACTURA") or "").strip(),
-                        "centro_costo": _normalizar_op_valor(r.get("OP"), "ACP"),
-                        "rubro": _mapear_rubro_migracion(r.get("RUBRO"), rubros_actuales),
-                        "proveedor": _normalizar_nombre_proveedor(r.get("PROVEEDOR")),
-                        "insumo": str(r.get("Insumo") or "").strip(),
-                        "unidad": str(r.get("UM") or "und").strip() or "und",
-                        "cantidad": _parsear_cantidad_coma_excel(r.get("CANT"), decimales=2),
-                        "precio": _parsear_cantidad_coma_excel(r.get("PRECIO"), decimales=2),
-                        "descuento": _parsear_cantidad_coma_excel(r.get("DESCUENTO"), decimales=2),
-                        "documentos_respaldo": str(r.get("OBSERVACIONES") or "").strip(),
-                    } for _, r in df_panel_edit.iterrows() if str(r.get("Insumo") or "").strip()]
-                    if filas_rep:
-                        guardar_presupuesto_filas(filas_rep)
-                        limpiar_caches_bd()
-                        st.success(f"Se guardaron {len(filas_rep)} filas en la base de datos.")
-                        st.rerun()
+            with ca3:
+                if st.button("Reabrir a panel activo", use_container_width=True, key=f"btn_reabrir_c_{clave_cerrada}"):
+                    st.session_state.panel_importado_df = _deduplicar_df_panel(df_c_edit.copy())
+                    st.session_state.mensaje_sap = f"Reabierto en Panel activo: {clave_cerrada}"
+                    st.rerun()
 
     with st.expander("Archivo comprimido de evidencias en el ERP (descarga diferida)"):
         paquetes = st.session_state.get("archivo_evidencias_erp") or []
