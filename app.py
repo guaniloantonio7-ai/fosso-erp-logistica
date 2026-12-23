@@ -60,6 +60,10 @@ COLS_ORDEN_DESDE_PRES = ["PROVEEDOR", "INSUMO", "UNIDAD", "CANTIDAD", "OBSERVACI
 RUBROS_EXONERADOS_IGV = {"verduras", "frutas", "tuberculos", "tubérculos"}
 
 
+def _slug_clave(clave: str) -> str:
+    return re.sub(r"\W+", "_", str(clave or "").strip()).strip("_") or "cerrado"
+
+
 def _guardar_borrador_presupuesto_disco(filas: list[dict], meta: dict | None = None) -> None:
     try:
         os.makedirs(CARPETA_BORRADORES_LOCAL, exist_ok=True)
@@ -1875,7 +1879,6 @@ elif modulo == "Panel de Vista previa":
                         limpiar_caches_bd()
                         _guardar_cerrados_disco(cerrados_dict)
 
-                        # Limpiar panel activo y borrador para iniciar nueva semana/OP
                         st.session_state.panel_importado_df = None
                         st.session_state["historial_panel_vista_previa"] = []
                         st.session_state.items_presupuesto = []
@@ -1892,6 +1895,7 @@ elif modulo == "Panel de Vista previa":
 
     # --- Pestañas dinámicas por cada OP SEM cerrada (ej. ACP 49) ---
     for idx_t, clave_cerrada in enumerate(claves_cerradas_ord, start=1):
+        slug_c = _slug_clave(clave_cerrada)
         with tabs_vp[idx_t]:
             paquete_c = cerrados_dict.get(clave_cerrada) or {}
             st.caption(
@@ -1902,16 +1906,83 @@ elif modulo == "Panel de Vista previa":
 
             col_del_chk, col_del_btn = st.columns([4.2, 1.4])
             with col_del_chk:
-                conf_del = st.checkbox(f"Confirmar eliminar {clave_cerrada}", key=f"chk_del_{clave_cerrada}")
+                conf_del = st.checkbox(f"Confirmar eliminar {clave_cerrada}", key=f"chk_del_{slug_c}")
             with col_del_btn:
-                if st.button("Eliminar semana cerrada", use_container_width=True, disabled=not conf_del, key=f"btn_del_{clave_cerrada}"):
+                if st.button("Eliminar semana cerrada", use_container_width=True, disabled=not conf_del, key=f"btn_del_{slug_c}"):
                     _eliminar_cerrado_por_clave(clave_cerrada)
                     st.session_state.mensaje_sap = f"Semana cerrada eliminada: {clave_cerrada}"
                     st.rerun()
 
-            df_c_base = pd.DataFrame(paquete_c.get("filas") or [])
+            filas_full_c = list(paquete_c.get("filas") or [])
+            df_c_base = pd.DataFrame(filas_full_c)
+
+            if df_c_base.empty:
+                st.info("Esta semana cerrada no tiene filas registradas.")
+                continue
+
+            for col_def, val_def in [
+                ("SEM", str(paquete_c.get("sem") or "0")),
+                ("OP", str(paquete_c.get("op") or "ACP")),
+                ("PROVEEDOR", ""),
+                ("RUBRO", "Insumos menores"),
+                ("Insumo", ""),
+                ("UM", "und"),
+                ("CANT", 0.0),
+                ("COSTO SIN IGV", 0.0),
+                ("PRECIO", 0.0),
+                ("DESCUENTO", 0.0),
+                ("TOTAL", 0.0),
+                ("NÚMERO DE FACTURA", ""),
+                ("ESTADO PAGO", "Pendiente"),
+                ("MÉTODO PAGO", ""),
+                ("EERR", ""),
+                ("OBSERVACIONES", ""),
+            ]:
+                if col_def not in df_c_base.columns:
+                    df_c_base[col_def] = val_def
+
+            df_c_base = df_c_base.reset_index(drop=True)
+            df_c_base["PROVEEDOR"] = df_c_base["PROVEEDOR"].apply(_normalizar_nombre_proveedor)
+            df_c_base["RUBRO"] = df_c_base["RUBRO"].fillna("Insumos menores").astype(str)
+            df_c_base["ESTADO PAGO"] = df_c_base["ESTADO PAGO"].fillna("Pendiente").astype(str)
+            df_c_base["MÉTODO PAGO"] = df_c_base["MÉTODO PAGO"].fillna("").astype(str)
+
+            prov_c_opts = ["Todos"] + sorted({p for p in df_c_base["PROVEEDOR"].tolist() if p})
+            rub_c_opts = ["Todos"] + sorted({r for r in df_c_base["RUBRO"].tolist() if r})
+            met_c_opts = ["Todos"] + sorted({m for m in df_c_base["MÉTODO PAGO"].tolist() if m}) + ([""] if "" in df_c_base["MÉTODO PAGO"].tolist() else [])
+            est_c_opts = ["Todos"] + sorted({e for e in df_c_base["ESTADO PAGO"].tolist() if e})
+
+            fc1, fc2, fc3, fc4, fc5 = st.columns([1.3, 1.2, 1.2, 1.1, 1.5])
+            sel_prov_c = fc1.selectbox("Proveedor", prov_c_opts, key=f"flt_c_prov_{slug_c}")
+            sel_rub_c = fc2.selectbox("Rubro", rub_c_opts, key=f"flt_c_rub_{slug_c}")
+            sel_met_c = fc3.selectbox("Método de pago", met_c_opts, key=f"flt_c_met_{slug_c}")
+            sel_est_c = fc4.selectbox("Estado de pago", est_c_opts, key=f"flt_c_est_{slug_c}")
+            txt_bus_c = fc5.text_input("Buscar insumo / factura", key=f"flt_c_txt_{slug_c}").strip().lower()
+
+            mask_c = pd.Series(True, index=df_c_base.index)
+            if sel_prov_c != "Todos":
+                mask_c &= df_c_base["PROVEEDOR"].eq(sel_prov_c)
+            if sel_rub_c != "Todos":
+                mask_c &= df_c_base["RUBRO"].eq(sel_rub_c)
+            if sel_met_c != "Todos":
+                mask_c &= df_c_base["MÉTODO PAGO"].eq(sel_met_c)
+            if sel_est_c != "Todos":
+                mask_c &= df_c_base["ESTADO PAGO"].eq(sel_est_c)
+            if txt_bus_c:
+                mask_c &= (
+                    df_c_base["Insumo"].astype(str).str.lower().str.contains(txt_bus_c, na=False)
+                    | df_c_base["NÚMERO DE FACTURA"].astype(str).str.lower().str.contains(txt_bus_c, na=False)
+                )
+
+            df_c_filt = df_c_base[mask_c].copy()
+            indices_visibles = list(df_c_filt.index)
+
+            if df_c_filt.empty:
+                st.warning("No hay registros en este cierre que coincidan con los filtros.")
+                continue
+
             df_c_edit = st.data_editor(
-                df_c_base,
+                df_c_filt,
                 num_rows="dynamic",
                 use_container_width=True,
                 hide_index=True,
@@ -1926,7 +1997,7 @@ elif modulo == "Panel de Vista previa":
                     "DESCUENTO": st.column_config.NumberColumn("DESCUENTO", format="%.2f"),
                     "TOTAL": st.column_config.NumberColumn("TOTAL", format="%.2f", disabled=True),
                 },
-                key=f"{EDITOR_CERRADO_KEY}_{clave_cerrada}",
+                key=f"{EDITOR_CERRADO_KEY}_{slug_c}",
             )
 
             cant_c = pd.to_numeric(df_c_edit.get("CANT", 0.0), errors="coerce").fillna(0.0).round(2)
@@ -1944,11 +2015,19 @@ elif modulo == "Panel de Vista previa":
 
             ca1, ca2, ca3 = st.columns(3)
             with ca1:
-                if st.button("Guardar cambios en cerrado", type="primary", use_container_width=True, key=f"btn_save_c_{clave_cerrada}"):
-                    cerrados_dict[clave_cerrada]["filas"] = df_c_edit.to_dict("records")
+                if st.button("Guardar cambios en cerrado", type="primary", use_container_width=True, key=f"btn_save_c_{slug_c}"):
+                    df_merged = df_c_base.copy()
+                    edit_records = df_c_edit.to_dict("records")
+                    # Reemplazar filas visibles originales y anexar filas nuevas agregadas en el editor
+                    indices_a_quitar = [i for i in indices_visibles if i in df_merged.index]
+                    df_merged = df_merged.drop(index=indices_a_quitar)
+                    if edit_records:
+                        df_merged = pd.concat([df_merged, pd.DataFrame(edit_records)], ignore_index=True)
+
+                    cerrados_dict[clave_cerrada]["filas"] = df_merged.to_dict("records")
                     _guardar_cerrados_disco(cerrados_dict)
                     filas_bd_c = _df_a_filas_bd(
-                        df_c_edit,
+                        df_merged,
                         rubros_actuales,
                         op_def=str(paquete_c.get("op") or "ACP"),
                         sem_def=str(paquete_c.get("sem") or "0"),
@@ -1958,12 +2037,15 @@ elif modulo == "Panel de Vista previa":
                         limpiar_caches_bd()
                     st.session_state.mensaje_sap = f"Cambios guardados en {clave_cerrada} y BD"
                     st.success(f"Cambios guardados en **{clave_cerrada}**.")
+                    st.rerun()
             with ca2:
                 excel_cerrado = _exportar_presupuesto_excel_formato_imagen2(
                     df_c_edit,
                     LOGO_PATH,
                     filtro_sem=str(paquete_c.get("sem") or "Todas"),
                     filtro_op=str(paquete_c.get("op") or "Todos"),
+                    filtro_prov=sel_prov_c,
+                    filtro_rubro=sel_rub_c,
                 )
                 st.download_button(
                     "Exportar cerrado (.xlsx)",
@@ -1971,10 +2053,10 @@ elif modulo == "Panel de Vista previa":
                     file_name=f"Cerrado_{clave_cerrada.replace(' ', '_')}.xlsx",
                     mime=EXCEL_MIME,
                     use_container_width=True,
-                    key=f"dl_c_{clave_cerrada}",
+                    key=f"dl_c_{slug_c}",
                 )
             with ca3:
-                if st.button("Reabrir a panel activo", use_container_width=True, key=f"btn_reabrir_c_{clave_cerrada}"):
+                if st.button("Reabrir a panel activo", use_container_width=True, key=f"btn_reabrir_c_{slug_c}"):
                     st.session_state.panel_importado_df = _deduplicar_df_panel(df_c_edit.copy())
                     st.session_state.mensaje_sap = f"Reabierto en Panel activo: {clave_cerrada}"
                     st.rerun()
