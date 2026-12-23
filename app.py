@@ -1335,6 +1335,7 @@ if modulo == "Orden de pedido":
                 proveedor=items_save[0]["proveedor"] or "GENERAL", tipo_pedido="Insumos menores",
                 centro_costo=centro_costo, fecha_pedido=fecha_pedido, semana_abastece=semana_abastece,
                 observaciones=observaciones, items=items_save, enlazar_presupuesto=True,
+                anio=str(fecha_pedido.year if fecha_pedido else 2026),
             )
             limpiar_caches_bd()
             st.session_state.mensaje_sap = f"Orden {cod} guardada y enviada a Presupuestos como pendiente"
@@ -1931,7 +1932,7 @@ elif modulo == "Panel de Vista previa":
                     if st.button("Guardar cambios filtrados en BD", use_container_width=True):
                         filas_rep = _df_a_filas_bd(df_panel_edit, rubros_actuales, anio_def=str(anio_sel))
                         if filas_rep:
-                            guardar_presupuesto_filas(filas_rep)
+                            guardar_presupuesto_filas(filas_rep, anio_def=str(anio_sel))
                             limpiar_caches_bd()
                             st.success(f"Se guardaron {len(filas_rep)} filas en la base de datos ({anio_sel}).")
                             st.rerun()
@@ -1958,7 +1959,7 @@ elif modulo == "Panel de Vista previa":
                                 grp, rubros_actuales, op_def=op_g, sem_def=sem_g, anio_def=str(anio_sel),
                             )
                             if filas_bd_grp:
-                                guardar_presupuesto_filas(filas_bd_grp)
+                                guardar_presupuesto_filas(filas_bd_grp, anio_def=str(anio_sel))
                             claves_cerradas.append(f"{anio_sel} · {op_g} {sem_g}")
 
                         st.session_state["presupuestos_cerrados"] = cerrados_dict
@@ -1984,25 +1985,6 @@ elif modulo == "Panel de Vista previa":
         if not cerrados_anio:
             st.info(f"No hay semanas cerradas registradas para el año **{anio_sel}**.")
         else:
-            # Resumen opcional (prueba de comodidad; colapsado por defecto)
-            with st.expander(f"Ver resumen de cierres {anio_sel} (prueba)", expanded=False):
-                res_rows = []
-                for _, v in sorted(
-                    cerrados_anio.items(),
-                    key=lambda kv: (str(kv[1].get("op") or ""), int(kv[1].get("sem") or 0) if str(kv[1].get("sem") or "").isdigit() else 0),
-                ):
-                    df_tmp = pd.DataFrame(v.get("filas") or [])
-                    tot_tmp = float(pd.to_numeric(df_tmp.get("TOTAL", 0.0), errors="coerce").fillna(0.0).sum()) if not df_tmp.empty else 0.0
-                    res_rows.append({
-                        "AÑO": v.get("anio", anio_sel),
-                        "OP": v.get("op", ""),
-                        "SEM": v.get("sem", ""),
-                        "Fecha cierre": v.get("fecha_cierre", ""),
-                        "Ítems": len(df_tmp),
-                        "Total S/": _fmt_soles(tot_tmp),
-                    })
-                st.dataframe(pd.DataFrame(res_rows), use_container_width=True, hide_index=True)
-
             ops_anio = sorted({str(v.get("op") or "ACP") for v in cerrados_anio.values()})
             s_col1, s_col2, s_col3 = st.columns([1.4, 1.4, 3.2])
             sel_op_arch = s_col1.selectbox("OP / Centro de costo", ["Todas"] + ops_anio, key=f"arch_op_{anio_sel}")
@@ -2011,7 +1993,12 @@ elif modulo == "Panel de Vista previa":
                 (k, v) for k, v in cerrados_anio.items()
                 if sel_op_arch == "Todas" or str(v.get("op") or "") == sel_op_arch
             ]
-            candidatos_arch.sort(key=lambda kv: (str(kv[1].get("op") or ""), int(kv[1].get("sem") or 0) if str(kv[1].get("sem") or "").isdigit() else 0))
+            candidatos_arch.sort(
+                key=lambda kv: (
+                    str(kv[1].get("op") or ""),
+                    int(kv[1].get("sem") or 0) if str(kv[1].get("sem") or "").isdigit() else 0,
+                )
+            )
 
             etiquetas_arch = {
                 k: f"{v.get('op')} · SEM {v.get('sem')} ({len(v.get('filas') or [])} ítems)"
@@ -2166,7 +2153,7 @@ elif modulo == "Panel de Vista previa":
                                 anio_def=str(paquete_c.get("anio") or anio_sel),
                             )
                             if filas_bd_c:
-                                guardar_presupuesto_filas(filas_bd_c)
+                                guardar_presupuesto_filas(filas_bd_c, anio_def=str(paquete_c.get("anio") or anio_sel))
                                 limpiar_caches_bd()
                             st.session_state.mensaje_sap = f"Cambios guardados en {anio_sel} · {etiqueta_c} y BD"
                             st.success(f"Cambios guardados en **{anio_sel} · {etiqueta_c}**.")
