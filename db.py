@@ -7,9 +7,6 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 import streamlit as st
 
-# ==========================================
-# CONSTANTES MAESTRAS ERP FOSSO
-# ==========================================
 PROVEEDORES_MAESTROS = [
     "MAKRO TRUX",
     "MAKRO CIX",
@@ -87,9 +84,6 @@ CATALOGO_BASE = [
 ]
 
 
-# ==========================================
-# CONEXIÓN POSTGRESQL
-# ==========================================
 def _obtener_database_url() -> str:
     url = os.getenv("DATABASE_URL", "").strip()
     if url:
@@ -132,8 +126,7 @@ def _normalizar_anio(valor: Any, defecto: str = "2026") -> str:
 
 
 def _normalizar_nombre_operacion(nombre: Any) -> str:
-    txt = re.sub(r"\s+", " ", str(nombre or "").strip().upper())
-    return txt
+    return re.sub(r"\s+", " ", str(nombre or "").strip().upper())
 
 
 def inicializar_bd() -> None:
@@ -273,9 +266,6 @@ def _asegurar_inicializado() -> None:
             pass
 
 
-# ==========================================
-# OPERACIONES (CENTROS DE COSTO / OP)
-# ==========================================
 def obtener_operaciones_actuales() -> list[str]:
     ops: list[str] = []
     eliminadas_sesion = set(st.session_state.get("operaciones_eliminadas_sesion") or [])
@@ -300,9 +290,7 @@ def obtener_operaciones_actuales() -> list[str]:
         if limpio and limpio not in eliminadas_sesion and limpio not in ops:
             ops.append(limpio)
 
-    if not ops:
-        ops = ["ACP"]
-    return ops
+    return ops or ["ACP"]
 
 
 def registrar_nueva_operacion(nombre: str) -> str:
@@ -367,9 +355,6 @@ def eliminar_operacion(nombre: str) -> bool:
     return True
 
 
-# ==========================================
-# RUBROS, PROVEEDORES Y CATÁLOGO
-# ==========================================
 def obtener_eerr(rubro: str) -> str:
     r = str(rubro or "").strip()
     if not r:
@@ -567,9 +552,6 @@ def obtener_memoria_predictiva() -> dict[str, dict[str, Any]]:
     return mem
 
 
-# ==========================================
-# ÓRDENES DE PEDIDO
-# ==========================================
 def guardar_orden_pedido(
     proveedor: str,
     tipo_pedido: str,
@@ -711,9 +693,6 @@ def marcar_pendientes_presupuesto_completados(ids_items: list[int]) -> None:
         conn.commit()
 
 
-# ==========================================
-# PRESUPUESTOS
-# ==========================================
 def guardar_presupuesto_filas(filas: list[dict[str, Any]], anio_def: str = "2026") -> int:
     if not filas:
         return 0
