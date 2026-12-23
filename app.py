@@ -76,7 +76,7 @@ def _migrar_cerrados_con_anio(cerrados: dict[str, dict]) -> dict[str, dict]:
     if not isinstance(cerrados, dict):
         return {}
     out: dict[str, dict] = {}
-    for k, v in cerrados.items():
+    for _, v in cerrados.items():
         if not isinstance(v, dict):
             continue
         op = _normalizar_op_valor(v.get("op"), "ACP")
@@ -170,7 +170,7 @@ def _deduplicar_df_panel(df: pd.DataFrame) -> pd.DataFrame:
     work = df.copy()
     subset_cols = [
         c for c in [
-            "SEM", "OP", "PROVEEDOR", "RUBRO", "Insumo", "UM",
+            "AÑO", "SEM", "OP", "PROVEEDOR", "RUBRO", "Insumo", "UM",
             "CANT", "PRECIO", "DESCUENTO", "NÚMERO DE FACTURA",
         ]
         if c in work.columns
@@ -180,7 +180,13 @@ def _deduplicar_df_panel(df: pd.DataFrame) -> pd.DataFrame:
     return work
 
 
-def _df_a_filas_bd(df_src: pd.DataFrame, rubros_act: list[str], op_def: str = "ACP", sem_def: str = "0") -> list[dict]:
+def _df_a_filas_bd(
+    df_src: pd.DataFrame,
+    rubros_act: list[str],
+    op_def: str = "ACP",
+    sem_def: str = "0",
+    anio_def: str = "2026",
+) -> list[dict]:
     filas_bd = []
     if df_src is None or df_src.empty:
         return filas_bd
@@ -192,7 +198,9 @@ def _df_a_filas_bd(df_src: pd.DataFrame, rubros_act: list[str], op_def: str = "A
         est = "Pendiente" if not met else (str(r.get("ESTADO PAGO") or "Cancelado").strip() or "Cancelado")
         op_val = _normalizar_op_valor(r.get("OP"), op_def)
         sem_val = normalizar_semana(r.get("SEM")) or sem_def or "0"
+        anio_val = str(r.get("AÑO") or r.get("anio") or anio_def or "2026").strip()
         filas_bd.append({
+            "anio": anio_val,
             "semana_abastece": sem_val,
             "fecha_pedido": date.today(),
             "fecha_pago": date.today() if est == "Cancelado" else None,
@@ -434,6 +442,7 @@ def _archivar_evidencias_en_memoria_erp(
     numero_factura: str,
     evidencias_dict: dict,
     observaciones: str = "",
+    anio: str = "2026",
 ) -> dict:
     ev_compacta = {}
     total_archivos = 0
@@ -456,11 +465,12 @@ def _archivar_evidencias_en_memoria_erp(
 
     zip_bytes = _comprimir_evidencias_zip(ev_compacta)
     zip_hash = _hash_bytes(zip_bytes)
+    anio_limpio = str(anio or "2026").strip()
 
     ruta_local = None
     try:
         os.makedirs(CARPETA_EVIDENCIAS_LOCAL, exist_ok=True)
-        nombre_archivo = f"SEM{normalizar_semana(semana) or '0'}_{centro_costo}_{zip_hash}.zip"
+        nombre_archivo = f"{anio_limpio}_SEM{normalizar_semana(semana) or '0'}_{centro_costo}_{zip_hash}.zip"
         ruta_cand = os.path.join(CARPETA_EVIDENCIAS_LOCAL, nombre_archivo)
         if not os.path.exists(ruta_cand):
             with open(ruta_cand, "wb") as f:
@@ -471,6 +481,7 @@ def _archivar_evidencias_en_memoria_erp(
 
     registro = {
         "id_paquete": zip_hash,
+        "anio": anio_limpio,
         "semana": normalizar_semana(semana) or "0",
         "centro_costo": centro_costo,
         "proveedor": proveedor or "VARIOS",
@@ -501,9 +512,11 @@ def _normalizar_fila_presupuesto(
     def_metodo="",
     rubros_act: list[str] | None = None,
     registrar_prov: bool = True,
+    def_anio: str = "2026",
 ) -> dict:
     if rubros_act is None:
         rubros_act = obtener_rubros_actuales()
+    anio_val = str(raw.get("AÑO") or raw.get("anio") or def_anio or "2026").strip()
     sem = (
         normalizar_semana(raw.get("SEM") or raw.get("semana_abastece") or raw.get("semana"))
         or normalizar_semana(def_sem)
@@ -560,6 +573,7 @@ def _normalizar_fila_presupuesto(
 
     return {
         "Eliminar": False,
+        "AÑO": anio_val,
         "SEM": sem,
         "OP": op,
         "PROVEEDOR": prov,
@@ -586,6 +600,7 @@ def _parsear_excel_migracion_fosso(
     def_op="ACP",
     def_estado="Pendiente",
     def_metodo="",
+    def_anio="2026",
 ) -> tuple[list[dict], list[str]]:
     if df_raw is None or df_raw.empty:
         return [], []
@@ -628,6 +643,7 @@ def _parsear_excel_migracion_fosso(
             prec = round(total_con_igv / cant, 2)
 
         filas.append(_normalizar_fila_presupuesto({
+            "AÑO": def_anio,
             "SEM": def_sem,
             "OP": def_op,
             "PROVEEDOR": prov,
@@ -642,7 +658,7 @@ def _parsear_excel_migracion_fosso(
             "ESTADO PAGO": "Pendiente" if not def_metodo else def_estado,
             "MÉTODO PAGO": def_metodo or "",
             "OBSERVACIONES": obs,
-        }, def_sem, def_op, prov, fac, "Pendiente", def_metodo or "", rubros_act=rubros_act, registrar_prov=False))
+        }, def_sem, def_op, prov, fac, "Pendiente", def_metodo or "", rubros_act=rubros_act, registrar_prov=False, def_anio=def_anio))
 
     return filas, proveedores_nuevos
 
@@ -662,6 +678,7 @@ def _orden_desde_presupuesto_excel(
     semana: str,
     fecha_ped: date | None = None,
     obs_gral: str = "",
+    anio: str = "2026",
 ) -> bytes:
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -706,6 +723,7 @@ def _orden_desde_presupuesto_excel(
     ficha = [
         ("PROVEEDOR(ES)", prov_resumen),
         ("OP", centro_costo or "ACP"),
+        ("AÑO", str(anio or "2026")),
         ("FECHA PEDIDO", fecha_str),
         ("SEM", str(semana or "0")),
         ("OBSERVACIONES", obs_txt),
@@ -722,7 +740,7 @@ def _orden_desde_presupuesto_excel(
             ws.cell(row=idx_f, column=col_i).border = borde_gris
         ws.row_dimensions[idx_f].height = 22
 
-    fila_cab = 11
+    fila_cab = 12
     ws.row_dimensions[fila_cab].height = 28
     for idx_c, col_name in enumerate(COLS_ORDEN_DESDE_PRES, start=1):
         cell = ws.cell(row=fila_cab, column=idx_c, value=col_name)
@@ -781,6 +799,7 @@ def _exportar_presupuesto_excel_formato_imagen2(
     filtro_op: str = "Todos",
     filtro_prov: str = "Todos",
     filtro_rubro: str = "Todos",
+    filtro_anio: str = "2026",
 ) -> bytes:
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -809,20 +828,20 @@ def _exportar_presupuesto_excel_formato_imagen2(
         except Exception:
             pass
 
-    ws.merge_cells("A4:O4")
+    ws.merge_cells("A4:P4")
     ws["A4"] = "Reporte de presupuestos - FOSSO"
     ws["A4"].font = Font(name="Calibri", size=14, bold=True, color="0F172A")
     ws["A4"].alignment = Alignment(horizontal="center", vertical="center")
     ws.row_dimensions[4].height = 26
 
-    ws.merge_cells("A5:O5")
-    ws["A5"] = f"SEM: {filtro_sem} | OP: {filtro_op} | PROVEEDOR: {filtro_prov} | RUBRO: {filtro_rubro}"
+    ws.merge_cells("A5:P5")
+    ws["A5"] = f"AÑO: {filtro_anio} | SEM: {filtro_sem} | OP: {filtro_op} | PROVEEDOR: {filtro_prov} | RUBRO: {filtro_rubro}"
     ws["A5"].font = Font(name="Calibri", size=10, color="1E293B")
     ws["A5"].alignment = Alignment(horizontal="left", vertical="center")
     ws.row_dimensions[5].height = 20
 
     headers = [
-        "SEM", "OP", "PROVEEDOR", "RUBRO", "Insumo", "UM", "CANT",
+        "AÑO", "SEM", "OP", "PROVEEDOR", "RUBRO", "Insumo", "UM", "CANT",
         "PRECIO SIN IGV", "PRECIO", "DESCUENTO", "TOTAL",
         "NÚMERO DE FACTURA", "ESTADO PAGO", "MÉTODO PAGO", "EERR",
     ]
@@ -830,7 +849,7 @@ def _exportar_presupuesto_excel_formato_imagen2(
     ws.row_dimensions[fila_cab].height = 26
     for idx_c, h in enumerate(headers, start=1):
         cell = ws.cell(row=fila_cab, column=idx_c, value=h)
-        cell.fill = verde_osc if idx_c in (1, 2, 13, 14, 15) else coral_cab
+        cell.fill = verde_osc if idx_c in (1, 2, 3, 14, 15, 16) else coral_cab
         cell.font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
         cell.alignment = Alignment(horizontal="center", vertical="center")
         cell.border = borde
@@ -850,6 +869,7 @@ def _exportar_presupuesto_excel_formato_imagen2(
             sin_igv = _calcular_sin_igv(total, rub)
             eerr = str(r.get("EERR") or obtener_eerr(rub)).strip()
             filas_df.append({
+                "AÑO": str(r.get("AÑO") or r.get("anio") or filtro_anio or "2026"),
                 "SEM": str(r.get("SEM") or "0"),
                 "OP": str(r.get("OP") or "ACP"),
                 "PROVEEDOR": _normalizar_nombre_proveedor(r.get("PROVEEDOR") or ""),
@@ -872,23 +892,23 @@ def _exportar_presupuesto_excel_formato_imagen2(
     totales_rubro = {}
     for x in filas_df:
         vals = [
-            x["SEM"], x["OP"], x["PROVEEDOR"], x["RUBRO"], x["Insumo"], x["UM"],
+            x["AÑO"], x["SEM"], x["OP"], x["PROVEEDOR"], x["RUBRO"], x["Insumo"], x["UM"],
             x["CANT"], x["PRECIO SIN IGV"], x["PRECIO"], x["DESCUENTO"], x["TOTAL"],
             x["FACTURA"], x["ESTADO PAGO"], x["MÉTODO PAGO"], x["EERR"],
         ]
         for idx_c, v in enumerate(vals, start=1):
             c = ws.cell(row=fila_act, column=idx_c, value=v)
             c.border = borde
-            c.font = Font(name="Calibri", size=10, bold=(idx_c == 11), color="0F172A")
-            if idx_c == 7:
+            c.font = Font(name="Calibri", size=10, bold=(idx_c == 12), color="0F172A")
+            if idx_c == 8:
                 c.number_format = "#,##0.00"
                 c.alignment = Alignment(horizontal="right", vertical="center")
-            elif idx_c in (8, 9, 10, 11):
+            elif idx_c in (9, 10, 11, 12):
                 c.number_format = '"S/ "#,##0.00'
                 c.alignment = Alignment(horizontal="right", vertical="center")
-                if idx_c == 11:
+                if idx_c == 12:
                     c.fill = azul_tot
-            elif idx_c in (1, 2, 6, 13):
+            elif idx_c in (1, 2, 3, 7, 14):
                 c.alignment = Alignment(horizontal="center", vertical="center")
             else:
                 c.alignment = Alignment(horizontal="left", vertical="center")
@@ -900,15 +920,15 @@ def _exportar_presupuesto_excel_formato_imagen2(
     fila_tot = fila_act
     ws.row_dimensions[fila_tot].height = 23
     ws.cell(row=fila_tot, column=1, value="TOTAL FILTRADO").font = Font(name="Calibri", size=10, bold=True)
-    for col_i in range(1, 16):
+    for col_i in range(1, 17):
         cell = ws.cell(row=fila_tot, column=col_i)
-        cell.fill = azul_tot if col_i == 11 else verde_tot
+        cell.fill = azul_tot if col_i == 12 else verde_tot
         cell.border = borde
-        if col_i == 7:
-            cell.value = f"=SUM(G{fila_ini}:G{fila_fin})"
+        if col_i == 8:
+            cell.value = f"=SUM(H{fila_ini}:H{fila_fin})"
             cell.number_format = "#,##0.00"
             cell.font = Font(name="Calibri", size=10, bold=True)
-        elif col_i in (8, 9, 10, 11):
+        elif col_i in (9, 10, 11, 12):
             col_l = openpyxl.utils.get_column_letter(col_i)
             cell.value = f"=SUM({col_l}{fila_ini}:{col_l}{fila_fin})"
             cell.number_format = '"S/ "#,##0.00'
@@ -933,10 +953,10 @@ def _exportar_presupuesto_excel_formato_imagen2(
         c2.font = Font(name="Calibri", size=10, bold=True)
         r_idx += 1
 
-    ws.auto_filter.ref = f"A{fila_cab}:O{fila_fin}"
+    ws.auto_filter.ref = f"A{fila_cab}:P{fila_fin}"
     anchos = {
-        "A": 14, "B": 13, "C": 22, "D": 22, "E": 34, "F": 11, "G": 12,
-        "H": 16, "I": 14, "J": 14, "K": 16, "L": 20, "M": 15, "N": 16, "O": 28,
+        "A": 10, "B": 12, "C": 13, "D": 22, "E": 22, "F": 34, "G": 11, "H": 12,
+        "I": 16, "J": 14, "K": 14, "L": 16, "M": 20, "N": 15, "O": 16, "P": 28,
     }
     for col_l, w in anchos.items():
         ws.column_dimensions[col_l].width = w
@@ -948,7 +968,7 @@ def _exportar_presupuesto_excel_formato_imagen2(
 
 def _construir_df_fusionado(df_reg: pd.DataFrame) -> pd.DataFrame:
     cols_orden = [
-        "ID", "SEM", "OP", "PROVEEDOR", "RUBRO", "Insumo", "UM",
+        "ID", "AÑO", "SEM", "OP", "PROVEEDOR", "RUBRO", "Insumo", "UM",
         "CANT", "PRECIO", "DESCUENTO", "COSTO SIN IGV", "TOTAL",
         "NÚMERO DE FACTURA", "OBSERVACIONES", "ESTADO PAGO", "MÉTODO PAGO", "EERR",
     ]
@@ -956,6 +976,7 @@ def _construir_df_fusionado(df_reg: pd.DataFrame) -> pd.DataFrame:
         return pd.DataFrame(columns=cols_orden)
     out = pd.DataFrame()
     out["ID"] = pd.to_numeric(df_reg["id"], errors="coerce").fillna(0).astype(int) if "id" in df_reg else range(1, len(df_reg) + 1)
+    out["AÑO"] = df_reg["anio"].fillna("2026").astype(str) if "anio" in df_reg else pd.Series(["2026"] * len(df_reg))
     out["SEM"] = df_reg["SEM"].astype(str)
     out["OP"] = df_reg["OP"].astype(str)
     out["PROVEEDOR"] = df_reg["PROVEEDOR"].astype(str)
@@ -977,12 +998,13 @@ def _construir_df_fusionado(df_reg: pd.DataFrame) -> pd.DataFrame:
     return out[cols_orden]
 
 
-def _filas_presupuesto_a_df_panel(filas: list[dict], lote_id: str = "") -> pd.DataFrame:
+def _filas_presupuesto_a_df_panel(filas: list[dict], lote_id: str = "", anio_def: str = "2026") -> pd.DataFrame:
     rows = []
     for x in filas or []:
         ins = str(x.get("INSUMO") or x.get("Insumo") or "").strip()
         if not ins:
             continue
+        anio_v = str(x.get("AÑO") or x.get("anio") or anio_def or "2026").strip()
         cant = _parsear_cantidad_coma_excel(x.get("CANTIDAD") if "CANTIDAD" in x else x.get("CANT", 0.0), 2)
         prec = _parsear_cantidad_coma_excel(x.get("PRECIO", 0.0), 2)
         desc = _parsear_cantidad_coma_excel(x.get("DESCUENTO", 0.0), 2)
@@ -992,7 +1014,8 @@ def _filas_presupuesto_a_df_panel(filas: list[dict], lote_id: str = "") -> pd.Da
         met = str(x.get("MÉTODO PAGO") or "").strip()
         est = "Pendiente" if not met else str(x.get("ESTADO PAGO") or "Cancelado")
         rows.append({
-            "LOTE": lote_id or f"{_normalizar_op_valor(x.get('OP'), 'ACP')} {normalizar_semana(x.get('SEM')) or '0'}",
+            "LOTE": lote_id or f"{anio_v} {_normalizar_op_valor(x.get('OP'), 'ACP')} {normalizar_semana(x.get('SEM')) or '0'}",
+            "AÑO": anio_v,
             "SEM": normalizar_semana(x.get("SEM")) or "0",
             "OP": _normalizar_op_valor(x.get("OP"), "ACP"),
             "PROVEEDOR": _normalizar_nombre_proveedor(x.get("PROVEEDOR") or ""),
@@ -1361,6 +1384,8 @@ elif modulo == "Presupuestos":
             idx_prov = (([""] + todos_proveedores).index(prov_ia)) if prov_ia in todos_proveedores else 0
             proveedor_p = st.selectbox("Proveedor", [""] + todos_proveedores, index=idx_prov, key="prov_pres")
 
+        anio_pres_def = str(fecha_pedido_p.year if fecha_pedido_p else 2026)
+
         st.divider()
         st.subheader("2. Subir Archivo .xlsx")
         tab_xlsx_p, tab_ia_p = st.tabs(["Archivo .xlsx / .csv", "Analisis con IA"])
@@ -1388,6 +1413,7 @@ elif modulo == "Presupuestos":
                                 def_op=op_import_sel,
                                 def_estado="Pendiente",
                                 def_metodo="",
+                                def_anio=anio_pres_def,
                             )
                         for pn in provs_nuevos:
                             registrar_proveedor_en_sesion(pn)
@@ -1398,13 +1424,13 @@ elif modulo == "Presupuestos":
                             del st.session_state[EDITOR_PRES_KEY]
                         _guardar_borrador_presupuesto_disco(
                             filas_imp,
-                            meta={"sem": sem_import_sel, "op": op_import_sel, "observaciones": st.session_state.observaciones_presupuesto},
+                            meta={"anio": anio_pres_def, "sem": sem_import_sel, "op": op_import_sel, "observaciones": st.session_state.observaciones_presupuesto},
                         )
                         st.session_state.aviso_importacion_pres = (
-                            f"Se cargaron {len(filas_imp)} filas para **{op_import_sel}** | **SEM {sem_import_sel}** "
+                            f"Se cargaron {len(filas_imp)} filas para **{op_import_sel}** | **{anio_pres_def} · SEM {sem_import_sel}** "
                             f"(pago: Pendiente) desde '{arch_pres_up.name}'."
                         )
-                        st.session_state.mensaje_sap = f"Migrados {len(filas_imp)} ítems ({op_import_sel} · SEM {sem_import_sel})"
+                        st.session_state.mensaje_sap = f"Migrados {len(filas_imp)} ítems ({op_import_sel} · {anio_pres_def} SEM {sem_import_sel})"
                         st.rerun()
                     except Exception as exc:
                         st.error(f"Error al leer el Excel: {exc}")
@@ -1424,6 +1450,7 @@ elif modulo == "Presupuestos":
                     for it in resultado.get("items", []):
                         rub_det = _mapear_rubro_migracion(it.get("rubro_sugerido", ""), rubros_actuales)
                         nuevos.append(_normalizar_fila_presupuesto({
+                            "AÑO": anio_pres_def,
                             "SEM": semana_pres or "0", "OP": centro_costo_p,
                             "PROVEEDOR": proveedor_p or st.session_state.ia_proveedor or "",
                             "FACTURA": numero_factura.strip() or st.session_state.ia_factura_num or "",
@@ -1432,7 +1459,7 @@ elif modulo == "Presupuestos":
                             "PRECIO": _parsear_cantidad_coma_excel(it.get("precio") or 0, decimales=2),
                             "DESCUENTO": _parsear_cantidad_coma_excel(it.get("descuento") or 0, decimales=2),
                             "RUBRO": rub_det, "ESTADO PAGO": "Pendiente", "MÉTODO PAGO": "",
-                        }, rubros_act=rubros_actuales))
+                        }, rubros_act=rubros_actuales, def_anio=anio_pres_def))
                     st.session_state.cola_nuevos_presupuesto.extend(nuevos)
                     st.rerun()
                 except Exception as e:
@@ -1460,11 +1487,12 @@ elif modulo == "Presupuestos":
             if ins_p:
                 prov_pred = proveedor_p or (memoria_pred.get(ins_p) or {}).get("ultimo_proveedor") or ""
                 st.session_state.cola_nuevos_presupuesto.append(_normalizar_fila_presupuesto({
+                    "AÑO": anio_pres_def,
                     "SEM": semana_pres or "0", "OP": centro_costo_p, "PROVEEDOR": prov_pred,
                     "FACTURA": numero_factura, "INSUMO": ins_p, "UNIDAD": und_p,
                     "CANTIDAD": cant_p, "PRECIO": prec_p, "RUBRO": rub_p,
                     "ESTADO PAGO": estado_pago, "MÉTODO PAGO": metodo_pago,
-                }, rubros_act=rubros_actuales))
+                }, rubros_act=rubros_actuales, def_anio=anio_pres_def))
                 st.rerun()
 
         if st.session_state.cola_nuevos_presupuesto:
@@ -1474,7 +1502,7 @@ elif modulo == "Presupuestos":
                 del st.session_state[EDITOR_PRES_KEY]
             _guardar_borrador_presupuesto_disco(
                 st.session_state.items_presupuesto,
-                meta={"sem": semana_pres or "0", "op": centro_costo_p, "observaciones": st.session_state.observaciones_presupuesto},
+                meta={"anio": anio_pres_def, "sem": semana_pres or "0", "op": centro_costo_p, "observaciones": st.session_state.observaciones_presupuesto},
             )
 
         st.subheader("4. Presupuesto")
@@ -1507,6 +1535,7 @@ elif modulo == "Presupuestos":
                 hide_index=True,
                 column_config={
                     "Eliminar": st.column_config.CheckboxColumn("Eliminar", default=False),
+                    "AÑO": st.column_config.TextColumn("AÑO"),
                     "SEM": st.column_config.TextColumn("SEM"),
                     "OP": st.column_config.SelectboxColumn("OP", options=CENTROS_COSTO, required=True),
                     "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_actuales, required=True),
@@ -1597,16 +1626,17 @@ elif modulo == "Presupuestos":
         if filas_calc:
             _guardar_borrador_presupuesto_disco(
                 filas_calc,
-                meta={"sem": semana_pres or "0", "op": centro_costo_p, "observaciones": obs_pres.strip()},
+                meta={"anio": anio_pres_def, "sem": semana_pres or "0", "op": centro_costo_p, "observaciones": obs_pres.strip()},
             )
 
         if filas_calc:
+            anio_ord_dl = str(filas_calc[0].get("AÑO") or filas_calc[0].get("anio") or anio_pres_def or "2026").strip()
             sem_ord_dl = normalizar_semana(filas_calc[0].get("SEM")) or (semana_pres or "0")
             op_ord_dl = _normalizar_op_valor(filas_calc[0].get("OP"), centro_costo_p)
 
             if st.button("Generar archivos para descargar (Orden / Excel / ZIP)", use_container_width=True):
                 with st.spinner("Generando archivos con formato FOSSO..."):
-                    df_exp_fosso = _filas_presupuesto_a_df_panel(filas_calc, lote_id=f"{op_ord_dl} {sem_ord_dl}")
+                    df_exp_fosso = _filas_presupuesto_a_df_panel(filas_calc, lote_id=f"{anio_ord_dl} {op_ord_dl} {sem_ord_dl}", anio_def=anio_ord_dl)
                     excel_pres_bytes = _exportar_presupuesto_excel_formato_imagen2(
                         df_exp_fosso,
                         LOGO_PATH,
@@ -1614,6 +1644,7 @@ elif modulo == "Presupuestos":
                         filtro_op=op_ord_dl,
                         filtro_prov=proveedor_p or "Todos",
                         filtro_rubro="Todos",
+                        filtro_anio=anio_ord_dl,
                     )
                     orden_xlsx_bytes = _orden_desde_presupuesto_excel(
                         filas_calc,
@@ -1621,13 +1652,15 @@ elif modulo == "Presupuestos":
                         sem_ord_dl,
                         fecha_ped=fecha_pedido_p,
                         obs_gral=obs_pres.strip(),
+                        anio=anio_ord_dl,
                     )
                     zip_bytes = _comprimir_evidencias_zip(
                         evidencias_dict,
                         excel_bytes=excel_pres_bytes,
-                        nombre_excel=f"Reporte_Presupuesto_{op_ord_dl}_Sem{sem_ord_dl}.xlsx",
+                        nombre_excel=f"Reporte_Presupuesto_{anio_ord_dl}_{op_ord_dl}_Sem{sem_ord_dl}.xlsx",
                     )
                     st.session_state["paquete_descargas_pres"] = {
+                        "anio": anio_ord_dl,
                         "op": op_ord_dl,
                         "sem": sem_ord_dl,
                         "orden_xlsx": orden_xlsx_bytes,
@@ -1641,35 +1674,37 @@ elif modulo == "Presupuestos":
                 d1.download_button(
                     "Descargar Orden (.xlsx)",
                     data=paq_dl["orden_xlsx"],
-                    file_name=f"OrdenPedido_{paq_dl['op']}_Sem{paq_dl['sem']}.xlsx",
+                    file_name=f"OrdenPedido_{paq_dl['anio']}_{paq_dl['op']}_Sem{paq_dl['sem']}.xlsx",
                     mime=EXCEL_MIME,
                     use_container_width=True,
                 )
                 d2.download_button(
                     "Descargar Presupuesto (.xlsx)",
                     data=paq_dl["excel_pres"],
-                    file_name=f"Reporte_Presupuesto_{paq_dl['op']}_Sem{paq_dl['sem']}.xlsx",
+                    file_name=f"Reporte_Presupuesto_{paq_dl['anio']}_{paq_dl['op']}_Sem{paq_dl['sem']}.xlsx",
                     mime=EXCEL_MIME,
                     use_container_width=True,
                 )
                 d3.download_button(
                     "Descargar Excel + Evidencias (.zip)",
                     data=paq_dl["zip"],
-                    file_name=f"Presupuesto_Evidencias_{paq_dl['op']}_Sem{paq_dl['sem']}.zip",
+                    file_name=f"Presupuesto_Evidencias_{paq_dl['anio']}_{paq_dl['op']}_Sem{paq_dl['sem']}.zip",
                     mime="application/zip",
                     use_container_width=True,
                 )
 
         if filas_calc and st.button("Enviar a Panel de Vista previa", type="primary", use_container_width=True):
+            anio_lote = str(filas_calc[0].get("AÑO") or filas_calc[0].get("anio") or anio_pres_def or "2026").strip()
             sem_lote = normalizar_semana(filas_calc[0].get("SEM")) or (semana_pres or "0")
             op_lote = _normalizar_op_valor(filas_calc[0].get("OP"), centro_costo_p)
-            lote_nombre = f"{op_lote} {sem_lote}"
-            df_envio = _deduplicar_df_panel(_filas_presupuesto_a_df_panel(filas_calc, lote_id=lote_nombre))
+            lote_nombre = f"{anio_lote} · {op_lote} {sem_lote}"
+            df_envio = _deduplicar_df_panel(_filas_presupuesto_a_df_panel(filas_calc, lote_id=lote_nombre, anio_def=anio_lote))
 
             st.session_state.panel_importado_df = df_envio
             st.session_state["historial_panel_vista_previa"] = [
                 {
                     "lote": lote_nombre,
+                    "anio": anio_lote,
                     "fecha": str(date.today()),
                     "sem": sem_lote,
                     "op": op_lote,
@@ -1677,7 +1712,7 @@ elif modulo == "Presupuestos":
                 }
             ]
             _archivar_evidencias_en_memoria_erp(
-                sem_lote, op_lote, proveedor_p, numero_factura, evidencias_dict, obs_pres.strip(),
+                sem_lote, op_lote, proveedor_p, numero_factura, evidencias_dict, obs_pres.strip(), anio=anio_lote,
             )
             st.session_state.mensaje_sap = f"Enviado a Panel de Vista previa: {lote_nombre}"
             _ir_a_modulo("Panel de Vista previa")
@@ -1795,7 +1830,7 @@ elif modulo == "Panel de Vista previa":
             st.info(f"El panel está limpio. Envía un presupuesto desde **Presupuestos** o revisa **Cierres archivados** ({anio_sel}).")
         else:
             for col_def, val_def in [
-                ("SEM", "0"), ("OP", "ACP"), ("PROVEEDOR", ""), ("RUBRO", "Insumos menores"),
+                ("AÑO", str(anio_sel)), ("SEM", "0"), ("OP", "ACP"), ("PROVEEDOR", ""), ("RUBRO", "Insumos menores"),
                 ("Insumo", ""), ("UM", "und"), ("CANT", 0.0), ("COSTO SIN IGV", 0.0),
                 ("PRECIO", 0.0), ("DESCUENTO", 0.0), ("TOTAL", 0.0),
                 ("NÚMERO DE FACTURA", ""), ("ESTADO PAGO", "Pendiente"),
@@ -1804,6 +1839,7 @@ elif modulo == "Panel de Vista previa":
                 if col_def not in df_base_panel.columns:
                     df_base_panel[col_def] = val_def
 
+            df_base_panel["AÑO"] = df_base_panel["AÑO"].fillna(str(anio_sel)).astype(str)
             df_base_panel["SEM"] = df_base_panel["SEM"].apply(normalizar_semana)
             df_base_panel["OP"] = df_base_panel["OP"].apply(lambda x: _normalizar_op_valor(x, "ACP"))
             df_base_panel["PROVEEDOR"] = df_base_panel["PROVEEDOR"].apply(_normalizar_nombre_proveedor)
@@ -1846,6 +1882,7 @@ elif modulo == "Panel de Vista previa":
                     use_container_width=True,
                     hide_index=True,
                     column_config={
+                        "AÑO": st.column_config.TextColumn("AÑO"),
                         "OP": st.column_config.SelectboxColumn("OP", options=CENTROS_COSTO, required=True),
                         "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_actuales, required=True),
                         "ESTADO PAGO": st.column_config.SelectboxColumn("ESTADO PAGO", options=ESTADOS_PAGO),
@@ -1879,23 +1916,24 @@ elif modulo == "Panel de Vista previa":
                     filtro_op=f_cc,
                     filtro_prov=f_prov,
                     filtro_rubro=f_rub,
+                    filtro_anio=str(anio_sel),
                 )
                 c_exp, c_save, c_cerrar = st.columns(3)
                 with c_exp:
                     st.download_button(
                         "Exportar presupuesto filtrado (.xlsx)",
                         data=excel_monitoreo,
-                        file_name=f"Reporte_Presupuestos_{f_cc}_Sem{f_sem}.xlsx",
+                        file_name=f"Reporte_Presupuestos_{anio_sel}_{f_cc}_Sem{f_sem}.xlsx",
                         mime=EXCEL_MIME,
                         use_container_width=True,
                     )
                 with c_save:
                     if st.button("Guardar cambios filtrados en BD", use_container_width=True):
-                        filas_rep = _df_a_filas_bd(df_panel_edit, rubros_actuales)
+                        filas_rep = _df_a_filas_bd(df_panel_edit, rubros_actuales, anio_def=str(anio_sel))
                         if filas_rep:
                             guardar_presupuesto_filas(filas_rep)
                             limpiar_caches_bd()
-                            st.success(f"Se guardaron {len(filas_rep)} filas en la base de datos.")
+                            st.success(f"Se guardaron {len(filas_rep)} filas en la base de datos ({anio_sel}).")
                             st.rerun()
                 with c_cerrar:
                     if st.button("Cerrar presupuesto", type="primary", use_container_width=True):
@@ -1916,7 +1954,9 @@ elif modulo == "Panel de Vista previa":
                                 "fecha_cierre": str(date.today()),
                                 "filas": filas_grupo,
                             }
-                            filas_bd_grp = _df_a_filas_bd(grp, rubros_actuales, op_def=op_g, sem_def=sem_g)
+                            filas_bd_grp = _df_a_filas_bd(
+                                grp, rubros_actuales, op_def=op_g, sem_def=sem_g, anio_def=str(anio_sel),
+                            )
                             if filas_bd_grp:
                                 guardar_presupuesto_filas(filas_bd_grp)
                             claves_cerradas.append(f"{anio_sel} · {op_g} {sem_g}")
@@ -1944,6 +1984,25 @@ elif modulo == "Panel de Vista previa":
         if not cerrados_anio:
             st.info(f"No hay semanas cerradas registradas para el año **{anio_sel}**.")
         else:
+            # Resumen opcional (prueba de comodidad; colapsado por defecto)
+            with st.expander(f"Ver resumen de cierres {anio_sel} (prueba)", expanded=False):
+                res_rows = []
+                for _, v in sorted(
+                    cerrados_anio.items(),
+                    key=lambda kv: (str(kv[1].get("op") or ""), int(kv[1].get("sem") or 0) if str(kv[1].get("sem") or "").isdigit() else 0),
+                ):
+                    df_tmp = pd.DataFrame(v.get("filas") or [])
+                    tot_tmp = float(pd.to_numeric(df_tmp.get("TOTAL", 0.0), errors="coerce").fillna(0.0).sum()) if not df_tmp.empty else 0.0
+                    res_rows.append({
+                        "AÑO": v.get("anio", anio_sel),
+                        "OP": v.get("op", ""),
+                        "SEM": v.get("sem", ""),
+                        "Fecha cierre": v.get("fecha_cierre", ""),
+                        "Ítems": len(df_tmp),
+                        "Total S/": _fmt_soles(tot_tmp),
+                    })
+                st.dataframe(pd.DataFrame(res_rows), use_container_width=True, hide_index=True)
+
             ops_anio = sorted({str(v.get("op") or "ACP") for v in cerrados_anio.values()})
             s_col1, s_col2, s_col3 = st.columns([1.4, 1.4, 3.2])
             sel_op_arch = s_col1.selectbox("OP / Centro de costo", ["Todas"] + ops_anio, key=f"arch_op_{anio_sel}")
@@ -1965,7 +2024,7 @@ elif modulo == "Panel de Vista previa":
                 format_func=lambda k: etiquetas_arch.get(k, k),
                 key=f"arch_sem_{anio_sel}",
             )
-            s_col3.caption("Tip: usar selector en vez de pestañas evita saturar la pantalla cuando haya decenas de semanas.")
+            s_col3.caption("Tip: selector por OP/SEM evita saturar la pantalla cuando haya decenas de semanas.")
 
             paquete_c = cerrados_anio.get(clave_cerrada) or {}
             etiqueta_c = f"{paquete_c.get('op', 'ACP')} {paquete_c.get('sem', '0')}"
@@ -1992,6 +2051,7 @@ elif modulo == "Panel de Vista previa":
                 st.info("Esta semana cerrada no tiene filas registradas.")
             else:
                 for col_def, val_def in [
+                    ("AÑO", str(paquete_c.get("anio") or anio_sel)),
                     ("SEM", str(paquete_c.get("sem") or "0")),
                     ("OP", str(paquete_c.get("op") or "ACP")),
                     ("PROVEEDOR", ""),
@@ -2013,6 +2073,7 @@ elif modulo == "Panel de Vista previa":
                         df_c_base[col_def] = val_def
 
                 df_c_base = df_c_base.reset_index(drop=True)
+                df_c_base["AÑO"] = df_c_base["AÑO"].fillna(str(anio_sel)).astype(str)
                 df_c_base["PROVEEDOR"] = df_c_base["PROVEEDOR"].apply(_normalizar_nombre_proveedor)
                 df_c_base["RUBRO"] = df_c_base["RUBRO"].fillna("Insumos menores").astype(str)
                 df_c_base["ESTADO PAGO"] = df_c_base["ESTADO PAGO"].fillna("Pendiente").astype(str)
@@ -2057,6 +2118,7 @@ elif modulo == "Panel de Vista previa":
                         use_container_width=True,
                         hide_index=True,
                         column_config={
+                            "AÑO": st.column_config.TextColumn("AÑO"),
                             "OP": st.column_config.SelectboxColumn("OP", options=CENTROS_COSTO, required=True),
                             "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_actuales, required=True),
                             "ESTADO PAGO": st.column_config.SelectboxColumn("ESTADO PAGO", options=ESTADOS_PAGO),
@@ -2101,6 +2163,7 @@ elif modulo == "Panel de Vista previa":
                                 rubros_actuales,
                                 op_def=str(paquete_c.get("op") or "ACP"),
                                 sem_def=str(paquete_c.get("sem") or "0"),
+                                anio_def=str(paquete_c.get("anio") or anio_sel),
                             )
                             if filas_bd_c:
                                 guardar_presupuesto_filas(filas_bd_c)
@@ -2116,6 +2179,7 @@ elif modulo == "Panel de Vista previa":
                             filtro_op=str(paquete_c.get("op") or "Todos"),
                             filtro_prov=sel_prov_c,
                             filtro_rubro=sel_rub_c,
+                            filtro_anio=str(paquete_c.get("anio") or anio_sel),
                         )
                         st.download_button(
                             "Exportar cerrado (.xlsx)",
@@ -2139,13 +2203,13 @@ elif modulo == "Panel de Vista previa":
             for p in reversed(paquetes):
                 c_txt, c_dl = st.columns([4, 1.5])
                 c_txt.markdown(
-                    f"**SEM {p['semana']} | {p['centro_costo']} | {p['proveedor']}** — {p['resumen']} "
+                    f"**{p.get('anio', '2026')} · SEM {p['semana']} | {p['centro_costo']} | {p['proveedor']}** — {p['resumen']} "
                     f"(`{p['cantidad_archivos']} archivo(s)`, `{_fmt_numero_excel(p['kb_originales'], 1)} KB → {_fmt_numero_excel(p['kb_comprimidos'], 1)} KB`)"
                 )
                 c_dl.download_button(
                     "Descargar .zip",
                     data=p["zip_bytes"],
-                    file_name=f"Evidencias_SEM{p['semana']}_{p['centro_costo']}_{p['id_paquete']}.zip",
+                    file_name=f"Evidencias_{p.get('anio', '2026')}_SEM{p['semana']}_{p['centro_costo']}_{p['id_paquete']}.zip",
                     mime="application/zip",
                     key=f"dl_zip_{p['id_paquete']}",
                     use_container_width=True,
