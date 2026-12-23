@@ -254,15 +254,6 @@ def _separar_factura_y_observacion(valor_fac: str) -> tuple[str, str]:
     return "", txt
 
 
-def _formato_variacion_precio(precio_actual: float, precio_anterior: float) -> str:
-    if precio_anterior <= 0 or precio_actual <= 0:
-        return "Sin base"
-    diff = precio_actual - precio_anterior
-    pct = (diff / precio_anterior) * 100.0
-    signo = "+" if diff >= 0 else "-"
-    return f"({signo}S/ {_fmt_numero_excel(abs(diff), 2)} | {signo}{_fmt_numero_excel(abs(pct), 1)}%)"
-
-
 def _hash_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()[:16]
 
@@ -1104,7 +1095,7 @@ elif modulo == "Presupuestos":
         cant_p = r3.number_input("Cantidad", min_value=0.0, value=1.0, step=0.5, format="%.2f", key="cant_pres")
         prec_def = round(float((memoria_pred.get(ins_p) or {}).get("ultimo_precio") or 0.0), 2)
         prec_p = r4.number_input("Precio", min_value=0.0, value=prec_def, step=0.1, format="%.2f", key="prec_pres")
-        rub_p = r5.selectbox("Rubro", rubros_actuales, key="rub_pres")
+        rub_p = r5.selectbox("Rubros", rubros_actuales, key="rub_pres")
         if st.button("Añadir ítem al presupuesto", type="primary") and ins_p:
             tot_p = round(cant_p * prec_p, 2)
             st.session_state.cola_nuevos_presupuesto.append({
