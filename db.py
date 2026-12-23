@@ -17,6 +17,7 @@ PROVEEDORES_MAESTROS = [
     "GLORIA",
     "ALICORP",
     "SAN FERNANDO",
+    "SANTA ISABEL",
 ]
 
 CENTROS_COSTO = [
@@ -51,36 +52,69 @@ ESTADOS_PAGO = [
     "Observado",
 ]
 
-RUBROS_EERR_BASE = {
+# ÚNICOS 23 RUBROS OFICIALES (reemplaza por completo los anteriores)
+RUBROS_EERR_BASE: dict[str, str] = {
+    "Abarrotes": "Costo de ventas - Materia prima",
+    "Arroz": "Costo de ventas - Materia prima",
+    "Azúcar": "Costo de ventas - Materia prima",
+    "Aceite": "Costo de ventas - Materia prima",
     "Verduras": "Costo de ventas - Materia prima",
     "Frutas": "Costo de ventas - Materia prima",
-    "Tubérculos": "Costo de ventas - Materia prima",
-    "Carnes": "Costo de ventas - Materia prima",
-    "Aves": "Costo de ventas - Materia prima",
-    "Pescados y mariscos": "Costo de ventas - Materia prima",
-    "Huevos": "Costo de ventas - Materia prima",
-    "Lácteos": "Costo de ventas - Materia prima",
-    "Abarrotes": "Costo de ventas - Materia prima",
-    "Insumos menores": "Costo de ventas - Materia prima",
-    "Gas": "Costo de ventas - Servicios / Combustible",
-    "Gas de cocina": "Costo de ventas - Servicios / Combustible",
-    "Gastos logísticos": "Gastos operativos - Logística",
-    "Limpieza": "Costo de ventas - Suministros",
     "Descartables": "Costo de ventas - Suministros",
-    "Mantenimiento": "Gastos operativos - Mantenimiento",
-    "SSOMA": "Gastos operativos - Seguridad",
+    "Limpieza": "Costo de ventas - Suministros",
+    "Insumos menores": "Costo de ventas - Materia prima",
+    "Fideos": "Costo de ventas - Materia prima",
+    "Gas": "Costo de ventas - Servicios / Combustible",
+    "EPPS": "Gastos operativos - Seguridad",
+    "Gastos logisticos": "Gastos operativos - Logística",
+    "Embutidos": "Costo de ventas - Materia prima",
+    "Panaderia": "Costo de ventas - Materia prima",
+    "Menestras": "Costo de ventas - Materia prima",
+    "Cárnicos aves": "Costo de ventas - Materia prima",
+    "Cárnicos Res": "Costo de ventas - Materia prima",
+    "Cárnicos Cerdo": "Costo de ventas - Materia prima",
+    "Pescado": "Costo de ventas - Materia prima",
+    "Huevos": "Costo de ventas - Materia prima",
+    "Kiosco": "Costo de ventas - Materia prima",
+    "Lacteos": "Costo de ventas - Materia prima",
 }
 
+REGLAS_RUBRO_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
+    ("EPPS", ("guante", "toca", "cofia", "mascarilla", "mandil", "epp", "botas de seguridad", "casco")),
+    ("Gastos logisticos", ("flete", "cochera", "estiba", "transporte", "pasaje", "peaje", "carga", "envio", "envío")),
+    ("Gas", ("balon de gas", "balón de gas", "gas licuado", "glp", "gas 10kg", "gas 45kg")),
+    ("Limpieza", ("lejia", "lejía", "cloro", "detergente", "lavavajilla", "esponja", "carmelita", "limpia todo", "limpiatodo", "limpia vidrios", "limpiavidrios", "desinfectante", "escoba", "trapeador", "ambientador", "jabon liquido", "jabón líquido")),
+    ("Descartables", ("botella", "taper", "tupper", "envase", "bolsa", "ziploc", "film", "stretch", "servilleta", "vaso descartable", "plato descartable", "cubierto", "sorbete")),
+    ("Arroz", ("arroz",)),
+    ("Azúcar", ("azucar", "azúcar", "rubia", "blanca", "impalpable")),
+    ("Aceite", ("aceite",)),
+    ("Fideos", ("fideo", "tallarin", "tallarín", "espagueti", "spaghetti", "codito", "canuto", "tornillo", "cabello de angel", "lasagna", "lasaña")),
+    ("Menestras", ("lenteja", "frejol", "frijol", "garbanzo", "arveja", "pallares", "trigo moron", "trigo morón", "quinua", "habas", "soya")),
+    ("Panaderia", ("pan", "harina", "levadura", "bizcocho", "tostada", "queque", "molde", "yema de panaderia", "panaderia", "panadería")),
+    ("Embutidos", ("hot dog", "hotdog", "chorizo", "jamon", "jamón", "jamonada", "salchicha", "tocino", "mortadela", "cabano", "frankfurter")),
+    ("Cárnicos aves", ("pollo", "gallina", "pavo", "alita", "pechuga", "pierna de pollo", "menudencia", "higado de pollo", "hígado de pollo")),
+    ("Cárnicos Res", ("res", "carne de res", "bisteck", "lomo", "falda", "asado", "molida de res", "mondongo", "churrasco", "costilla de res")),
+    ("Cárnicos Cerdo", ("cerdo", "chancho", "chuleta", "panceta", "bondiola", "costilla de cerdo", "lomo de cerdo", "pierna de cerdo")),
+    ("Pescado", ("pescado", "tilapia", "marisco", "camaron", "camarón", "langostino", "pota", "calamar", "concha", "bonito", "jurel", "caballa", "salmon", "salmón", "trucha")),
+    ("Huevos", ("huevo", "jaba")),
+    ("Lacteos", ("leche", "queso", "mantequilla", "yogurt", "yogur", "crema de leche", "natilla", "manjar")),
+    ("Insumos menores", ("ketchup", "mayonesa", "mostaza", "sustancia", "sazonador", "aji", "ají", "comino", "pimienta", "vinagre", "sillao", "caldo", "concentrado", "cerveza")),
+    ("Kiosco", ("helado", "galleta", "gaseosa", "refresco", "caramelo", "chocolate", "wafer", "snack", "chicle", "jugo")),
+    ("Frutas", ("platano", "plátano", "manzana", "naranja", "mandarina", "papaya", "piña", "pina", "uva", "fresa", "mango", "sandia", "sandía", "melon", "melón", "pera", "durazno", "limon", "limón", "palta")),
+    ("Verduras", ("cebolla", "tomate", "papa", "zanahoria", "lechuga", "culantro", "perejil", "zapallo", "apio", "poro", "beterraga", "brocoli", "brócoli", "coliflor", "espinaca", "vainita", "choclo", "rocoto", "pepino", "nabo", "repollo")),
+    ("Abarrotes", ("sal", "atun", "atún", "gelatina", "conserva", "maicena", "fecula", "fécula", "coco rallado", "esencia", "levadura seca", "polvo de hornear")),
+]
+
 CATALOGO_BASE = [
-    {"insumo": "Arroz superior", "unidad": "saco 50kg", "rubro": "Insumos menores", "ultimo_precio": 165.0, "ultimo_proveedor": "MAKRO TRUX"},
-    {"insumo": "Aceite vegetal", "unidad": "bidon 20L", "rubro": "Insumos menores", "ultimo_precio": 138.0, "ultimo_proveedor": "MAKRO TRUX"},
-    {"insumo": "Azúcar rubia", "unidad": "saco 50kg", "rubro": "Insumos menores", "ultimo_precio": 142.0, "ultimo_proveedor": "MAKRO TRUX"},
-    {"insumo": "Papa blanca", "unidad": "kg", "rubro": "Tubérculos", "ultimo_precio": 2.4, "ultimo_proveedor": "SHUGUR"},
+    {"insumo": "Arroz superior", "unidad": "saco 50kg", "rubro": "Arroz", "ultimo_precio": 165.0, "ultimo_proveedor": "MAKRO TRUX"},
+    {"insumo": "Aceite vegetal", "unidad": "bidon 20L", "rubro": "Aceite", "ultimo_precio": 138.0, "ultimo_proveedor": "MAKRO TRUX"},
+    {"insumo": "Azúcar rubia", "unidad": "saco 50kg", "rubro": "Azúcar", "ultimo_precio": 142.0, "ultimo_proveedor": "MAKRO TRUX"},
+    {"insumo": "Papa blanca", "unidad": "kg", "rubro": "Verduras", "ultimo_precio": 2.4, "ultimo_proveedor": "SHUGUR"},
     {"insumo": "Cebolla roja", "unidad": "kg", "rubro": "Verduras", "ultimo_precio": 2.8, "ultimo_proveedor": "SHUGUR"},
     {"insumo": "Tomate italiano", "unidad": "kg", "rubro": "Verduras", "ultimo_precio": 3.2, "ultimo_proveedor": "SHUGUR"},
-    {"insumo": "Pollo entero", "unidad": "kg", "rubro": "Aves", "ultimo_precio": 9.8, "ultimo_proveedor": "SAN FERNANDO"},
+    {"insumo": "Pollo entero", "unidad": "kg", "rubro": "Cárnicos aves", "ultimo_precio": 9.8, "ultimo_proveedor": "SAN FERNANDO"},
     {"insumo": "Huevo rosado", "unidad": "jaba 30und", "rubro": "Huevos", "ultimo_precio": 15.5, "ultimo_proveedor": "YUGOCORP"},
-    {"insumo": "Balón de gas 10kg", "unidad": "und", "rubro": "Gas de cocina", "ultimo_precio": 48.0, "ultimo_proveedor": "MAKRO TRUX"},
+    {"insumo": "Balón de gas 10kg", "unidad": "und", "rubro": "Gas", "ultimo_precio": 48.0, "ultimo_proveedor": "MAKRO TRUX"},
 ]
 
 
@@ -127,6 +161,41 @@ def _normalizar_anio(valor: Any, defecto: str = "2026") -> str:
 
 def _normalizar_nombre_operacion(nombre: Any) -> str:
     return re.sub(r"\s+", " ", str(nombre or "").strip().upper())
+
+
+def _normalizar_texto_match(texto: Any) -> str:
+    s = str(texto or "").lower().strip()
+    s = (
+        s.replace("á", "a")
+        .replace("é", "e")
+        .replace("í", "i")
+        .replace("ó", "o")
+        .replace("ú", "u")
+    )
+    return re.sub(r"\s+", " ", s)
+
+
+def predecir_rubro_insumo(insumo: Any, proveedor: Any = "") -> tuple[str, str, float]:
+    """
+    Devuelve (rubro_sugerido, motivo_prediccion, confianza_0_a_1).
+    Si ya es uno de los 23 rubros oficiales no se marca como predicción externa.
+    """
+    prov_norm = _normalizar_texto_match(proveedor)
+    ins_norm = _normalizar_texto_match(insumo)
+
+    if "santa isabel" in prov_norm:
+        return ("Panaderia", "Proveedor SANTA ISABEL → Panaderia", 0.96)
+
+    for rubro, palabras in REGLAS_RUBRO_KEYWORDS:
+        for kw in palabras:
+            kw_norm = _normalizar_texto_match(kw)
+            if kw_norm and re.search(rf"\b{re.escape(kw_norm)}\b", ins_norm) or (kw_norm in ins_norm and len(kw_norm) >= 5):
+                return (rubro, f"Coincidencia '{kw}' → {rubro}", 0.88)
+
+    if any(k in ins_norm for k in ("gaseosa", "refresco", "bebida")) and "kiosco" in prov_norm:
+        return ("Kiosco", "Bebida en proveedor Kiosco → Kiosco", 0.82)
+
+    return ("Insumos menores", "Predicción por defecto → Insumos menores", 0.45)
 
 
 def _asegurar_columnas_presupuestos(cur) -> None:
@@ -272,12 +341,14 @@ def inicializar_bd() -> None:
                     """,
                     (_normalizar_nombre_operacion(op),),
                 )
+            # Reemplaza rubros antiguos por los 23 rubros oficiales
+            cur.execute("DELETE FROM rubros_eerr;")
             for rub, eerr in RUBROS_EERR_BASE.items():
                 cur.execute(
                     """
                     INSERT INTO rubros_eerr (rubro, eerr)
                     VALUES (%s, %s)
-                    ON CONFLICT (rubro) DO NOTHING
+                    ON CONFLICT (rubro) DO UPDATE SET eerr = EXCLUDED.eerr
                     """,
                     (rub, eerr),
                 )
@@ -303,10 +374,10 @@ def inicializar_bd() -> None:
 
 
 def _asegurar_inicializado() -> None:
-    if not st.session_state.get("_bd_inicializada_v4"):
+    if not st.session_state.get("_bd_inicializada_rubros_v1"):
         try:
             inicializar_bd()
-            st.session_state["_bd_inicializada_v4"] = True
+            st.session_state["_bd_inicializada_rubros_v1"] = True
         except Exception:
             pass
 
@@ -423,48 +494,15 @@ def obtener_eerr(rubro: str) -> str:
 
 
 def obtener_rubros_actuales() -> list[str]:
-    rubros = list(RUBROS_EERR_BASE.keys())
-    try:
-        _asegurar_inicializado()
-        with get_conn() as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT rubro FROM rubros_eerr ORDER BY rubro")
-                for (r,) in cur.fetchall():
-                    if r and r not in rubros:
-                        rubros.append(str(r))
-    except Exception:
-        pass
-    for r in st.session_state.get("rubros_creados_sesion") or []:
-        if r and r not in rubros:
-            rubros.append(r)
-    return rubros
+    # Estricto: solo los 23 rubros oficiales solicitados
+    return list(RUBROS_EERR_BASE.keys())
 
 
 def registrar_nuevo_rubro(nombre: str, eerr: str = "Costo de ventas - Materia prima") -> str:
     limpio = str(nombre or "").strip()
-    if not limpio:
-        return ""
-    eerr_limpio = str(eerr or "Costo de ventas - Materia prima").strip()
-    sesion_rub = st.session_state.setdefault("rubros_creados_sesion", [])
-    if limpio not in sesion_rub:
-        sesion_rub.append(limpio)
-    st.session_state.setdefault("rubros_eerr_sesion", {})[limpio] = eerr_limpio
-    try:
-        _asegurar_inicializado()
-        with get_conn() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    INSERT INTO rubros_eerr (rubro, eerr)
-                    VALUES (%s, %s)
-                    ON CONFLICT (rubro) DO UPDATE SET eerr = EXCLUDED.eerr
-                    """,
-                    (limpio, eerr_limpio),
-                )
-            conn.commit()
-    except Exception:
-        pass
-    return limpio
+    if limpio in RUBROS_EERR_BASE:
+        return limpio
+    return "Insumos menores"
 
 
 def registrar_proveedor_en_sesion(nombre: str, es_verdura: bool = False) -> str:
@@ -545,10 +583,12 @@ def obtener_catalogo() -> list[dict[str, Any]]:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 cur.execute("SELECT insumo, unidad, rubro, ultimo_precio, ultimo_proveedor FROM catalogo_insumos ORDER BY insumo")
                 for row in cur.fetchall():
+                    rub_raw = str(row["rubro"] or "").strip()
+                    rub_val = rub_raw if rub_raw in RUBROS_EERR_BASE else predecir_rubro_insumo(row["insumo"], row["ultimo_proveedor"])[0]
                     entry = {
                         "insumo": str(row["insumo"]),
                         "unidad": str(row["unidad"] or "und"),
-                        "rubro": str(row["rubro"] or "Insumos menores"),
+                        "rubro": rub_val,
                         "ultimo_precio": float(row["ultimo_precio"] or 0.0),
                         "ultimo_proveedor": str(row["ultimo_proveedor"] or ""),
                     }
@@ -586,9 +626,11 @@ def obtener_memoria_predictiva() -> dict[str, dict[str, Any]]:
                 )
                 for r in cur.fetchall():
                     ins = str(r["insumo"]).strip()
+                    rub_raw = str(r["rubro"] or "").strip()
+                    rub_val = rub_raw if rub_raw in RUBROS_EERR_BASE else predecir_rubro_insumo(ins, r["proveedor"])[0]
                     mem[ins] = {
                         "unidad": str(r["unidad"] or mem.get(ins, {}).get("unidad") or "und"),
-                        "rubro": str(r["rubro"] or mem.get(ins, {}).get("rubro") or "Insumos menores"),
+                        "rubro": rub_val,
                         "ultimo_precio": float(r["precio"] or mem.get(ins, {}).get("ultimo_precio") or 0.0),
                         "ultimo_proveedor": str(r["proveedor"] or mem.get(ins, {}).get("ultimo_proveedor") or ""),
                     }
@@ -645,6 +687,7 @@ def guardar_orden_pedido(
                 und_i = str(it.get("unidad") or "und").strip() or "und"
                 cant_i = float(it.get("cantidad") or 0.0)
                 obs_i = str(it.get("observaciones") or "").strip()
+                rub_pred = predecir_rubro_insumo(ins, prov_i)[0]
 
                 cur.execute(
                     """
@@ -664,9 +707,9 @@ def guardar_orden_pedido(
                             numero_factura, centro_costo, rubro, proveedor, insumo,
                             unidad, cantidad, precio, descuento, total, documentos_respaldo
                         )
-                        VALUES (%s, %s, %s, 'Pendiente', '', '', %s, 'Insumos menores', %s, %s, %s, %s, 0, 0, 0, %s)
+                        VALUES (%s, %s, %s, 'Pendiente', '', '', %s, %s, %s, %s, %s, %s, 0, 0, 0, %s)
                         """,
-                        (anio_val, sem_val, fecha_val, op_val, prov_i, ins, und_i, cant_i, f"Orden {codigo} | {obs_i}".strip(" |")),
+                        (anio_val, sem_val, fecha_val, op_val, rub_pred, prov_i, ins, und_i, cant_i, f"Orden {codigo} | {obs_i}".strip(" |")),
                     )
         conn.commit()
     return codigo
@@ -775,8 +818,9 @@ def guardar_presupuesto_filas(filas: list[dict[str, Any]], anio_def: str = "2026
                 anio_val = _normalizar_anio(f.get("anio") or f.get("AÑO") or anio_fallback) or "2026"
                 sem_val = normalizar_semana(f.get("semana_abastece") or f.get("SEM")) or "0"
                 op_val = _normalizar_nombre_operacion(f.get("centro_costo") or f.get("OP") or "ACP") or "ACP"
-                rub_val = _safe_str(f.get("rubro") or f.get("RUBRO"), "Insumos menores") or "Insumos menores"
                 prov_val = _safe_str(f.get("proveedor") or f.get("PROVEEDOR"), "SIN PROVEEDOR") or "SIN PROVEEDOR"
+                rub_raw = _safe_str(f.get("rubro") or f.get("RUBRO"), "")
+                rub_val = rub_raw if rub_raw in RUBROS_EERR_BASE else predecir_rubro_insumo(ins, prov_val)[0]
                 und_val = _safe_str(f.get("unidad") or f.get("UM") or f.get("UNIDAD"), "und") or "und"
                 cant_val = max(0.0, _safe_float(f.get("cantidad") if "cantidad" in f else f.get("CANT"), 0.0))
                 prec_val = max(0.0, _safe_float(f.get("precio") if "precio" in f else f.get("PRECIO"), 0.0))
