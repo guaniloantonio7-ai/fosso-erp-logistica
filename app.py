@@ -96,6 +96,12 @@ RUBROS_EXONERADOS_IGV = {"verduras", "frutas", "tuberculos", "tubérculos"}
 ANIOS_BASE = ["2025", "2026", "2027", "2028"]
 
 
+def _limpiar_evidencias_sesion() -> None:
+    st.session_state["evidencias_sesion_cache"] = {k: [] for k, _ in TIPOS_EVIDENCIA}
+    for k_up in ["ev_factura", "ev_boleta", "ev_detraccion", "ev_guia", "ev_cotizacion", "ev_voucher"]:
+        st.session_state.pop(k_up, None)
+
+
 def _rubros_oficiales_lista() -> list[str]:
     return list(RUBROS_OFICIALES)
 
@@ -1224,6 +1230,7 @@ elif modulo == "Presupuestos":
                 _borrar_borrador_presupuesto_disco()
                 st.session_state.items_presupuesto = []
                 st.session_state["filas_calc_pres_actual"] = []
+                _limpiar_evidencias_sesion()
                 if EDITOR_PRES_KEY in st.session_state:
                     del st.session_state[EDITOR_PRES_KEY]
                 st.rerun()
@@ -1327,6 +1334,7 @@ elif modulo == "Presupuestos":
                 st.session_state.aviso_importacion_pres = ""
                 st.session_state["filas_calc_pres_actual"] = []
                 st.session_state.pop("paquete_descargas_pres", None)
+                _limpiar_evidencias_sesion()
                 if EDITOR_PRES_KEY in st.session_state:
                     del st.session_state[EDITOR_PRES_KEY]
                 _borrar_borrador_presupuesto_disco()
@@ -1403,12 +1411,22 @@ elif modulo == "Presupuestos":
             for k, v in mapa_ev.items()
         }
         if any(ev_upload_actual.values()):
-            st.session_state["evidencias_sesion_cache"] = _fusionar_evidencias_dicts(st.session_state.get("evidencias_sesion_cache") or {}, ev_upload_actual)
-        evidencias_dict = st.session_state.get("evidencias_sesion_cache") or ev_upload_actual
+            st.session_state["evidencias_sesion_cache"] = _fusionar_evidencias_dicts(
+                st.session_state.get("evidencias_sesion_cache") or {}, ev_upload_actual
+            )
+            evidencias_dict = st.session_state["evidencias_sesion_cache"]
+        else:
+            evidencias_dict = {k: [] for k, _ in TIPOS_EVIDENCIA}
+            st.session_state["evidencias_sesion_cache"] = evidencias_dict
+
         total_ev_adj = sum(len(v) for v in evidencias_dict.values())
         resumen_ev_actual = _construir_resumen_evidencias(evidencias_dict)
         if total_ev_adj > 0:
-            st.caption(f"Adjuntos listos ({total_ev_adj}): {resumen_ev_actual}")
+            col_ev_txt, col_ev_btn = st.columns([4.5, 1.2])
+            col_ev_txt.caption(f"Adjuntos listos ({total_ev_adj}): {resumen_ev_actual}")
+            if col_ev_btn.button("Limpiar adjuntos", use_container_width=True, key="btn_limpiar_evidencias_pres"):
+                _limpiar_evidencias_sesion()
+                st.rerun()
 
         obs_pres = st.text_area("Observaciones de evidencia / orden", value=st.session_state.observaciones_presupuesto, key="txt_obs_pres")
         st.session_state.observaciones_presupuesto = obs_pres
@@ -1448,6 +1466,7 @@ elif modulo == "Presupuestos":
                 st.session_state.panel_importado_df = df_envio
                 if EDITOR_PANEL_KEY in st.session_state:
                     del st.session_state[EDITOR_PANEL_KEY]
+                _limpiar_evidencias_sesion()
                 st.session_state["historial_panel_vista_previa"] = [{"lote": lote_nombre, "anio": anio_lote, "fecha": str(date.today()), "sem": sem_lote, "op": op_lote, "filas": df_envio.to_dict("records")}]
                 st.session_state.mensaje_sap = f"Enviado a Panel de Vista previa: {lote_nombre}"
                 _ir_a_modulo("Panel de Vista previa")
@@ -1479,6 +1498,7 @@ elif modulo == "Panel de Vista previa":
             st.session_state["historial_panel_vista_previa"] = []
             st.session_state.items_presupuesto = []
             st.session_state["filas_calc_pres_actual"] = []
+            _limpiar_evidencias_sesion()
             _borrar_borrador_presupuesto_disco()
             st.rerun()
 
@@ -1592,6 +1612,7 @@ elif modulo == "Panel de Vista previa":
                     st.session_state.panel_importado_df = None
                     st.session_state.items_presupuesto = []
                     st.session_state["filas_calc_pres_actual"] = []
+                    _limpiar_evidencias_sesion()
                     _borrar_borrador_presupuesto_disco()
                     st.rerun()
 
