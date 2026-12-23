@@ -203,6 +203,19 @@ def _comprimir_evidencias_zip(evidencias_dict: dict, excel_bytes: bytes | None =
     return buf.getvalue()
 
 
+def _asegurar_columnas_fila_presupuesto(fila: dict) -> dict:
+    out = dict(fila or {})
+    ins = str(out.get("INSUMO") or "").strip()
+    prov = _normalizar_nombre_proveedor(out.get("PROVEEDOR") or "") or "SIN PROVEEDOR"
+    rub_ok, pred_txt = _mapear_rubro_oficial(out.get("RUBRO", ""), insumo=ins, proveedor=prov)
+    out["PROVEEDOR"] = prov
+    out["RUBRO"] = rub_ok
+    out["EERR"] = obtener_eerr(rub_ok)
+    if "PREDICCION_RUBRO" not in out or out["PREDICCION_RUBRO"] is None:
+        out["PREDICCION_RUBRO"] = pred_txt
+    return out
+
+
 def _guardar_borrador_presupuesto_disco(filas: list[dict], meta: dict | None = None) -> None:
     try:
         os.makedirs(CARPETA_BORRADORES_LOCAL, exist_ok=True)
@@ -223,11 +236,7 @@ def _cargar_borrador_presupuesto_disco() -> dict | None:
         with open(RUTA_BORRADOR_PRES, "r", encoding="utf-8") as f:
             data = json.load(f)
         if isinstance(data, dict) and isinstance(data.get("filas"), list):
-            for fila in data["filas"]:
-                if isinstance(fila, dict):
-                    rub_ok, _ = _mapear_rubro_oficial(fila.get("RUBRO", ""), fila.get("INSUMO", ""), fila.get("PROVEEDOR", ""))
-                    fila["RUBRO"] = rub_ok
-                    fila["EERR"] = obtener_eerr(rub_ok)
+            data["filas"] = [_asegurar_columnas_fila_presupuesto(fila) for fila in data["filas"] if isinstance(fila, dict)]
             return data
     except Exception:
         return None
@@ -512,7 +521,7 @@ with st.sidebar:
 
 modulo = st.session_state.modulo_activo
 operaciones_actuales = get_operaciones_cached()
-rubros_actuales = obtener_rubros_actuales()  # ÚNICAMENTE los 23 rubros oficiales
+rubros_actuales = obtener_rubros_actuales()
 memoria_pred = get_memoria_cached()
 
 st.markdown(
@@ -616,7 +625,8 @@ elif modulo == "Presupuestos":
 
         st.subheader("4. Vista previa editable")
         if st.session_state.items_presupuesto:
-            df_base = pd.DataFrame(st.session_state.items_presupuesto)
+            filas_norm = [_asegurar_columnas_fila_presupuesto(f) for f in st.session_state.items_presupuesto if isinstance(f, dict)]
+            df_base = pd.DataFrame(filas_norm)
             df_edit = st.data_editor(
                 df_base,
                 num_rows="dynamic",
@@ -633,30 +643,50 @@ elif modulo == "Presupuestos":
             df_work = df_edit.copy()
             if "Eliminar" in df_work.columns:
                 df_work = df_work[~df_work["Eliminar"].fillna(False).astype(bool)]
-            df_work = df_work[df_work["INSUMO"].fillna("").astype(str).str.strip() != ""].copy()
+            if "INSUMO" in df_work.columns:
+                df_work = df_work[df_work["INSUMO"].fillna("").astype(str).str.strip() != ""].copy()
+
             if not df_work.empty:
-                cant_s = pd.to_numeric(df_work["CANTIDAD"], errors="coerce").fillna(0.0).round(2)
-                prec_s = pd.to_numeric(df_work["PRECIO"], errors="coerce").fillna(0.0).round(2)
-                desc_s = pd.to_numeric(df_work["DESCUENTO"], errors="coerce").fillna(0.0).round(2)
+                cant_s = pd.to_numeric(df_work.get("CANTIDAD", 0.0), errors="coerce").fillna(0.0).round(2)
+                prec_s = pd.to_numeric(df_work.get("PRECIO", 0.0), errors="coerce").fillna(0.0).round(2)
+                desc_s = pd.to_numeric(df_work.get("DESCUENTO", 0.0), errors="coerce").fillna(0.0).round(2)
                 tot_s = ((cant_s * prec_s) - desc_s).round(2)
-                rub_s = df_work["RUBRO"].map(lambda x: _mapear_rubro_oficial(x)[0])
+                rub_s = df_work.get("RUBRO", pd.Series(["Insumos menores"] * len(df_work), index=df_work.index)).map(lambda x: _mapear_rubro_oficial(x)[0])
                 df_work["RUBRO"] = rub_s
                 df_work["TOTAL"] = tot_s
                 df_work["COSTO SIN IGV"] = [_calcular_sin_igv(t, r) for t, r in zip(tot_s, rub_s)]
                 df_work["EERR"] = rub_s.map(obtener_eerr)
 
-                df_pred = df_work[df_work["PREDICCION_RUBRO"].fillna("").astype(str).str.strip() != ""]
+                # Blindaje contra KeyError si la columna no existe en el editor o borrador
+                if "PREDICCION_RUBRO" not in df_work.columns:
+                    df_work["PREDICCION_RUBRO"] = [
+                        _mapear_rubro_oficial(r, ins, p)[1]
+                        for r, ins, p in zip(
+                            df_work.get("RUBRO", [""] * len(df_work)),
+                            df_work.get("INSUMO", [""] * len(df_work)),
+                            df_work.get("PROVEEDOR", [""] * len(df_work)),
+                        )
+                    ]
+                else:
+                    df_work["PREDICCION_RUBRO"] = df_work["PREDICCION_RUBRO"].fillna("").astype(str)
+
+                df_pred = df_work[df_work["PREDICCION_RUBRO"].str.strip() != ""]
                 if not df_pred.empty:
+                    cols_pred = [c for c in ["PROVEEDOR", "INSUMO", "RUBRO", "PREDICCION_RUBRO"] if c in df_pred.columns]
                     st.caption(f"Sugerencias de rubro en gris suave ({len(df_pred)} fila(s)):")
                     st.dataframe(
-                        df_pred[["PROVEEDOR", "INSUMO", "RUBRO", "PREDICCION_RUBRO"]].style.apply(
-                            lambda row: ["color: #6b7280; background-color: #f3f4f6; font-style: italic;" for _ in row.index], axis=1
+                        df_pred[cols_pred].style.apply(
+                            lambda row: ["color: #6b7280; background-color: #f3f4f6; font-style: italic;" for _ in row.index],
+                            axis=1,
                         ),
                         use_container_width=True,
                         hide_index=True,
                     )
 
-                st.session_state.filas_calc_pres_actual = [{k: v for k, v in rec.items() if k != "PREDICCION_RUBRO"} for rec in df_work.to_dict("records")]
+                st.session_state.filas_calc_pres_actual = [
+                    {k: v for k, v in rec.items() if k != "PREDICCION_RUBRO"}
+                    for rec in df_work.to_dict("records")
+                ]
 
         filas_calc = st.session_state.filas_calc_pres_actual
         if filas_calc and st.button("Enviar a Panel de Vista previa", type="primary", use_container_width=True):
