@@ -1273,7 +1273,7 @@ elif modulo == "Presupuestos":
             if EDITOR_PRES_KEY in st.session_state:
                 del st.session_state[EDITOR_PRES_KEY]
 
-        st.subheader("Vista previa de Presupuesto (edición fluida)")
+        st.subheader("4. Presupuesto")
         col_vp_titulo, col_vp_btn = st.columns([4, 1.4])
         with col_vp_btn:
             if st.button("Limpiar vista previa", use_container_width=True, key="btn_limpiar_vp_pres"):
@@ -1363,7 +1363,7 @@ elif modulo == "Presupuestos":
         filas_calc = st.session_state.get("filas_calc_pres_actual") or st.session_state.get("items_presupuesto") or []
 
         st.divider()
-        st.subheader("4. Adjuntar evidencias de orden")
+        st.subheader("5. Documentación de pedido")
         e1, e2, e3 = st.columns(3)
         tipos_up = ["pdf", "png", "jpg", "jpeg", "xlsx", "xls"]
         with e1:
