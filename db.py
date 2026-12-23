@@ -214,7 +214,12 @@ def _asegurar_columnas_presupuestos(cur) -> set[str]:
     columnas_existentes: set[str] = set()
     if _es_postgres():
         for col, tipo in COLUMNAS_PRESUPUESTO_ESPERADAS:
-            cur.execute(f"ALTER TABLE presupuestos ADD COLUMN IF NOT EXISTS {col} {tipo}")
+            cur.execute("SAVEPOINT sp_add_col")
+            try:
+                cur.execute(f"ALTER TABLE presupuestos ADD COLUMN IF NOT EXISTS {col} {tipo}")
+                cur.execute("RELEASE SAVEPOINT sp_add_col")
+            except Exception:
+                cur.execute("ROLLBACK TO SAVEPOINT sp_add_col")
         cur.execute(
             """
             SELECT column_name
@@ -232,6 +237,22 @@ def _asegurar_columnas_presupuestos(cur) -> set[str]:
         cur.execute("PRAGMA table_info(presupuestos)")
         columnas_existentes = {str(r[1]) for r in cur.fetchall()}
     return columnas_existentes
+
+
+def _obtener_columnas_not_null_postgres(cur) -> set[str]:
+    if not _es_postgres():
+        return set()
+    cur.execute(
+        """
+        SELECT column_name
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'presupuestos'
+          AND is_nullable = 'NO'
+          AND column_default IS NULL
+        """
+    )
+    return {str(r[0]) for r in cur.fetchall()}
 
 
 def inicializar_bd() -> None:
@@ -656,8 +677,9 @@ def guardar_presupuesto_filas(
 ) -> int:
     """
     Guarda filas de presupuesto en la BD garantizando que existan las columnas
-    esperadas, evitando cadenas vacías en fechas y reemplazando el lote previo
-    de cada (centro_costo, semana_abastece) cuando `reemplazar_semana_op=True`.
+    esperadas, evitando cadenas vacías en fechas, protegiendo columnas NOT NULL
+    y reemplazando el lote previo de cada (centro_costo, semana_abastece)
+    cuando `reemplazar_semana_op=True`.
     """
     if not filas:
         return 0
@@ -712,6 +734,16 @@ def guardar_presupuesto_filas(
     try:
         cur = conn.cursor()
         cols_bd = _asegurar_columnas_presupuestos(cur)
+        not_null_sin_default = _obtener_columnas_not_null_postgres(cur)
+
+        if _es_postgres() and "fecha_pago" in cols_bd:
+            cur.execute("SAVEPOINT sp_drop_notnull")
+            try:
+                cur.execute("ALTER TABLE presupuestos ALTER COLUMN fecha_pago DROP NOT NULL;")
+                cur.execute("RELEASE SAVEPOINT sp_drop_notnull")
+                not_null_sin_default.discard("fecha_pago")
+            except Exception:
+                cur.execute("ROLLBACK TO SAVEPOINT sp_drop_notnull")
 
         if reemplazar_semana_op and {"centro_costo", "semana_abastece"}.issubset(cols_bd):
             for op_k, sem_k in pares_a_reemplazar:
@@ -725,7 +757,22 @@ def guardar_presupuesto_filas(
         sql_insert = _sql(
             f"INSERT INTO presupuestos ({', '.join(cols_insert)}) VALUES ({placeholders})"
         )
-        valores = [tuple(reg.get(col) for col in cols_insert) for reg in registros]
+
+        valores: list[tuple[Any, ...]] = []
+        for reg in registros:
+            fila_vals = []
+            for col in cols_insert:
+                val = reg.get(col)
+                if val is None and col in not_null_sin_default:
+                    if col == "fecha_pago":
+                        val = reg.get("fecha_pedido") or date.today().strftime("%Y-%m-%d")
+                    elif col in {"cantidad", "precio", "descuento", "total"}:
+                        val = 0.0
+                    else:
+                        val = ""
+                fila_vals.append(val)
+            valores.append(tuple(fila_vals))
+
         cur.executemany(sql_insert, valores)
         conn.commit()
     finally:
