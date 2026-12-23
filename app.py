@@ -17,7 +17,6 @@ from db import (
     RUBROS_OFICIALES,
     PROVEEDORES_MAESTROS,
     CENTROS_COSTO,
-    METODOS_PAGO,
     ESTADOS_PAGO,
     normalizar_semana,
     obtener_eerr,
@@ -36,6 +35,14 @@ from db import (
 )
 from ia_factura import analizar_factura_con_ia
 from exportadores import EXCEL_MIME
+
+METODOS_PAGO_FOSSO = [
+    "tarjeta Sr Milagros",
+    "telecrédito",
+    "Caja chica",
+    "Caja pilar",
+    "Otros metodos",
+]
 
 
 def obtener_operaciones_actuales() -> list[str]:
@@ -889,7 +896,7 @@ def _exportar_presupuesto_excel_formato_imagen2(
 
     anchos_pres = {
         1: 9, 2: 8, 3: 11, 4: 22, 5: 22, 6: 36, 7: 10, 8: 12,
-        9: 18, 10: 14, 11: 14, 12: 16, 13: 20, 14: 16, 15: 16, 16: 30,
+        9: 18, 10: 14, 11: 14, 12: 16, 13: 20, 14: 16, 15: 18, 16: 30,
     }
     for col_idx, w in anchos_pres.items():
         ws.column_dimensions[get_column_letter(col_idx)].width = w
@@ -1196,7 +1203,7 @@ elif modulo == "Presupuestos":
         centro_costo_p = p4.selectbox("OP / Centro de costo", operaciones_actuales, key="cc_pres")
 
         p5, p6, p7 = st.columns(3)
-        metodo_pago = "" if estado_pago == "Pendiente" else p5.selectbox("Método de pago", METODOS_PAGO, key="met_pres")
+        metodo_pago = "" if estado_pago == "Pendiente" else p5.selectbox("Método de pago", METODOS_PAGO_FOSSO, key="met_pres")
         numero_factura = p6.text_input("FACTURA", value=st.session_state.ia_factura_num, key="fac_pres")
         proveedor_p = p7.selectbox("Proveedor", [""] + todos_proveedores, key="prov_pres")
         anio_pres_def = str(fecha_pedido_p.year if fecha_pedido_p else 2026)
@@ -1302,7 +1309,7 @@ elif modulo == "Presupuestos":
                     "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_ed_pres, required=True),
                     "PREDICCION_RUBRO": st.column_config.TextColumn("SUGERENCIA RUBRO", disabled=True),
                     "ESTADO PAGO": st.column_config.SelectboxColumn("ESTADO PAGO", options=ESTADOS_PAGO),
-                    "MÉTODO PAGO": st.column_config.SelectboxColumn("MÉTODO PAGO", options=[""] + METODOS_PAGO),
+                    "MÉTODO PAGO": st.column_config.SelectboxColumn("MÉTODO PAGO", options=[""] + METODOS_PAGO_FOSSO),
                 },
                 key=EDITOR_PRES_KEY,
             )
@@ -1485,7 +1492,7 @@ elif modulo == "Panel de Vista previa":
                 column_config={
                     "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_catalogo_panel, required=True),
                     "ESTADO PAGO": st.column_config.SelectboxColumn("ESTADO PAGO", options=ESTADOS_PAGO),
-                    "MÉTODO PAGO": st.column_config.SelectboxColumn("MÉTODO PAGO", options=[""] + METODOS_PAGO),
+                    "MÉTODO PAGO": st.column_config.SelectboxColumn("MÉTODO PAGO", options=[""] + METODOS_PAGO_FOSSO),
                 },
                 key=EDITOR_PANEL_KEY,
             )
@@ -1544,10 +1551,18 @@ elif modulo == "Panel de Vista previa":
             else:
                 slug_c = _slug_clave(clave_sel)
                 rubros_cat_cierre = _catalogo_rubros_combinado(rubros_actuales, df_c_base)
+                estados_en_cierre = (
+                    [e.strip() for e in df_c_base.get("ESTADO PAGO", pd.Series(dtype=str)).dropna().astype(str).tolist() if e.strip()]
+                    if "ESTADO PAGO" in df_c_base.columns
+                    else []
+                )
+                est_c_opts = ["Todos"] + sorted(
+                    list(dict.fromkeys(list(ESTADOS_PAGO or ["Pendiente", "Cancelado"]) + estados_en_cierre)),
+                    key=lambda x: x.lower(),
+                )
 
                 cf1, cf2, cf3, cf4 = st.columns([1.5, 1.6, 1.3, 1.8])
                 provs_c = ["Todos"] + sorted([p for p in df_c_base.get("PROVEEDOR", pd.Series(dtype=str)).dropna().astype(str).unique().tolist() if p])
-                est_c_opts = ["Todos"] + sorted([e for e in df_c_base.get("ESTADO PAGO", pd.Series(dtype=str)).dropna().astype(str).unique().tolist() if e])
                 cf_prov = cf1.selectbox("Proveedor", provs_c, key=f"cf_prov_{slug_c}")
                 cf_rub = cf2.selectbox("Rubro", ["Todos"] + rubros_cat_cierre, key=f"cf_rub_{slug_c}")
                 cf_est = cf3.selectbox("Estado pago", est_c_opts, key=f"cf_est_{slug_c}")
@@ -1582,7 +1597,7 @@ elif modulo == "Panel de Vista previa":
                     column_config={
                         "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_cat_cierre, required=True),
                         "ESTADO PAGO": st.column_config.SelectboxColumn("ESTADO PAGO", options=ESTADOS_PAGO),
-                        "MÉTODO PAGO": st.column_config.SelectboxColumn("MÉTODO PAGO", options=[""] + METODOS_PAGO),
+                        "MÉTODO PAGO": st.column_config.SelectboxColumn("MÉTODO PAGO", options=[""] + METODOS_PAGO_FOSSO),
                     },
                     key=f"editor_cierre_{slug_c}",
                 )
