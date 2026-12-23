@@ -582,8 +582,9 @@ def _orden_desde_presupuesto_excel(
         else:
             cant_val = cant_num
             num_fmt = "#,##0.00"
+        prov_fila = _normalizar_nombre_proveedor(x.get("PROVEEDOR") or "")
         vals = [
-            _normalizar_nombre_proveedor(x.get("PROVEEDOR") or "") or prov_resumen,
+            prov_fila,
             str(x.get("INSUMO") or "").strip(),
             str(x.get("UNIDAD") or "und").strip() or "und",
             cant_val,
