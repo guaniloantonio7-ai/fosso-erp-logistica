@@ -120,8 +120,7 @@ def normalizar_semana(valor: Any) -> str:
     m = re.search(r"(\d{1,2})", txt)
     if not m:
         return ""
-    num = int(m.group(1))
-    return str(num)
+    return str(int(m.group(1)))
 
 
 def _normalizar_anio(valor: Any, defecto: str = "2026") -> str:
@@ -132,8 +131,19 @@ def _normalizar_anio(valor: Any, defecto: str = "2026") -> str:
     return m.group(1) if m else defecto
 
 
+def _normalizar_nombre_operacion(nombre: Any) -> str:
+    txt = re.sub(r"\s+", " ", str(nombre or "").strip().upper())
+    return txt
+
+
 def inicializar_bd() -> None:
     sql_tablas = """
+    CREATE TABLE IF NOT EXISTS operaciones_maestro (
+        nombre VARCHAR(80) PRIMARY KEY,
+        activa BOOLEAN NOT NULL DEFAULT TRUE,
+        creado_en TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+
     CREATE TABLE IF NOT EXISTS rubros_eerr (
         rubro VARCHAR(120) PRIMARY KEY,
         eerr VARCHAR(180) NOT NULL
@@ -215,6 +225,15 @@ def inicializar_bd() -> None:
             cur.execute(sql_tablas)
             for stmt in sql_migraciones:
                 cur.execute(stmt)
+            for op in CENTROS_COSTO:
+                cur.execute(
+                    """
+                    INSERT INTO operaciones_maestro (nombre, activa)
+                    VALUES (%s, TRUE)
+                    ON CONFLICT (nombre) DO NOTHING
+                    """,
+                    (_normalizar_nombre_operacion(op),),
+                )
             for rub, eerr in RUBROS_EERR_BASE.items():
                 cur.execute(
                     """
@@ -246,12 +265,106 @@ def inicializar_bd() -> None:
 
 
 def _asegurar_inicializado() -> None:
-    if not st.session_state.get("_bd_inicializada_v2"):
+    if not st.session_state.get("_bd_inicializada_v3"):
         try:
             inicializar_bd()
-            st.session_state["_bd_inicializada_v2"] = True
+            st.session_state["_bd_inicializada_v3"] = True
         except Exception:
             pass
+
+
+# ==========================================
+# OPERACIONES (CENTROS DE COSTO / OP)
+# ==========================================
+def obtener_operaciones_actuales() -> list[str]:
+    ops: list[str] = []
+    eliminadas_sesion = set(st.session_state.get("operaciones_eliminadas_sesion") or [])
+
+    try:
+        _asegurar_inicializado()
+        with get_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT nombre FROM operaciones_maestro WHERE activa = TRUE ORDER BY nombre")
+                for (n,) in cur.fetchall():
+                    limpio = _normalizar_nombre_operacion(n)
+                    if limpio and limpio not in eliminadas_sesion and limpio not in ops:
+                        ops.append(limpio)
+    except Exception:
+        for base in CENTROS_COSTO:
+            limpio = _normalizar_nombre_operacion(base)
+            if limpio and limpio not in eliminadas_sesion and limpio not in ops:
+                ops.append(limpio)
+
+    for extra in st.session_state.get("operaciones_creadas_sesion") or []:
+        limpio = _normalizar_nombre_operacion(extra)
+        if limpio and limpio not in eliminadas_sesion and limpio not in ops:
+            ops.append(limpio)
+
+    if not ops:
+        ops = ["ACP"]
+    return ops
+
+
+def registrar_nueva_operacion(nombre: str) -> str:
+    limpio = _normalizar_nombre_operacion(nombre)
+    if not limpio or limpio in {"NAN", "NONE", "TODAS", "TODOS"}:
+        return ""
+
+    eliminadas = st.session_state.setdefault("operaciones_eliminadas_sesion", [])
+    if limpio in eliminadas:
+        eliminadas.remove(limpio)
+
+    creadas = st.session_state.setdefault("operaciones_creadas_sesion", [])
+    if limpio not in creadas:
+        creadas.append(limpio)
+
+    try:
+        _asegurar_inicializado()
+        with get_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO operaciones_maestro (nombre, activa)
+                    VALUES (%s, TRUE)
+                    ON CONFLICT (nombre) DO UPDATE SET activa = TRUE
+                    """,
+                    (limpio,),
+                )
+            conn.commit()
+    except Exception:
+        pass
+    return limpio
+
+
+def eliminar_operacion(nombre: str) -> bool:
+    limpio = _normalizar_nombre_operacion(nombre)
+    if not limpio:
+        return False
+
+    actuales = obtener_operaciones_actuales()
+    if len(actuales) <= 1 and limpio in actuales:
+        return False
+
+    creadas = st.session_state.setdefault("operaciones_creadas_sesion", [])
+    if limpio in creadas:
+        creadas.remove(limpio)
+
+    eliminadas = st.session_state.setdefault("operaciones_eliminadas_sesion", [])
+    if limpio not in eliminadas:
+        eliminadas.append(limpio)
+
+    try:
+        _asegurar_inicializado()
+        with get_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE operaciones_maestro SET activa = FALSE WHERE nombre = %s",
+                    (limpio,),
+                )
+            conn.commit()
+    except Exception:
+        pass
+    return True
 
 
 # ==========================================
@@ -471,7 +584,7 @@ def guardar_orden_pedido(
     _asegurar_inicializado()
     anio_val = _normalizar_anio(anio or (fecha_pedido.year if fecha_pedido else "2026"))
     sem_val = normalizar_semana(semana_abastece) or "0"
-    op_val = str(centro_costo or "ACP").strip().upper()
+    op_val = _normalizar_nombre_operacion(centro_costo or "ACP")
     fecha_val = fecha_pedido or date.today()
 
     with get_conn() as conn:
@@ -616,7 +729,7 @@ def guardar_presupuesto_filas(filas: list[dict[str, Any]], anio_def: str = "2026
                     continue
                 anio_val = _normalizar_anio(f.get("anio") or f.get("AÑO") or anio_fallback)
                 sem_val = normalizar_semana(f.get("semana_abastece")) or "0"
-                op_val = str(f.get("centro_costo") or "ACP").strip().upper()
+                op_val = _normalizar_nombre_operacion(f.get("centro_costo") or "ACP")
                 rub_val = str(f.get("rubro") or "Insumos menores").strip()
                 prov_val = str(f.get("proveedor") or "").strip()
                 und_val = str(f.get("unidad") or "und").strip() or "und"
@@ -632,7 +745,6 @@ def guardar_presupuesto_filas(filas: list[dict[str, Any]], anio_def: str = "2026
                 fecha_pag = f.get("fecha_pago")
                 obs_val = str(f.get("documentos_respaldo") or "").strip()
 
-                # Evita duplicados exactos en el mismo año/OP/SEM/factura/insumo
                 cur.execute(
                     """
                     SELECT id FROM presupuestos
