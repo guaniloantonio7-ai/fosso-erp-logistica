@@ -129,6 +129,21 @@ def _normalizar_nombre_operacion(nombre: Any) -> str:
     return re.sub(r"\s+", " ", str(nombre or "").strip().upper())
 
 
+def _asegurar_columnas_presupuestos(cur) -> None:
+    cur.execute(
+        """
+        ALTER TABLE presupuestos
+            ADD COLUMN IF NOT EXISTS anio VARCHAR(4) NOT NULL DEFAULT '2026',
+            ADD COLUMN IF NOT EXISTS documentos_respaldo TEXT NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS descuento NUMERIC(12,2) NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS total NUMERIC(12,2) NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS fecha_pago DATE NULL,
+            ADD COLUMN IF NOT EXISTS metodo_pago VARCHAR(80) NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS numero_factura VARCHAR(80) NOT NULL DEFAULT '';
+        """
+    )
+
+
 def inicializar_bd() -> None:
     sql_tablas = """
     CREATE TABLE IF NOT EXISTS operaciones_maestro (
@@ -216,6 +231,7 @@ def inicializar_bd() -> None:
     with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(sql_tablas)
+            _asegurar_columnas_presupuestos(cur)
             for stmt in sql_migraciones:
                 cur.execute(stmt)
             for op in CENTROS_COSTO:
@@ -571,6 +587,7 @@ def guardar_orden_pedido(
 
     with get_conn() as conn:
         with conn.cursor() as cur:
+            _asegurar_columnas_presupuestos(cur)
             cur.execute("SELECT COUNT(*) FROM ordenes_pedido WHERE anio = %s", (anio_val,))
             corr = int(cur.fetchone()[0] or 0) + 1
             codigo = f"OP-{anio_val}-S{sem_val}-{corr:04d}"
@@ -691,6 +708,7 @@ def guardar_presupuesto_filas(filas: list[dict[str, Any]], anio_def: str = "2026
 
     with get_conn() as conn:
         with conn.cursor() as cur:
+            _asegurar_columnas_presupuestos(cur)
             for f in filas:
                 ins = str(f.get("insumo") or "").strip()
                 if not ins:
@@ -716,7 +734,7 @@ def guardar_presupuesto_filas(filas: list[dict[str, Any]], anio_def: str = "2026
                 cur.execute(
                     """
                     SELECT id FROM presupuestos
-                    WHERE anio = %s
+                    WHERE COALESCE(anio, '2026') = %s
                       AND centro_costo = %s
                       AND semana_abastece = %s
                       AND LOWER(COALESCE(proveedor, '')) = LOWER(%s)
@@ -733,12 +751,13 @@ def guardar_presupuesto_filas(filas: list[dict[str, Any]], anio_def: str = "2026
                     cur.execute(
                         """
                         UPDATE presupuestos
-                        SET fecha_pedido = %s, fecha_pago = %s, estado_pago = %s,
+                        SET anio = %s,
+                            fecha_pedido = %s, fecha_pago = %s, estado_pago = %s,
                             metodo_pago = %s, rubro = %s, unidad = %s,
                             descuento = %s, total = %s, documentos_respaldo = %s
                         WHERE id = %s
                         """,
-                        (fecha_ped, fecha_pag, est_val, met_val, rub_val, und_val, desc_val, tot_val, obs_val, existente[0]),
+                        (anio_val, fecha_ped, fecha_pag, est_val, met_val, rub_val, und_val, desc_val, tot_val, obs_val, existente[0]),
                     )
                 else:
                     cur.execute(
@@ -789,7 +808,7 @@ def consultar_presupuestos(
     params: list[Any] = []
 
     if anio and anio != "Todos":
-        filtros.append("anio = %s")
+        filtros.append("COALESCE(anio, '2026') = %s")
         params.append(_normalizar_anio(anio))
     if semana and semana != "Todas":
         sem_n = normalizar_semana(semana)
@@ -813,7 +832,7 @@ def consultar_presupuestos(
     sql = f"""
         SELECT * FROM presupuestos
         {where_sql}
-        ORDER BY anio DESC, CAST(NULLIF(REGEXP_REPLACE(semana_abastece, '[^0-9]', '', 'g'), '') AS INTEGER) DESC NULLS LAST, id DESC
+        ORDER BY COALESCE(anio, '2026') DESC, CAST(NULLIF(REGEXP_REPLACE(semana_abastece, '[^0-9]', '', 'g'), '') AS INTEGER) DESC NULLS LAST, id DESC
     """
     try:
         with get_conn() as conn:
@@ -831,7 +850,7 @@ def obtener_semanas_presupuestos(anio: str | None = None) -> list[str]:
             with conn.cursor() as cur:
                 if anio and anio != "Todos":
                     cur.execute(
-                        "SELECT DISTINCT semana_abastece FROM presupuestos WHERE anio = %s ORDER BY semana_abastece",
+                        "SELECT DISTINCT semana_abastece FROM presupuestos WHERE COALESCE(anio, '2026') = %s ORDER BY semana_abastece",
                         (_normalizar_anio(anio),),
                     )
                 else:
