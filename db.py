@@ -584,14 +584,9 @@ def guardar_orden_pedido(
                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'Pendiente')
                 """,
                 (
-                    codigo,
-                    anio_val,
-                    str(proveedor or "GENERAL").strip(),
-                    str(tipo_pedido or "Insumos menores").strip(),
-                    op_val,
-                    fecha_val,
-                    sem_val,
-                    str(observaciones or "").strip(),
+                    codigo, anio_val, str(proveedor or "GENERAL").strip(),
+                    str(tipo_pedido or "Insumos menores").strip(), op_val,
+                    fecha_val, sem_val, str(observaciones or "").strip(),
                 ),
             )
 
@@ -645,10 +640,7 @@ def actualizar_historial_orden(codigo: str, estado: str, observaciones: str = ""
     _asegurar_inicializado()
     with get_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                "UPDATE ordenes_pedido SET estado = %s, observaciones = %s WHERE codigo = %s",
-                (estado, observaciones, codigo),
-            )
+            cur.execute("UPDATE ordenes_pedido SET estado = %s, observaciones = %s WHERE codigo = %s", (estado, observaciones, codigo))
         conn.commit()
 
 
@@ -686,10 +678,7 @@ def marcar_pendientes_presupuesto_completados(ids_items: list[int]) -> None:
     _asegurar_inicializado()
     with get_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                "UPDATE ordenes_pedido_items SET enviado_presupuesto = TRUE WHERE id = ANY(%s)",
-                (list(ids_items),),
-            )
+            cur.execute("UPDATE ordenes_pedido_items SET enviado_presupuesto = TRUE WHERE id = ANY(%s)", (list(ids_items),))
         conn.commit()
 
 
