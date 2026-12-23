@@ -142,6 +142,8 @@ def _migrar_cerrados_con_anio(cerrados: dict[str, dict]) -> dict[str, dict]:
         item["op"] = op
         item["sem"] = sem
         item["clave"] = f"{op} {sem}"
+        item.setdefault("evidencia_ids", [])
+        item.setdefault("evidencias_resumen", "")
         out[clave_nueva] = item
     return out
 
@@ -239,6 +241,9 @@ def _df_a_filas_bd(df_src: pd.DataFrame, rubros_act: list[str], op_def: str = "A
         op_val = _normalizar_op_valor(r.get("OP"), op_def)
         sem_val = normalizar_semana(r.get("SEM")) or sem_def or "0"
         anio_val = str(r.get("AÑO") or r.get("anio") or anio_def or "2026").strip()
+        obs_txt = str(r.get("OBSERVACIONES") or "").strip()
+        ev_txt = str(r.get("EVIDENCIAS") or "").strip()
+        doc_respaldo = " | ".join([p for p in [obs_txt, ev_txt] if p and p != "Sin evidencias adjuntas"])
         filas_bd.append({
             "anio": anio_val,
             "semana_abastece": sem_val,
@@ -255,7 +260,7 @@ def _df_a_filas_bd(df_src: pd.DataFrame, rubros_act: list[str], op_def: str = "A
             "cantidad": _parsear_cantidad_coma_excel(r.get("CANT") if "CANT" in r else r.get("CANTIDAD", 0.0), 2),
             "precio": _parsear_cantidad_coma_excel(r.get("PRECIO", 0.0), 2),
             "descuento": _parsear_cantidad_coma_excel(r.get("DESCUENTO", 0.0), 2),
-            "documentos_respaldo": str(r.get("OBSERVACIONES") or "").strip(),
+            "documentos_respaldo": doc_respaldo,
         })
     return filas_bd
 
@@ -451,6 +456,28 @@ def _construir_resumen_evidencias(evidencias_dict: dict) -> str:
     return " | ".join(partes) if partes else "Sin evidencias adjuntas"
 
 
+def _extraer_archivos_desde_zip(zip_bytes: bytes) -> dict[str, list[dict]]:
+    resultado = {k: [] for k, _ in TIPOS_EVIDENCIA}
+    if not zip_bytes:
+        return resultado
+    mapa_carpeta = {etiqueta.replace("/", "_").replace(" ", "_").lower(): clave for clave, etiqueta in TIPOS_EVIDENCIA}
+    try:
+        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                partes = info.filename.split("/")
+                if len(partes) >= 3 and partes[0] == "evidencias":
+                    carp = partes[1].lower()
+                    clave = mapa_carpeta.get(carp, "factura")
+                    raw = zf.read(info.filename)
+                    nombre = os.path.basename(info.filename)
+                    resultado[clave].append({"nombre": nombre, "sha256": _hash_bytes(raw), "bytes": raw})
+    except Exception:
+        pass
+    return resultado
+
+
 def _comprimir_evidencias_zip(evidencias_dict: dict, excel_bytes: bytes | None = None, nombre_excel: str = "Presupuesto.xlsx") -> bytes:
     buf = io.BytesIO()
     hashes_vistos = set()
@@ -480,14 +507,21 @@ def _archivar_evidencias_en_memoria_erp(
     evidencias_dict: dict,
     observaciones: str = "",
     anio: str = "2026",
-) -> dict:
-    ev_compacta = {}
+    evidencias_previas_zip: bytes | None = None,
+) -> dict | None:
+    ev_combinada = {k: [] for k, _ in TIPOS_EVIDENCIA}
+    if evidencias_previas_zip:
+        prev = _extraer_archivos_desde_zip(evidencias_previas_zip)
+        for clave in ev_combinada:
+            ev_combinada[clave].extend(prev.get(clave) or [])
+
     total_archivos = 0
     bytes_originales = 0
     for clave, _ in TIPOS_EVIDENCIA:
+        ev_combinada[clave].extend(evidencias_dict.get(clave) or [])
         vistos = set()
         lista_limpia = []
-        for a in evidencias_dict.get(clave) or []:
+        for a in ev_combinada[clave]:
             raw = a.get("bytes")
             if not raw:
                 continue
@@ -498,20 +532,24 @@ def _archivar_evidencias_en_memoria_erp(
             lista_limpia.append({"nombre": a["nombre"], "sha256": h, "bytes": raw})
             total_archivos += 1
             bytes_originales += len(raw)
-        ev_compacta[clave] = lista_limpia
+        ev_combinada[clave] = lista_limpia
 
-    zip_bytes = _comprimir_evidencias_zip(ev_compacta)
+    if total_archivos == 0:
+        return None
+
+    zip_bytes = _comprimir_evidencias_zip(ev_combinada)
     zip_hash = _hash_bytes(zip_bytes)
     anio_limpio = str(anio or "2026").strip()
+    sem_limpio = normalizar_semana(semana) or "0"
+    op_limpio = _normalizar_op_valor(centro_costo, "ACP")
 
     ruta_local = None
     try:
         os.makedirs(CARPETA_EVIDENCIAS_LOCAL, exist_ok=True)
-        nombre_archivo = f"{anio_limpio}_SEM{normalizar_semana(semana) or '0'}_{centro_costo}_{zip_hash}.zip"
+        nombre_archivo = f"{anio_limpio}_SEM{sem_limpio}_{op_limpio}_{zip_hash}.zip"
         ruta_cand = os.path.join(CARPETA_EVIDENCIAS_LOCAL, nombre_archivo)
-        if not os.path.exists(ruta_cand):
-            with open(ruta_cand, "wb") as f:
-                f.write(zip_bytes)
+        with open(ruta_cand, "wb") as f:
+            f.write(zip_bytes)
         ruta_local = ruta_cand
     except Exception:
         ruta_local = None
@@ -519,13 +557,13 @@ def _archivar_evidencias_en_memoria_erp(
     registro = {
         "id_paquete": zip_hash,
         "anio": anio_limpio,
-        "semana": normalizar_semana(semana) or "0",
-        "centro_costo": centro_costo,
+        "semana": sem_limpio,
+        "centro_costo": op_limpio,
         "proveedor": proveedor or "VARIOS",
         "numero_factura": numero_factura or "",
         "fecha_archivo": str(date.today()),
         "observaciones": observaciones or "",
-        "resumen": _construir_resumen_evidencias(ev_compacta),
+        "resumen": _construir_resumen_evidencias(ev_combinada),
         "cantidad_archivos": total_archivos,
         "kb_originales": round(bytes_originales / 1024, 1),
         "kb_comprimidos": round(len(zip_bytes) / 1024, 1),
@@ -534,9 +572,31 @@ def _archivar_evidencias_en_memoria_erp(
     }
 
     archivo_erp = st.session_state.setdefault("archivo_evidencias_erp", [])
-    if not any(x.get("id_paquete") == zip_hash for x in archivo_erp):
-        archivo_erp.append(registro)
+    archivo_erp = [
+        x for x in archivo_erp
+        if not (
+            str(x.get("anio") or "2026") == anio_limpio
+            and str(x.get("centro_costo") or "") == op_limpio
+            and str(x.get("semana") or "") == sem_limpio
+        )
+    ]
+    archivo_erp.append(registro)
+    st.session_state["archivo_evidencias_erp"] = archivo_erp
     return registro
+
+
+def _obtener_zip_cierre(anio: str, op: str, sem: str) -> bytes | None:
+    anio_l = str(anio or "2026").strip()
+    op_l = _normalizar_op_valor(op, "ACP")
+    sem_l = normalizar_semana(sem) or "0"
+    for p in reversed(st.session_state.get("archivo_evidencias_erp") or []):
+        if (
+            str(p.get("anio") or "2026") == anio_l
+            and _normalizar_op_valor(p.get("centro_costo"), "ACP") == op_l
+            and (normalizar_semana(p.get("semana")) or "0") == sem_l
+        ):
+            return p.get("zip_bytes")
+    return None
 
 
 def _normalizar_fila_presupuesto(
@@ -1027,7 +1087,7 @@ def _construir_df_fusionado(df_reg: pd.DataFrame) -> pd.DataFrame:
     return out[cols_orden]
 
 
-def _filas_presupuesto_a_df_panel(filas: list[dict], lote_id: str = "", anio_def: str = "2026") -> pd.DataFrame:
+def _filas_presupuesto_a_df_panel(filas: list[dict], lote_id: str = "", anio_def: str = "2026", evidencias_resumen: str = "") -> pd.DataFrame:
     rows = []
     for x in filas or []:
         ins = str(x.get("INSUMO") or x.get("Insumo") or "").strip()
@@ -1042,6 +1102,7 @@ def _filas_presupuesto_a_df_panel(filas: list[dict], lote_id: str = "", anio_def
         sin_igv = _calcular_sin_igv(tot, rub)
         met = str(x.get("MÉTODO PAGO") or "").strip()
         est = "Pendiente" if not met else str(x.get("ESTADO PAGO") or "Cancelado")
+        ev_fila = str(x.get("EVIDENCIAS") or evidencias_resumen or "Sin evidencias adjuntas").strip()
         rows.append({
             "LOTE": lote_id or f"{anio_v} {_normalizar_op_valor(x.get('OP'), 'ACP')} {normalizar_semana(x.get('SEM')) or '0'}",
             "AÑO": anio_v,
@@ -1061,6 +1122,7 @@ def _filas_presupuesto_a_df_panel(filas: list[dict], lote_id: str = "", anio_def
             "MÉTODO PAGO": met,
             "EERR": str(x.get("EERR") or obtener_eerr(rub)),
             "OBSERVACIONES": str(x.get("OBSERVACIONES") or ""),
+            "EVIDENCIAS": ev_fila,
         })
     return pd.DataFrame(rows)
 
@@ -1362,9 +1424,7 @@ if modulo == "Orden de pedido":
         columns=["PROVEEDOR", "INSUMO", "UNIDAD", "CANTIDAD", "PRECIO_REF", "VARIACION", "OBSERVACIONES"],
     )
     df_ped_edit = st.data_editor(
-        df_ped_base,
-        num_rows="dynamic",
-        use_container_width=True,
+        df_ped_base, num_rows="dynamic", use_container_width=True,
         column_config={
             "CANTIDAD": st.column_config.NumberColumn("CANTIDAD", format="%.2f"),
             "PRECIO_REF": st.column_config.NumberColumn("PRECIO_REF", format="%.2f"),
@@ -1649,6 +1709,7 @@ elif modulo == "Presupuestos":
             k: [{"nombre": u.name, "sha256": _hash_bytes(u.getvalue()), "bytes": u.getvalue()} for u in (v or [])]
             for k, v in mapa_ev.items()
         }
+        resumen_ev_actual = _construir_resumen_evidencias(evidencias_dict)
         obs_pres = st.text_area("Observaciones de evidencia / orden", value=st.session_state.observaciones_presupuesto, key="txt_obs_pres")
         st.session_state.observaciones_presupuesto = obs_pres
         if filas_calc:
@@ -1661,7 +1722,7 @@ elif modulo == "Presupuestos":
 
             if st.button("Generar archivos para descargar (Orden / Excel / ZIP)", use_container_width=True):
                 with st.spinner("Generando archivos con formato FOSSO..."):
-                    df_exp_fosso = _filas_presupuesto_a_df_panel(filas_calc, lote_id=f"{anio_ord_dl} {op_ord_dl} {sem_ord_dl}", anio_def=anio_ord_dl)
+                    df_exp_fosso = _filas_presupuesto_a_df_panel(filas_calc, lote_id=f"{anio_ord_dl} {op_ord_dl} {sem_ord_dl}", anio_def=anio_ord_dl, evidencias_resumen=resumen_ev_actual)
                     excel_pres_bytes = _exportar_presupuesto_excel_formato_imagen2(
                         df_exp_fosso, LOGO_PATH, filtro_sem=sem_ord_dl, filtro_op=op_ord_dl,
                         filtro_prov=proveedor_p or "Todos", filtro_rubro="Todos", filtro_anio=anio_ord_dl,
@@ -1685,10 +1746,22 @@ elif modulo == "Presupuestos":
             sem_lote = normalizar_semana(filas_calc[0].get("SEM")) or (semana_pres or "0")
             op_lote = _normalizar_op_valor(filas_calc[0].get("OP"), centro_costo_p)
             lote_nombre = f"{anio_lote} · {op_lote} {sem_lote}"
-            df_envio = _deduplicar_df_panel(_filas_presupuesto_a_df_panel(filas_calc, lote_id=lote_nombre, anio_def=anio_lote))
+
+            zip_prev = _obtener_zip_cierre(anio_lote, op_lote, sem_lote)
+            paquete_ev = _archivar_evidencias_en_memoria_erp(
+                sem_lote, op_lote, proveedor_p, numero_factura, evidencias_dict,
+                obs_pres.strip(), anio=anio_lote, evidencias_previas_zip=zip_prev,
+            )
+            resumen_ev_panel = paquete_ev["resumen"] if paquete_ev else "Sin evidencias adjuntas"
+
+            df_envio = _deduplicar_df_panel(
+                _filas_presupuesto_a_df_panel(filas_calc, lote_id=lote_nombre, anio_def=anio_lote, evidencias_resumen=resumen_ev_panel)
+            )
             st.session_state.panel_importado_df = df_envio
-            st.session_state["historial_panel_vista_previa"] = [{"lote": lote_nombre, "anio": anio_lote, "fecha": str(date.today()), "sem": sem_lote, "op": op_lote, "filas": df_envio.to_dict("records")}]
-            _archivar_evidencias_en_memoria_erp(sem_lote, op_lote, proveedor_p, numero_factura, evidencias_dict, obs_pres.strip(), anio=anio_lote)
+            st.session_state["historial_panel_vista_previa"] = [{
+                "lote": lote_nombre, "anio": anio_lote, "fecha": str(date.today()),
+                "sem": sem_lote, "op": op_lote, "filas": df_envio.to_dict("records"),
+            }]
             st.session_state.mensaje_sap = f"Enviado a Panel de Vista previa: {lote_nombre}"
             _ir_a_modulo("Panel de Vista previa")
             st.rerun()
@@ -1777,7 +1850,7 @@ elif modulo == "Panel de Vista previa":
                 ("Insumo", ""), ("UM", "und"), ("CANT", 0.0), ("COSTO SIN IGV", 0.0),
                 ("PRECIO", 0.0), ("DESCUENTO", 0.0), ("TOTAL", 0.0),
                 ("NÚMERO DE FACTURA", ""), ("ESTADO PAGO", "Pendiente"),
-                ("MÉTODO PAGO", ""), ("EERR", ""), ("OBSERVACIONES", ""),
+                ("MÉTODO PAGO", ""), ("EERR", ""), ("OBSERVACIONES", ""), ("EVIDENCIAS", "Sin evidencias adjuntas"),
             ]:
                 if col_def not in df_base_panel.columns:
                     df_base_panel[col_def] = val_def
@@ -1788,6 +1861,7 @@ elif modulo == "Panel de Vista previa":
             df_base_panel["PROVEEDOR"] = df_base_panel["PROVEEDOR"].apply(_normalizar_nombre_proveedor)
             df_base_panel["ESTADO PAGO"] = df_base_panel["ESTADO PAGO"].fillna("Pendiente").astype(str)
             df_base_panel["MÉTODO PAGO"] = df_base_panel["MÉTODO PAGO"].fillna("").astype(str)
+            df_base_panel["EVIDENCIAS"] = df_base_panel["EVIDENCIAS"].fillna("Sin evidencias adjuntas").astype(str)
 
             sem_opts = ["Todas"] + sorted([s for s in set(semanas_bd + df_base_panel["SEM"].dropna().tolist()) if s])
             op_opts = ["Todos"] + sorted([o for o in set(operaciones_actuales + df_base_panel["OP"].dropna().tolist()) if o])
@@ -1875,9 +1949,19 @@ elif modulo == "Panel de Vista previa":
                         claves_cerradas = []
                         for (op_g, sem_g), grp in df_cierre.groupby(["OP", "SEM"]):
                             clave_c = _clave_cerrado_anio(anio_sel, op_g, sem_g)
+                            ev_ids = [
+                                p["id_paquete"] for p in (st.session_state.get("archivo_evidencias_erp") or [])
+                                if str(p.get("anio") or "2026") == str(anio_sel)
+                                and _normalizar_op_valor(p.get("centro_costo"), "ACP") == op_g
+                                and (normalizar_semana(p.get("semana")) or "0") == sem_g
+                            ]
+                            ev_res = " | ".join(sorted(set(grp.get("EVIDENCIAS", pd.Series([""])).fillna("").astype(str).tolist()))) if "EVIDENCIAS" in grp.columns else ""
                             cerrados_dict[clave_c] = {
                                 "clave": f"{op_g} {sem_g}", "anio": str(anio_sel), "op": op_g,
-                                "sem": sem_g, "fecha_cierre": str(date.today()), "filas": grp.to_dict("records"),
+                                "sem": sem_g, "fecha_cierre": str(date.today()),
+                                "filas": grp.to_dict("records"),
+                                "evidencia_ids": ev_ids,
+                                "evidencias_resumen": ev_res,
                             }
                             filas_bd_grp = _df_a_filas_bd(grp, rubros_actuales, op_def=op_g, sem_def=sem_g, anio_def=str(anio_sel))
                             if filas_bd_grp:
@@ -1940,7 +2024,7 @@ elif modulo == "Panel de Vista previa":
                     ("Insumo", ""), ("UM", "und"), ("CANT", 0.0), ("COSTO SIN IGV", 0.0),
                     ("PRECIO", 0.0), ("DESCUENTO", 0.0), ("TOTAL", 0.0),
                     ("NÚMERO DE FACTURA", ""), ("ESTADO PAGO", "Pendiente"),
-                    ("MÉTODO PAGO", ""), ("EERR", ""), ("OBSERVACIONES", ""),
+                    ("MÉTODO PAGO", ""), ("EERR", ""), ("OBSERVACIONES", ""), ("EVIDENCIAS", "Sin evidencias adjuntas"),
                 ]:
                     if col_def not in df_c_base.columns:
                         df_c_base[col_def] = val_def
@@ -1951,6 +2035,7 @@ elif modulo == "Panel de Vista previa":
                 df_c_base["RUBRO"] = df_c_base["RUBRO"].fillna("Insumos menores").astype(str)
                 df_c_base["ESTADO PAGO"] = df_c_base["ESTADO PAGO"].fillna("Pendiente").astype(str)
                 df_c_base["MÉTODO PAGO"] = df_c_base["MÉTODO PAGO"].fillna("").astype(str)
+                df_c_base["EVIDENCIAS"] = df_c_base["EVIDENCIAS"].fillna("Sin evidencias adjuntas").astype(str)
 
                 prov_c_opts = ["Todos"] + sorted({p for p in df_c_base["PROVEEDOR"].tolist() if p})
                 rub_c_opts = ["Todos"] + sorted({r for r in df_c_base["RUBRO"].tolist() if r})
@@ -2047,12 +2132,110 @@ elif modulo == "Panel de Vista previa":
                             st.session_state.mensaje_sap = f"Reabierto en Panel activo: {anio_sel} · {etiqueta_c}"
                             st.rerun()
 
+                # Adjuntar documentación posterior al cierre para la OP y SEM seleccionadas
+                st.divider()
+                st.markdown(f"**Adjuntar / actualizar documentación posterior al cierre — {anio_sel} · {etiqueta_c}**")
+                zip_actual_c = _obtener_zip_cierre(
+                    str(paquete_c.get("anio") or anio_sel),
+                    str(paquete_c.get("op") or "ACP"),
+                    str(paquete_c.get("sem") or "0"),
+                )
+                if paquete_c.get("evidencias_resumen"):
+                    st.caption(f"Evidencias actuales: {paquete_c['evidencias_resumen']}")
+
+                tipos_up_c = ["pdf", "png", "jpg", "jpeg", "xlsx", "xls"]
+                ec1, ec2, ec3 = st.columns(3)
+                with ec1:
+                    ev_c_fac = st.file_uploader("Factura", type=tipos_up_c, accept_multiple_files=True, key=f"ev_c_fac_{slug_c}")
+                    ev_c_guia = st.file_uploader("Guía", type=tipos_up_c, accept_multiple_files=True, key=f"ev_c_guia_{slug_c}")
+                with ec2:
+                    ev_c_bol = st.file_uploader("Boleta", type=tipos_up_c, accept_multiple_files=True, key=f"ev_c_bol_{slug_c}")
+                    ev_c_cot = st.file_uploader("Cotización", type=tipos_up_c, accept_multiple_files=True, key=f"ev_c_cot_{slug_c}")
+                with ec3:
+                    ev_c_det = st.file_uploader("Detracción", type=tipos_up_c, accept_multiple_files=True, key=f"ev_c_det_{slug_c}")
+                    ev_c_vouch = st.file_uploader("Voucher", type=tipos_up_c, accept_multiple_files=True, key=f"ev_c_vouch_{slug_c}")
+
+                ev_c_dict = {
+                    k: [{"nombre": u.name, "sha256": _hash_bytes(u.getvalue()), "bytes": u.getvalue()} for u in (v or [])]
+                    for k, v in {
+                        "factura": ev_c_fac, "boleta": ev_c_bol, "detraccion": ev_c_det,
+                        "guia": ev_c_guia, "cotizacion": ev_c_cot, "voucher": ev_c_vouch,
+                    }.items()
+                }
+                col_ev_btn, col_ev_dl = st.columns([2.2, 2.2])
+                with col_ev_btn:
+                    if st.button("Guardar evidencias y actualizar ZIP", type="primary", use_container_width=True, key=f"btn_ev_c_{slug_c}"):
+                        paq_upd = _archivar_evidencias_en_memoria_erp(
+                            semana=str(paquete_c.get("sem") or "0"),
+                            centro_costo=str(paquete_c.get("op") or "ACP"),
+                            proveedor=sel_prov_c if sel_prov_c != "Todos" else "VARIOS",
+                            numero_factura=txt_bus_c.upper(),
+                            evidencias_dict=ev_c_dict,
+                            observaciones=f"Actualización post-cierre {anio_sel} · {etiqueta_c}",
+                            anio=str(paquete_c.get("anio") or anio_sel),
+                            evidencias_previas_zip=zip_actual_c,
+                        )
+                        if paq_upd:
+                            cerrados_dict[clave_cerrada]["evidencias_resumen"] = paq_upd["resumen"]
+                            ids_prev = list(cerrados_dict[clave_cerrada].get("evidencia_ids") or [])
+                            if paq_upd["id_paquete"] not in ids_prev:
+                                ids_prev.append(paq_upd["id_paquete"])
+                            cerrados_dict[clave_cerrada]["evidencia_ids"] = ids_prev
+
+                            filas_act = cerrados_dict[clave_cerrada].get("filas") or []
+                            for f_row in filas_act:
+                                f_row["EVIDENCIAS"] = paq_upd["resumen"]
+                            cerrados_dict[clave_cerrada]["filas"] = filas_act
+
+                            st.session_state["presupuestos_cerrados"] = cerrados_dict
+                            _guardar_cerrados_disco(cerrados_dict)
+                            filas_bd_ev = _df_a_filas_bd(
+                                pd.DataFrame(filas_act), rubros_actuales,
+                                op_def=str(paquete_c.get("op") or "ACP"),
+                                sem_def=str(paquete_c.get("sem") or "0"),
+                                anio_def=str(paquete_c.get("anio") or anio_sel),
+                            )
+                            if filas_bd_ev:
+                                guardar_presupuesto_filas(filas_bd_ev, anio_def=str(paquete_c.get("anio") or anio_sel))
+                                limpiar_caches_bd()
+                            st.session_state.mensaje_sap = f"Evidencias actualizadas en {anio_sel} · {etiqueta_c}"
+                            st.success("Evidencias guardadas en el ZIP y sincronizadas en el cierre.")
+                            st.rerun()
+                        else:
+                            st.warning("Selecciona al menos un archivo para adjuntar.")
+                with col_ev_dl:
+                    zip_desc_c = _obtener_zip_cierre(
+                        str(paquete_c.get("anio") or anio_sel),
+                        str(paquete_c.get("op") or "ACP"),
+                        str(paquete_c.get("sem") or "0"),
+                    )
+                    if zip_desc_c:
+                        st.download_button(
+                            "Descargar ZIP de evidencias",
+                            data=zip_desc_c,
+                            file_name=f"Evidencias_{anio_sel}_{etiqueta_c.replace(' ', '_')}.zip",
+                            mime="application/zip",
+                            use_container_width=True,
+                            key=f"dl_zip_c_{slug_c}",
+                        )
+
     with st.expander("Archivo comprimido de evidencias en el ERP (descarga diferida)"):
         paquetes = st.session_state.get("archivo_evidencias_erp") or []
         if not paquetes:
             st.info("Aún no hay paquetes de evidencias archivados en esta sesión.")
         else:
-            for p in reversed(paquetes):
+            ef1, ef2, ef3 = st.columns([1.2, 1.4, 1.4])
+            ef_anio = ef1.selectbox("Año", ["Todos"] + sorted({str(p.get("anio") or "2026") for p in paquetes}), key="ev_flt_anio")
+            ef_op = ef2.selectbox("OP", ["Todos"] + sorted({str(p.get("centro_costo") or "") for p in paquetes if p.get("centro_costo")}), key="ev_flt_op")
+            ef_sem = ef3.selectbox("SEM", ["Todas"] + sorted({str(p.get("semana") or "") for p in paquetes if p.get("semana")}), key="ev_flt_sem")
+
+            paquetes_filt = [
+                p for p in reversed(paquetes)
+                if (ef_anio == "Todos" or str(p.get("anio") or "2026") == ef_anio)
+                and (ef_op == "Todos" or str(p.get("centro_costo") or "") == ef_op)
+                and (ef_sem == "Todas" or str(p.get("semana") or "") == ef_sem)
+            ]
+            for p in paquetes_filt:
                 c_txt, c_dl = st.columns([4, 1.5])
                 c_txt.markdown(f"**{p.get('anio', '2026')} · SEM {p['semana']} | {p['centro_costo']} | {p['proveedor']}** — {p['resumen']} (`{p['cantidad_archivos']} archivo(s)`, `{_fmt_numero_excel(p['kb_originales'], 1)} KB → {_fmt_numero_excel(p['kb_comprimidos'], 1)} KB`)")
                 c_dl.download_button("Descargar .zip", data=p["zip_bytes"], file_name=f"Evidencias_{p.get('anio', '2026')}_SEM{p['semana']}_{p['centro_costo']}_{p['id_paquete']}.zip", mime="application/zip", key=f"dl_zip_{p['id_paquete']}", use_container_width=True)
