@@ -142,6 +142,35 @@ def _asegurar_columnas_presupuestos(cur) -> None:
             ADD COLUMN IF NOT EXISTS numero_factura VARCHAR(80) NOT NULL DEFAULT '';
         """
     )
+    cur.execute(
+        """
+        DO $$
+        DECLARE
+            r RECORD;
+        BEGIN
+            FOR r IN
+                SELECT column_name, data_type
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = 'presupuestos'
+                  AND is_nullable = 'NO'
+                  AND column_default IS NULL
+            LOOP
+                IF r.data_type IN ('numeric', 'integer', 'bigint', 'smallint', 'real', 'double precision') THEN
+                    EXECUTE format('ALTER TABLE presupuestos ALTER COLUMN %I SET DEFAULT 0', r.column_name);
+                ELSIF r.data_type = 'boolean' THEN
+                    EXECUTE format('ALTER TABLE presupuestos ALTER COLUMN %I SET DEFAULT FALSE', r.column_name);
+                ELSIF r.data_type = 'date' THEN
+                    EXECUTE format('ALTER TABLE presupuestos ALTER COLUMN %I SET DEFAULT CURRENT_DATE', r.column_name);
+                ELSIF r.data_type LIKE 'timestamp%%' THEN
+                    EXECUTE format('ALTER TABLE presupuestos ALTER COLUMN %I SET DEFAULT NOW()', r.column_name);
+                ELSE
+                    EXECUTE format('ALTER TABLE presupuestos ALTER COLUMN %I SET DEFAULT ''''', r.column_name);
+                END IF;
+            END LOOP;
+        END $$;
+        """
+    )
 
 
 def inicializar_bd() -> None:
@@ -274,10 +303,10 @@ def inicializar_bd() -> None:
 
 
 def _asegurar_inicializado() -> None:
-    if not st.session_state.get("_bd_inicializada_v3"):
+    if not st.session_state.get("_bd_inicializada_v4"):
         try:
             inicializar_bd()
-            st.session_state["_bd_inicializada_v3"] = True
+            st.session_state["_bd_inicializada_v4"] = True
         except Exception:
             pass
 
@@ -731,6 +760,15 @@ def guardar_presupuesto_filas(filas: list[dict[str, Any]], anio_def: str = "2026
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
     """
 
+    sql_insert_sin_fecha_pago = """
+        INSERT INTO presupuestos (
+            anio, semana_abastece, fecha_pedido, estado_pago,
+            metodo_pago, numero_factura, centro_costo, rubro, proveedor,
+            insumo, unidad, cantidad, precio, descuento, total, documentos_respaldo
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+    """
+
     with get_conn() as conn:
         with conn.cursor() as cur:
             if not st.session_state.get("_pres_cols_verificadas"):
@@ -768,6 +806,11 @@ def guardar_presupuesto_filas(filas: list[dict[str, Any]], anio_def: str = "2026
 
                 params_insert = (
                     anio_val, sem_val, fecha_ped, fecha_pag, est_val,
+                    met_val, fac_val, op_val, rub_val, prov_val,
+                    ins, und_val, cant_val, prec_val, desc_val, tot_val, obs_val,
+                )
+                params_insert_sin_fecha_pago = (
+                    anio_val, sem_val, fecha_ped, est_val,
                     met_val, fac_val, op_val, rub_val, prov_val,
                     ins, und_val, cant_val, prec_val, desc_val, tot_val, obs_val,
                 )
@@ -825,9 +868,13 @@ def guardar_presupuesto_filas(filas: list[dict[str, Any]], anio_def: str = "2026
                     insertadas += 1
                 except psycopg2.errors.NotNullViolation:
                     cur.execute("ROLLBACK TO SAVEPOINT sp_fila_pres")
-                    cur.execute(sql_insert, params_insert)
-                    cur.execute("RELEASE SAVEPOINT sp_fila_pres")
-                    insertadas += 1
+                    try:
+                        cur.execute(sql_insert_sin_fecha_pago, params_insert_sin_fecha_pago)
+                        cur.execute("RELEASE SAVEPOINT sp_fila_pres")
+                        insertadas += 1
+                    except Exception:
+                        cur.execute("ROLLBACK TO SAVEPOINT sp_fila_pres")
+                        cur.execute("RELEASE SAVEPOINT sp_fila_pres")
 
                 if prec_val > 0:
                     cur.execute("SAVEPOINT sp_cat_pres")
