@@ -1,160 +1,114 @@
-from __future__ import annotations
-
 import os
 import re
-import sqlite3
-from datetime import date, datetime
+from datetime import date
 from typing import Any
 
-try:
-    import streamlit as st
-except Exception:  # pragma: no cover
-    st = None
+import psycopg2
+from psycopg2.extras import RealDictCursor
+import streamlit as st
 
-DB_PATH = os.environ.get("FOSSO_DB_PATH", "fosso_erp.db")
-
-PROVEEDORES_MAESTROS: list[str] = [
+# ==========================================
+# CONSTANTES MAESTRAS ERP FOSSO
+# ==========================================
+PROVEEDORES_MAESTROS = [
     "MAKRO TRUX",
     "MAKRO CIX",
     "SHUGUR",
     "YUGOCORP",
-    "DANPER",
-    "ALICORP",
+    "DISTRIBUIDORA NORTE",
+    "LAIVE",
     "GLORIA",
+    "ALICORP",
     "SAN FERNANDO",
 ]
 
-PROVEEDORES_VERDURAS_BASE: list[str] = [
-    "MERCADO MAYORISTA TRUJILLO",
-    "MERCADO CHICLAYO",
-    "AGROVERDURAS NORTE",
-]
-
-CENTROS_COSTO: list[str] = [
+CENTROS_COSTO = [
     "ACP",
     "UNIFRUTTI",
-    "FOODBANK",
     "DANPER",
     "ALAYA",
     "UNT",
     "CHEPEN",
+    "FOODBANK",
     "CAHUA",
     "YAUPI",
+    "AGROLMOS",
 ]
 
-METODOS_PAGO: list[str] = [
+METODOS_PAGO = [
     "Transferencia BCP",
+    "Transferencia BBVA",
+    "Transferencia Interbank",
+    "Transferencia Scotiabank",
     "Yape",
     "Plin",
     "Efectivo",
     "Detracción BN",
-    "Tarjeta Corporativa",
+    "Tarjeta Crédito",
 ]
 
-ESTADOS_PAGO: list[str] = [
+ESTADOS_PAGO = [
     "Pendiente",
     "Cancelado",
+    "Parcial",
     "Observado",
 ]
 
-RUBROS_BASE: list[str] = [
-    "Verduras",
-    "Frutas",
-    "Tubérculos",
-    "Insumos menores",
-    "Huevos",
-    "Gas",
-    "Gas de cocina",
-    "Gastos logísticos",
-    "Carnes",
-    "Lácteos",
-    "Limpieza",
-]
-
-EERR_POR_RUBRO: dict[str, str] = {
-    "verduras": "Costo de ventas - Materia prima",
-    "frutas": "Costo de ventas - Materia prima",
-    "tubérculos": "Costo de ventas - Materia prima",
-    "tuberculos": "Costo de ventas - Materia prima",
-    "insumos menores": "Costo de ventas - Materia prima",
-    "huevos": "Costo de ventas - Materia prima",
-    "carnes": "Costo de ventas - Materia prima",
-    "lácteos": "Costo de ventas - Materia prima",
-    "lacteos": "Costo de ventas - Materia prima",
-    "gas": "Costo de ventas - Suministros",
-    "gas de cocina": "Costo de ventas - Suministros",
-    "limpieza": "Costo de ventas - Suministros",
-    "gastos logísticos": "Gastos operativos - Logística",
-    "gastos logisticos": "Gastos operativos - Logística",
+RUBROS_EERR_BASE = {
+    "Verduras": "Costo de ventas - Materia prima",
+    "Frutas": "Costo de ventas - Materia prima",
+    "Tubérculos": "Costo de ventas - Materia prima",
+    "Carnes": "Costo de ventas - Materia prima",
+    "Aves": "Costo de ventas - Materia prima",
+    "Pescados y mariscos": "Costo de ventas - Materia prima",
+    "Huevos": "Costo de ventas - Materia prima",
+    "Lácteos": "Costo de ventas - Materia prima",
+    "Abarrotes": "Costo de ventas - Materia prima",
+    "Insumos menores": "Costo de ventas - Materia prima",
+    "Gas": "Costo de ventas - Servicios / Combustible",
+    "Gas de cocina": "Costo de ventas - Servicios / Combustible",
+    "Gastos logísticos": "Gastos operativos - Logística",
+    "Limpieza": "Costo de ventas - Suministros",
+    "Descartables": "Costo de ventas - Suministros",
+    "Mantenimiento": "Gastos operativos - Mantenimiento",
+    "SSOMA": "Gastos operativos - Seguridad",
 }
 
-CATALOGO_BASE: list[dict[str, Any]] = [
-    {"insumo": "Papa blanca", "unidad": "kg", "rubro": "Tubérculos", "ultimo_precio": 0.0, "ultimo_proveedor": ""},
-    {"insumo": "Cebolla roja", "unidad": "kg", "rubro": "Verduras", "ultimo_precio": 0.0, "ultimo_proveedor": ""},
-    {"insumo": "Tomate", "unidad": "kg", "rubro": "Verduras", "ultimo_precio": 0.0, "ultimo_proveedor": ""},
-    {"insumo": "Arroz superior", "unidad": "kg", "rubro": "Insumos menores", "ultimo_precio": 0.0, "ultimo_proveedor": ""},
-    {"insumo": "Aceite vegetal", "unidad": "lt", "rubro": "Insumos menores", "ultimo_precio": 0.0, "ultimo_proveedor": ""},
-    {"insumo": "Pollo entero", "unidad": "kg", "rubro": "Carnes", "ultimo_precio": 0.0, "ultimo_proveedor": ""},
-    {"insumo": "Huevos", "unidad": "kg", "rubro": "Huevos", "ultimo_precio": 0.0, "ultimo_proveedor": ""},
-]
-
-COLUMNAS_PRESUPUESTO_ESPERADAS: list[tuple[str, str]] = [
-    ("semana_abastece", "TEXT"),
-    ("fecha_pedido", "TEXT"),
-    ("fecha_pago", "TEXT"),
-    ("estado_pago", "TEXT DEFAULT 'Pendiente'"),
-    ("metodo_pago", "TEXT DEFAULT ''"),
-    ("numero_factura", "TEXT DEFAULT ''"),
-    ("centro_costo", "TEXT"),
-    ("rubro", "TEXT DEFAULT 'Insumos menores'"),
-    ("proveedor", "TEXT DEFAULT ''"),
-    ("insumo", "TEXT"),
-    ("unidad", "TEXT DEFAULT 'und'"),
-    ("cantidad", "REAL DEFAULT 0"),
-    ("precio", "REAL DEFAULT 0"),
-    ("descuento", "REAL DEFAULT 0"),
-    ("total", "REAL DEFAULT 0"),
-    ("documentos_respaldo", "TEXT DEFAULT ''"),
-    ("actualizado_en", "TEXT"),
+CATALOGO_BASE = [
+    {"insumo": "Arroz superior", "unidad": "saco 50kg", "rubro": "Insumos menores", "ultimo_precio": 165.0, "ultimo_proveedor": "MAKRO TRUX"},
+    {"insumo": "Aceite vegetal", "unidad": "bidon 20L", "rubro": "Insumos menores", "ultimo_precio": 138.0, "ultimo_proveedor": "MAKRO TRUX"},
+    {"insumo": "Azúcar rubia", "unidad": "saco 50kg", "rubro": "Insumos menores", "ultimo_precio": 142.0, "ultimo_proveedor": "MAKRO TRUX"},
+    {"insumo": "Papa blanca", "unidad": "kg", "rubro": "Tubérculos", "ultimo_precio": 2.4, "ultimo_proveedor": "SHUGUR"},
+    {"insumo": "Cebolla roja", "unidad": "kg", "rubro": "Verduras", "ultimo_precio": 2.8, "ultimo_proveedor": "SHUGUR"},
+    {"insumo": "Tomate italiano", "unidad": "kg", "rubro": "Verduras", "ultimo_precio": 3.2, "ultimo_proveedor": "SHUGUR"},
+    {"insumo": "Pollo entero", "unidad": "kg", "rubro": "Aves", "ultimo_precio": 9.8, "ultimo_proveedor": "SAN FERNANDO"},
+    {"insumo": "Huevo rosado", "unidad": "jaba 30und", "rubro": "Huevos", "ultimo_precio": 15.5, "ultimo_proveedor": "YUGOCORP"},
+    {"insumo": "Balón de gas 10kg", "unidad": "und", "rubro": "Gas de cocina", "ultimo_precio": 48.0, "ultimo_proveedor": "MAKRO TRUX"},
 ]
 
 
-def _get_database_url() -> str | None:
-    env_url = (os.environ.get("DATABASE_URL") or "").strip()
-    if env_url:
-        return env_url
-    if st is not None:
-        try:
-            sec_url = str(st.secrets.get("DATABASE_URL", "") or "").strip()
-            if sec_url:
-                return sec_url
-        except Exception:
-            pass
-    return None
+# ==========================================
+# CONEXIÓN POSTGRESQL
+# ==========================================
+def _obtener_database_url() -> str:
+    url = os.getenv("DATABASE_URL", "").strip()
+    if url:
+        return url
+    try:
+        if "postgres" in st.secrets and "url" in st.secrets["postgres"]:
+            return str(st.secrets["postgres"]["url"]).strip()
+        if "DATABASE_URL" in st.secrets:
+            return str(st.secrets["DATABASE_URL"]).strip()
+    except Exception:
+        pass
+    return ""
 
 
-def _es_postgres() -> bool:
-    url = _get_database_url()
-    return bool(url and (url.startswith("postgres://") or url.startswith("postgresql://")))
-
-
-def _connect():
-    if _es_postgres():
-        import psycopg2  # type: ignore
-
-        return psycopg2.connect(_get_database_url())
-
-    conn = sqlite3.connect(DB_PATH, timeout=30, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("PRAGMA synchronous=NORMAL;")
-    return conn
-
-
-def _sql(query: str) -> str:
-    if _es_postgres():
-        return query.replace("?", "%s")
-    return query
+def get_conn():
+    url = _obtener_database_url()
+    if not url:
+        raise RuntimeError("No se encontró DATABASE_URL en variables de entorno ni en st.secrets.")
+    return psycopg2.connect(url, sslmode="require" if "localhost" not in url and "127.0.0.1" not in url else "prefer")
 
 
 def normalizar_semana(valor: Any) -> str:
@@ -163,711 +117,658 @@ def normalizar_semana(valor: Any) -> str:
     txt = str(valor).strip()
     if not txt or txt.lower() in {"nan", "none", "todas", "todos"}:
         return ""
-    m = re.search(r"\d+", txt)
+    m = re.search(r"(\d{1,2})", txt)
     if not m:
         return ""
-    return str(int(m.group(0)))
+    num = int(m.group(1))
+    return str(num)
 
 
-def _normalizar_op(valor: Any) -> str:
-    txt = str(valor or "").strip().upper()
-    if txt in {"UNIF", "UNIFRUTTI"}:
-        return "UNIFRUTTI"
-    if txt in {"AGROOLMOS", "AGROLMOS"}:
-        return "FOODBANK"
-    return txt or "ACP"
-
-
-def _fecha_iso(valor: Any) -> str | None:
-    if valor is None or valor == "":
-        return None
-    if isinstance(valor, (date, datetime)):
-        return valor.strftime("%Y-%m-%d")
+def _normalizar_anio(valor: Any, defecto: str = "2026") -> str:
+    if valor is None:
+        return defecto
     txt = str(valor).strip()
-    if not txt or txt.lower() in {"nan", "none", "nat", "null"}:
-        return None
-    return txt[:10]
-
-
-def _to_float(valor: Any, defecto: float = 0.0) -> float:
-    if valor is None or valor == "":
-        return defecto
-    if isinstance(valor, (int, float)):
-        return float(valor)
-    txt = str(valor).replace("S/", "").replace(" ", "").strip()
-    if "," in txt and "." in txt:
-        txt = txt.replace(".", "").replace(",", ".") if txt.rfind(",") > txt.rfind(".") else txt.replace(",", "")
-    elif "," in txt:
-        txt = txt.replace(",", ".")
-    try:
-        return float(txt)
-    except ValueError:
-        return defecto
-
-
-def obtener_eerr(rubro: str | None) -> str:
-    clave = str(rubro or "").strip().lower()
-    return EERR_POR_RUBRO.get(clave, "Costo de ventas - Materia prima")
-
-
-def _asegurar_columnas_presupuestos(cur) -> set[str]:
-    columnas_existentes: set[str] = set()
-    if _es_postgres():
-        for col, tipo in COLUMNAS_PRESUPUESTO_ESPERADAS:
-            cur.execute("SAVEPOINT sp_add_col")
-            try:
-                cur.execute(f"ALTER TABLE presupuestos ADD COLUMN IF NOT EXISTS {col} {tipo}")
-                cur.execute("RELEASE SAVEPOINT sp_add_col")
-            except Exception:
-                cur.execute("ROLLBACK TO SAVEPOINT sp_add_col")
-        cur.execute(
-            """
-            SELECT column_name
-            FROM information_schema.columns
-            WHERE table_schema = 'public' AND table_name = 'presupuestos'
-            """
-        )
-        columnas_existentes = {str(r[0]) for r in cur.fetchall()}
-    else:
-        cur.execute("PRAGMA table_info(presupuestos)")
-        existentes_info = {str(r[1]) for r in cur.fetchall()}
-        for col, tipo in COLUMNAS_PRESUPUESTO_ESPERADAS:
-            if col not in existentes_info:
-                cur.execute(f"ALTER TABLE presupuestos ADD COLUMN {col} {tipo}")
-        cur.execute("PRAGMA table_info(presupuestos)")
-        columnas_existentes = {str(r[1]) for r in cur.fetchall()}
-    return columnas_existentes
-
-
-def _obtener_columnas_not_null_postgres(cur) -> dict[str, str]:
-    if not _es_postgres():
-        return {}
-    cur.execute(
-        """
-        SELECT column_name, data_type
-        FROM information_schema.columns
-        WHERE table_schema = 'public'
-          AND table_name = 'presupuestos'
-          AND is_nullable = 'NO'
-        """
-    )
-    return {str(r[0]): str(r[1]).lower() for r in cur.fetchall()}
-
-
-def _valor_fallback_not_null(col: str, dtype: str, reg: dict[str, Any]) -> Any:
-    if col == "fecha_pago":
-        return reg.get("fecha_pedido") or date.today().strftime("%Y-%m-%d")
-    if col == "fecha_pedido":
-        return date.today().strftime("%Y-%m-%d")
-    if col == "actualizado_en":
-        ahora_dt = datetime.now().replace(microsecond=0)
-        return ahora_dt if "timestamp" in dtype else ahora_dt.isoformat(timespec="seconds")
-    if "int" in dtype or "numeric" in dtype or "double" in dtype or "real" in dtype:
-        return 0
-    if "bool" in dtype:
-        return False
-    if "date" in dtype:
-        return date.today().strftime("%Y-%m-%d")
-    if "timestamp" in dtype:
-        return datetime.now().replace(microsecond=0)
-    return ""
+    m = re.search(r"(20\d{2})", txt)
+    return m.group(1) if m else defecto
 
 
 def inicializar_bd() -> None:
-    conn = _connect()
-    try:
-        cur = conn.cursor()
-        pk_sql = "SERIAL PRIMARY KEY" if _es_postgres() else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    sql_tablas = """
+    CREATE TABLE IF NOT EXISTS rubros_eerr (
+        rubro VARCHAR(120) PRIMARY KEY,
+        eerr VARCHAR(180) NOT NULL
+    );
 
-        cur.execute(
-            f"""
-            CREATE TABLE IF NOT EXISTS rubros (
-                id {pk_sql},
-                nombre TEXT UNIQUE NOT NULL
-            )
-            """
-        )
-        cur.execute(
-            f"""
-            CREATE TABLE IF NOT EXISTS proveedores (
-                id {pk_sql},
-                nombre TEXT UNIQUE NOT NULL,
-                es_verdura INTEGER NOT NULL DEFAULT 0
-            )
-            """
-        )
-        cur.execute(
-            f"""
-            CREATE TABLE IF NOT EXISTS ordenes_pedido (
-                id {pk_sql},
-                codigo TEXT UNIQUE NOT NULL,
-                proveedor TEXT,
-                tipo_pedido TEXT,
-                centro_costo TEXT,
-                fecha_pedido TEXT,
-                semana_abastece TEXT,
-                observaciones TEXT,
-                estado TEXT DEFAULT 'Pendiente',
-                creado_en TEXT
-            )
-            """
-        )
-        cur.execute(
-            f"""
-            CREATE TABLE IF NOT EXISTS ordenes_pedido_items (
-                id {pk_sql},
-                orden_codigo TEXT NOT NULL,
-                proveedor TEXT,
-                insumo TEXT NOT NULL,
-                unidad TEXT DEFAULT 'und',
-                cantidad REAL DEFAULT 0,
-                observaciones TEXT,
-                estado_presupuesto TEXT DEFAULT 'Pendiente'
-            )
-            """
-        )
-        cur.execute(
-            f"""
-            CREATE TABLE IF NOT EXISTS presupuestos (
-                id {pk_sql},
-                semana_abastece TEXT NOT NULL,
-                fecha_pedido TEXT,
-                fecha_pago TEXT,
-                estado_pago TEXT DEFAULT 'Pendiente',
-                metodo_pago TEXT DEFAULT '',
-                numero_factura TEXT DEFAULT '',
-                centro_costo TEXT NOT NULL,
-                rubro TEXT DEFAULT 'Insumos menores',
-                proveedor TEXT DEFAULT '',
-                insumo TEXT NOT NULL,
-                unidad TEXT DEFAULT 'und',
-                cantidad REAL DEFAULT 0,
-                precio REAL DEFAULT 0,
-                descuento REAL DEFAULT 0,
-                total REAL DEFAULT 0,
-                documentos_respaldo TEXT DEFAULT '',
-                actualizado_en TEXT
-            )
-            """
-        )
+    CREATE TABLE IF NOT EXISTS proveedores_maestro (
+        id SERIAL PRIMARY KEY,
+        nombre VARCHAR(140) UNIQUE NOT NULL,
+        es_verdura BOOLEAN NOT NULL DEFAULT FALSE,
+        creado_en TIMESTAMP NOT NULL DEFAULT NOW()
+    );
 
-        _asegurar_columnas_presupuestos(cur)
+    CREATE TABLE IF NOT EXISTS catalogo_insumos (
+        id SERIAL PRIMARY KEY,
+        insumo VARCHAR(200) UNIQUE NOT NULL,
+        unidad VARCHAR(40) NOT NULL DEFAULT 'und',
+        rubro VARCHAR(120) NOT NULL DEFAULT 'Insumos menores',
+        ultimo_precio NUMERIC(12,2) NOT NULL DEFAULT 0,
+        ultimo_proveedor VARCHAR(140) NOT NULL DEFAULT '',
+        actualizado_en TIMESTAMP NOT NULL DEFAULT NOW()
+    );
 
-        cur.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_presupuestos_op_sem
-            ON presupuestos (centro_costo, semana_abastece)
-            """
-        )
+    CREATE TABLE IF NOT EXISTS ordenes_pedido (
+        codigo VARCHAR(40) PRIMARY KEY,
+        anio VARCHAR(4) NOT NULL DEFAULT '2026',
+        proveedor VARCHAR(140) NOT NULL DEFAULT 'GENERAL',
+        tipo_pedido VARCHAR(100) NOT NULL DEFAULT 'Insumos menores',
+        centro_costo VARCHAR(60) NOT NULL DEFAULT 'ACP',
+        fecha_pedido DATE NOT NULL DEFAULT CURRENT_DATE,
+        semana_abastece VARCHAR(10) NOT NULL DEFAULT '0',
+        observaciones TEXT NOT NULL DEFAULT '',
+        estado VARCHAR(30) NOT NULL DEFAULT 'Pendiente',
+        creado_en TIMESTAMP NOT NULL DEFAULT NOW()
+    );
 
-        for r in RUBROS_BASE:
-            if _es_postgres():
-                cur.execute(_sql("INSERT INTO rubros (nombre) VALUES (?) ON CONFLICT (nombre) DO NOTHING"), (r,))
-            else:
-                cur.execute(_sql("INSERT OR IGNORE INTO rubros (nombre) VALUES (?)"), (r,))
+    CREATE TABLE IF NOT EXISTS ordenes_pedido_items (
+        id SERIAL PRIMARY KEY,
+        codigo_orden VARCHAR(40) NOT NULL REFERENCES ordenes_pedido(codigo) ON DELETE CASCADE,
+        proveedor VARCHAR(140) NOT NULL DEFAULT '',
+        insumo VARCHAR(200) NOT NULL,
+        unidad VARCHAR(40) NOT NULL DEFAULT 'und',
+        cantidad NUMERIC(12,2) NOT NULL DEFAULT 0,
+        observaciones TEXT NOT NULL DEFAULT '',
+        enviado_presupuesto BOOLEAN NOT NULL DEFAULT FALSE
+    );
 
-        for p in PROVEEDORES_MAESTROS:
-            if _es_postgres():
-                cur.execute(_sql("INSERT INTO proveedores (nombre, es_verdura) VALUES (?, 0) ON CONFLICT (nombre) DO NOTHING"), (p,))
-            else:
-                cur.execute(_sql("INSERT OR IGNORE INTO proveedores (nombre, es_verdura) VALUES (?, 0)"), (p,))
+    CREATE TABLE IF NOT EXISTS presupuestos (
+        id SERIAL PRIMARY KEY,
+        anio VARCHAR(4) NOT NULL DEFAULT '2026',
+        semana_abastece VARCHAR(10) NOT NULL DEFAULT '0',
+        fecha_pedido DATE NOT NULL DEFAULT CURRENT_DATE,
+        fecha_pago DATE NULL,
+        estado_pago VARCHAR(30) NOT NULL DEFAULT 'Pendiente',
+        metodo_pago VARCHAR(80) NOT NULL DEFAULT '',
+        numero_factura VARCHAR(80) NOT NULL DEFAULT '',
+        centro_costo VARCHAR(60) NOT NULL DEFAULT 'ACP',
+        rubro VARCHAR(120) NOT NULL DEFAULT 'Insumos menores',
+        proveedor VARCHAR(140) NOT NULL DEFAULT '',
+        insumo VARCHAR(200) NOT NULL,
+        unidad VARCHAR(40) NOT NULL DEFAULT 'und',
+        cantidad NUMERIC(12,2) NOT NULL DEFAULT 0,
+        precio NUMERIC(12,2) NOT NULL DEFAULT 0,
+        descuento NUMERIC(12,2) NOT NULL DEFAULT 0,
+        total NUMERIC(12,2) NOT NULL DEFAULT 0,
+        documentos_respaldo TEXT NOT NULL DEFAULT '',
+        creado_en TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    """
 
-        for pv in PROVEEDORES_VERDURAS_BASE:
-            if _es_postgres():
-                cur.execute(_sql("INSERT INTO proveedores (nombre, es_verdura) VALUES (?, 1) ON CONFLICT (nombre) DO NOTHING"), (pv,))
-            else:
-                cur.execute(_sql("INSERT OR IGNORE INTO proveedores (nombre, es_verdura) VALUES (?, 1)"), (pv,))
+    sql_migraciones = [
+        "ALTER TABLE ordenes_pedido ADD COLUMN IF NOT EXISTS anio VARCHAR(4) NOT NULL DEFAULT '2026';",
+        "ALTER TABLE presupuestos ADD COLUMN IF NOT EXISTS anio VARCHAR(4) NOT NULL DEFAULT '2026';",
+        "CREATE INDEX IF NOT EXISTS idx_presupuestos_anio_op_sem ON presupuestos (anio, centro_costo, semana_abastece);",
+        "CREATE INDEX IF NOT EXISTS idx_ordenes_anio_op_sem ON ordenes_pedido (anio, centro_costo, semana_abastece);",
+    ]
 
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql_tablas)
+            for stmt in sql_migraciones:
+                cur.execute(stmt)
+            for rub, eerr in RUBROS_EERR_BASE.items():
+                cur.execute(
+                    """
+                    INSERT INTO rubros_eerr (rubro, eerr)
+                    VALUES (%s, %s)
+                    ON CONFLICT (rubro) DO NOTHING
+                    """,
+                    (rub, eerr),
+                )
+            for prov in PROVEEDORES_MAESTROS:
+                cur.execute(
+                    """
+                    INSERT INTO proveedores_maestro (nombre, es_verdura)
+                    VALUES (%s, FALSE)
+                    ON CONFLICT (nombre) DO NOTHING
+                    """,
+                    (prov,),
+                )
+            for item in CATALOGO_BASE:
+                cur.execute(
+                    """
+                    INSERT INTO catalogo_insumos (insumo, unidad, rubro, ultimo_precio, ultimo_proveedor)
+                    VALUES (%s, %s, %s, %s, %s)
+                    ON CONFLICT (insumo) DO NOTHING
+                    """,
+                    (item["insumo"], item["unidad"], item["rubro"], item["ultimo_precio"], item["ultimo_proveedor"]),
+                )
         conn.commit()
-    finally:
-        conn.close()
 
 
-inicializar_bd()
+def _asegurar_inicializado() -> None:
+    if not st.session_state.get("_bd_inicializada_v2"):
+        try:
+            inicializar_bd()
+            st.session_state["_bd_inicializada_v2"] = True
+        except Exception:
+            pass
+
+
+# ==========================================
+# RUBROS, PROVEEDORES Y CATÁLOGO
+# ==========================================
+def obtener_eerr(rubro: str) -> str:
+    r = str(rubro or "").strip()
+    if not r:
+        return "Costo de ventas - Materia prima"
+    if r in RUBROS_EERR_BASE:
+        return RUBROS_EERR_BASE[r]
+    custom = st.session_state.get("rubros_eerr_sesion") or {}
+    if r in custom:
+        return custom[r]
+    try:
+        _asegurar_inicializado()
+        with get_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT eerr FROM rubros_eerr WHERE LOWER(rubro) = LOWER(%s) LIMIT 1", (r,))
+                row = cur.fetchone()
+                if row:
+                    return str(row[0])
+    except Exception:
+        pass
+    return "Costo de ventas - Materia prima"
 
 
 def obtener_rubros_actuales() -> list[str]:
-    conn = _connect()
+    rubros = list(RUBROS_EERR_BASE.keys())
     try:
-        cur = conn.cursor()
-        cur.execute("SELECT nombre FROM rubros ORDER BY id ASC")
-        rows = [str(r[0]).strip() for r in cur.fetchall() if r and r[0]]
-    finally:
-        conn.close()
+        _asegurar_inicializado()
+        with get_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT rubro FROM rubros_eerr ORDER BY rubro")
+                for (r,) in cur.fetchall():
+                    if r and r not in rubros:
+                        rubros.append(str(r))
+    except Exception:
+        pass
+    for r in st.session_state.get("rubros_creados_sesion") or []:
+        if r and r not in rubros:
+            rubros.append(r)
+    return rubros
 
-    sesion = list(st.session_state.get("rubros_creados_sesion") or []) if st is not None else []
-    out: list[str] = []
-    for item in RUBROS_BASE + rows + sesion:
-        limpio = str(item or "").strip()
-        if limpio and limpio not in out:
-            out.append(limpio)
-    return out
 
-
-def registrar_nuevo_rubro(nombre: str) -> str:
+def registrar_nuevo_rubro(nombre: str, eerr: str = "Costo de ventas - Materia prima") -> str:
     limpio = str(nombre or "").strip()
     if not limpio:
         return ""
-    conn = _connect()
+    eerr_limpio = str(eerr or "Costo de ventas - Materia prima").strip()
+    sesion_rub = st.session_state.setdefault("rubros_creados_sesion", [])
+    if limpio not in sesion_rub:
+        sesion_rub.append(limpio)
+    st.session_state.setdefault("rubros_eerr_sesion", {})[limpio] = eerr_limpio
     try:
-        cur = conn.cursor()
-        if _es_postgres():
-            cur.execute(_sql("INSERT INTO rubros (nombre) VALUES (?) ON CONFLICT (nombre) DO NOTHING"), (limpio,))
-        else:
-            cur.execute(_sql("INSERT OR IGNORE INTO rubros (nombre) VALUES (?)"), (limpio,))
-        conn.commit()
-    finally:
-        conn.close()
-    if st is not None:
-        lista = st.session_state.setdefault("rubros_creados_sesion", [])
-        if limpio not in lista:
-            lista.append(limpio)
+        _asegurar_inicializado()
+        with get_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO rubros_eerr (rubro, eerr)
+                    VALUES (%s, %s)
+                    ON CONFLICT (rubro) DO UPDATE SET eerr = EXCLUDED.eerr
+                    """,
+                    (limpio, eerr_limpio),
+                )
+            conn.commit()
+    except Exception:
+        pass
     return limpio
-
-
-def obtener_proveedores_verduras() -> list[str]:
-    conn = _connect()
-    try:
-        cur = conn.cursor()
-        cur.execute("SELECT nombre FROM proveedores WHERE es_verdura = 1 ORDER BY nombre ASC")
-        rows = [str(r[0]).strip() for r in cur.fetchall() if r and r[0]]
-    finally:
-        conn.close()
-    sesion = list(st.session_state.get("proveedores_verduras_sesion") or []) if st is not None else []
-    out: list[str] = []
-    for item in PROVEEDORES_VERDURAS_BASE + rows + sesion:
-        if item and item not in out:
-            out.append(item)
-    return out
-
-
-def obtener_proveedores_pedidos() -> list[str]:
-    conn = _connect()
-    try:
-        cur = conn.cursor()
-        cur.execute("SELECT nombre FROM proveedores WHERE es_verdura = 0 ORDER BY nombre ASC")
-        rows = [str(r[0]).strip() for r in cur.fetchall() if r and r[0]]
-    finally:
-        conn.close()
-    out: list[str] = []
-    for item in PROVEEDORES_MAESTROS + rows:
-        if item and item not in out:
-            out.append(item)
-    return out
 
 
 def registrar_proveedor_en_sesion(nombre: str, es_verdura: bool = False) -> str:
     limpio = str(nombre or "").strip().upper()
-    if not limpio or limpio == "NAN":
+    if not limpio or limpio in {"NAN", "NONE"}:
         return ""
     if limpio == "MAKRO":
         limpio = "MAKRO TRUX"
     elif limpio == "MAKRI CIX":
         limpio = "MAKRO CIX"
 
+    destino = "proveedores_verduras_sesion" if es_verdura else "proveedores_creados_sesion"
+    lista = st.session_state.setdefault(destino, [])
+    if limpio not in lista:
+        lista.append(limpio)
+
     try:
-        conn = _connect()
-        try:
-            cur = conn.cursor()
-            if _es_postgres():
+        _asegurar_inicializado()
+        with get_conn() as conn:
+            with conn.cursor() as cur:
                 cur.execute(
-                    _sql("INSERT INTO proveedores (nombre, es_verdura) VALUES (?, ?) ON CONFLICT (nombre) DO NOTHING"),
-                    (limpio, 1 if es_verdura else 0),
-                )
-            else:
-                cur.execute(
-                    _sql("INSERT OR IGNORE INTO proveedores (nombre, es_verdura) VALUES (?, ?)"),
-                    (limpio, 1 if es_verdura else 0),
+                    """
+                    INSERT INTO proveedores_maestro (nombre, es_verdura)
+                    VALUES (%s, %s)
+                    ON CONFLICT (nombre) DO UPDATE
+                    SET es_verdura = proveedores_maestro.es_verdura OR EXCLUDED.es_verdura
+                    """,
+                    (limpio, bool(es_verdura)),
                 )
             conn.commit()
-        finally:
-            conn.close()
     except Exception:
         pass
-
-    if st is not None:
-        clave = "proveedores_verduras_sesion" if es_verdura else "proveedores_creados_sesion"
-        lista = st.session_state.setdefault(clave, [])
-        if limpio not in lista:
-            lista.append(limpio)
     return limpio
 
 
-def obtener_catalogo() -> list[dict[str, Any]]:
-    conn = _connect()
+def obtener_proveedores_pedidos() -> list[str]:
+    provs = list(PROVEEDORES_MAESTROS)
     try:
-        cur = conn.cursor()
-        cur.execute(
-            """
-            SELECT insumo, unidad, rubro, precio, proveedor
-            FROM presupuestos
-            WHERE TRIM(insumo) <> ''
-            ORDER BY id DESC
-            """
-        )
-        rows = cur.fetchall()
-    finally:
-        conn.close()
+        _asegurar_inicializado()
+        with get_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT nombre FROM proveedores_maestro WHERE es_verdura = FALSE ORDER BY nombre")
+                for (n,) in cur.fetchall():
+                    if n and n not in provs:
+                        provs.append(str(n))
+    except Exception:
+        pass
+    for n in st.session_state.get("proveedores_creados_sesion") or []:
+        if n and n not in provs:
+            provs.append(n)
+    return provs
 
-    mapa: dict[str, dict[str, Any]] = {c["insumo"]: dict(c) for c in CATALOGO_BASE}
-    for r in rows:
-        ins = str(r[0] or "").strip()
-        if not ins:
-            continue
-        if ins not in mapa:
-            mapa[ins] = {
-                "insumo": ins,
-                "unidad": str(r[1] or "und").strip() or "und",
-                "rubro": str(r[2] or "Insumos menores").strip() or "Insumos menores",
-                "ultimo_precio": _to_float(r[3], 0.0),
-                "ultimo_proveedor": str(r[4] or "").strip(),
-            }
-    return list(mapa.values())
+
+def obtener_proveedores_verduras() -> list[str]:
+    provs = []
+    try:
+        _asegurar_inicializado()
+        with get_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT nombre FROM proveedores_maestro WHERE es_verdura = TRUE ORDER BY nombre")
+                for (n,) in cur.fetchall():
+                    if n and n not in provs:
+                        provs.append(str(n))
+    except Exception:
+        pass
+    for n in st.session_state.get("proveedores_verduras_sesion") or []:
+        if n and n not in provs:
+            provs.append(n)
+    return provs
+
+
+def obtener_catalogo() -> list[dict[str, Any]]:
+    catalogo = [dict(x) for x in CATALOGO_BASE]
+    mapa = {x["insumo"].lower(): i for i, x in enumerate(catalogo)}
+    try:
+        _asegurar_inicializado()
+        with get_conn() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("SELECT insumo, unidad, rubro, ultimo_precio, ultimo_proveedor FROM catalogo_insumos ORDER BY insumo")
+                for row in cur.fetchall():
+                    entry = {
+                        "insumo": str(row["insumo"]),
+                        "unidad": str(row["unidad"] or "und"),
+                        "rubro": str(row["rubro"] or "Insumos menores"),
+                        "ultimo_precio": float(row["ultimo_precio"] or 0.0),
+                        "ultimo_proveedor": str(row["ultimo_proveedor"] or ""),
+                    }
+                    k = entry["insumo"].lower()
+                    if k in mapa:
+                        catalogo[mapa[k]] = entry
+                    else:
+                        catalogo.append(entry)
+    except Exception:
+        pass
+    return catalogo
 
 
 def obtener_memoria_predictiva() -> dict[str, dict[str, Any]]:
-    conn = _connect()
-    try:
-        cur = conn.cursor()
-        cur.execute(
-            """
-            SELECT insumo, unidad, rubro, precio, proveedor
-            FROM presupuestos
-            WHERE TRIM(insumo) <> ''
-            ORDER BY id ASC
-            """
-        )
-        rows = cur.fetchall()
-    finally:
-        conn.close()
-
-    memoria: dict[str, dict[str, Any]] = {}
-    for c in CATALOGO_BASE:
-        memoria[c["insumo"]] = dict(c)
-    for r in rows:
-        ins = str(r[0] or "").strip()
-        if not ins:
-            continue
-        memoria[ins] = {
-            "insumo": ins,
-            "unidad": str(r[1] or "und").strip() or "und",
-            "rubro": str(r[2] or "Insumos menores").strip() or "Insumos menores",
-            "ultimo_precio": _to_float(r[3], 0.0),
-            "ultimo_proveedor": str(r[4] or "").strip(),
+    mem: dict[str, dict[str, Any]] = {}
+    for item in obtener_catalogo():
+        mem[item["insumo"]] = {
+            "unidad": item["unidad"],
+            "rubro": item["rubro"],
+            "ultimo_precio": float(item["ultimo_precio"] or 0.0),
+            "ultimo_proveedor": item["ultimo_proveedor"],
         }
-    return memoria
+    try:
+        _asegurar_inicializado()
+        with get_conn() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    """
+                    SELECT DISTINCT ON (LOWER(insumo))
+                        insumo, unidad, rubro, precio, proveedor, anio, semana_abastece
+                    FROM presupuestos
+                    WHERE TRIM(insumo) <> ''
+                    ORDER BY LOWER(insumo), anio DESC, CAST(NULLIF(REGEXP_REPLACE(semana_abastece, '[^0-9]', '', 'g'), '') AS INTEGER) DESC NULLS LAST, id DESC
+                    """
+                )
+                for r in cur.fetchall():
+                    ins = str(r["insumo"]).strip()
+                    mem[ins] = {
+                        "unidad": str(r["unidad"] or mem.get(ins, {}).get("unidad") or "und"),
+                        "rubro": str(r["rubro"] or mem.get(ins, {}).get("rubro") or "Insumos menores"),
+                        "ultimo_precio": float(r["precio"] or mem.get(ins, {}).get("ultimo_precio") or 0.0),
+                        "ultimo_proveedor": str(r["proveedor"] or mem.get(ins, {}).get("ultimo_proveedor") or ""),
+                    }
+    except Exception:
+        pass
+    return mem
 
 
+# ==========================================
+# ÓRDENES DE PEDIDO
+# ==========================================
 def guardar_orden_pedido(
     proveedor: str,
     tipo_pedido: str,
     centro_costo: str,
-    fecha_pedido: Any,
+    fecha_pedido: date,
     semana_abastece: str,
     observaciones: str,
     items: list[dict[str, Any]],
     enlazar_presupuesto: bool = True,
+    anio: str | None = None,
 ) -> str:
-    sem_norm = normalizar_semana(semana_abastece) or "0"
-    op_norm = _normalizar_op(centro_costo)
-    codigo = f"OP-{op_norm}-S{sem_norm}-{datetime.now().strftime('%Y%m%d%H%M%S')}"
-    ahora = datetime.now().replace(microsecond=0)
+    _asegurar_inicializado()
+    anio_val = _normalizar_anio(anio or (fecha_pedido.year if fecha_pedido else "2026"))
+    sem_val = normalizar_semana(semana_abastece) or "0"
+    op_val = str(centro_costo or "ACP").strip().upper()
+    fecha_val = fecha_pedido or date.today()
 
-    conn = _connect()
-    try:
-        cur = conn.cursor()
-        cur.execute(
-            _sql(
-                """
-                INSERT INTO ordenes_pedido
-                (codigo, proveedor, tipo_pedido, centro_costo, fecha_pedido, semana_abastece, observaciones, estado, creado_en)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'Pendiente', ?)
-                """
-            ),
-            (
-                codigo,
-                str(proveedor or "GENERAL").strip(),
-                str(tipo_pedido or "Insumos menores").strip(),
-                op_norm,
-                _fecha_iso(fecha_pedido) or date.today().strftime("%Y-%m-%d"),
-                sem_norm,
-                str(observaciones or "").strip(),
-                ahora if _es_postgres() else ahora.isoformat(timespec="seconds"),
-            ),
-        )
-        for it in items or []:
-            ins = str(it.get("insumo") or "").strip()
-            if not ins:
-                continue
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM ordenes_pedido WHERE anio = %s", (anio_val,))
+            corr = int(cur.fetchone()[0] or 0) + 1
+            codigo = f"OP-{anio_val}-S{sem_val}-{corr:04d}"
+
             cur.execute(
-                _sql(
-                    """
-                    INSERT INTO ordenes_pedido_items
-                    (orden_codigo, proveedor, insumo, unidad, cantidad, observaciones, estado_presupuesto)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """
-                ),
+                """
+                INSERT INTO ordenes_pedido (
+                    codigo, anio, proveedor, tipo_pedido, centro_costo,
+                    fecha_pedido, semana_abastece, observaciones, estado
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'Pendiente')
+                """,
                 (
                     codigo,
-                    str(it.get("proveedor") or proveedor or "").strip(),
-                    ins,
-                    str(it.get("unidad") or "und").strip() or "und",
-                    _to_float(it.get("cantidad"), 0.0),
-                    str(it.get("observaciones") or "").strip(),
-                    "Pendiente" if enlazar_presupuesto else "Omitido",
+                    anio_val,
+                    str(proveedor or "GENERAL").strip(),
+                    str(tipo_pedido or "Insumos menores").strip(),
+                    op_val,
+                    fecha_val,
+                    sem_val,
+                    str(observaciones or "").strip(),
                 ),
             )
+
+            for it in items:
+                ins = str(it.get("insumo") or "").strip()
+                if not ins:
+                    continue
+                prov_i = str(it.get("proveedor") or proveedor or "").strip()
+                und_i = str(it.get("unidad") or "und").strip() or "und"
+                cant_i = float(it.get("cantidad") or 0.0)
+                obs_i = str(it.get("observaciones") or "").strip()
+
+                cur.execute(
+                    """
+                    INSERT INTO ordenes_pedido_items (
+                        codigo_orden, proveedor, insumo, unidad, cantidad, observaciones, enviado_presupuesto
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (codigo, prov_i, ins, und_i, cant_i, obs_i, bool(enlazar_presupuesto)),
+                )
+
+                if enlazar_presupuesto:
+                    cur.execute(
+                        """
+                        INSERT INTO presupuestos (
+                            anio, semana_abastece, fecha_pedido, estado_pago, metodo_pago,
+                            numero_factura, centro_costo, rubro, proveedor, insumo,
+                            unidad, cantidad, precio, descuento, total, documentos_respaldo
+                        )
+                        VALUES (%s, %s, %s, 'Pendiente', '', '', %s, 'Insumos menores', %s, %s, %s, %s, 0, 0, 0, %s)
+                        """,
+                        (anio_val, sem_val, fecha_val, op_val, prov_i, ins, und_i, cant_i, f"Orden {codigo} | {obs_i}".strip(" |")),
+                    )
         conn.commit()
-    finally:
-        conn.close()
     return codigo
 
 
-def consultar_historial_ordenes() -> list[dict[str, Any]]:
-    conn = _connect()
-    try:
-        cur = conn.cursor()
-        cur.execute("SELECT * FROM ordenes_pedido ORDER BY id DESC")
-        cols = [d[0] for d in cur.description]
-        return [dict(zip(cols, r)) for r in cur.fetchall()]
-    finally:
-        conn.close()
+def consultar_historial_ordenes(anio: str | None = None) -> list[dict[str, Any]]:
+    _asegurar_inicializado()
+    with get_conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            if anio and anio != "Todos":
+                cur.execute("SELECT * FROM ordenes_pedido WHERE anio = %s ORDER BY creado_en DESC", (_normalizar_anio(anio),))
+            else:
+                cur.execute("SELECT * FROM ordenes_pedido ORDER BY creado_en DESC")
+            return [dict(r) for r in cur.fetchall()]
 
 
 def actualizar_historial_orden(codigo: str, estado: str, observaciones: str = "") -> None:
-    conn = _connect()
-    try:
-        cur = conn.cursor()
-        cur.execute(
-            _sql("UPDATE ordenes_pedido SET estado = ?, observaciones = ? WHERE codigo = ?"),
-            (str(estado or "Pendiente"), str(observaciones or ""), str(codigo or "")),
-        )
-        conn.commit()
-    finally:
-        conn.close()
-
-
-def obtener_pendientes_orden_para_presupuesto(semana: str | None = None, centro_costo: str | None = None) -> list[dict[str, Any]]:
-    conn = _connect()
-    try:
-        cur = conn.cursor()
-        sql = """
-            SELECT i.id, i.orden_codigo, i.proveedor, i.insumo, i.unidad, i.cantidad, i.observaciones,
-                   o.centro_costo, o.semana_abastece, o.fecha_pedido
-            FROM ordenes_pedido_items i
-            JOIN ordenes_pedido o ON o.codigo = i.orden_codigo
-            WHERE i.estado_presupuesto = 'Pendiente'
-        """
-        params: list[Any] = []
-        if semana:
-            sql += _sql(" AND o.semana_abastece = ?")
-            params.append(normalizar_semana(semana))
-        if centro_costo:
-            sql += _sql(" AND o.centro_costo = ?")
-            params.append(_normalizar_op(centro_costo))
-        sql += " ORDER BY i.id ASC"
-        cur.execute(_sql(sql), params)
-        cols = [d[0] for d in cur.description]
-        return [dict(zip(cols, r)) for r in cur.fetchall()]
-    finally:
-        conn.close()
-
-
-def marcar_pendientes_presupuesto_completados(item_ids: list[int]) -> None:
-    if not item_ids:
-        return
-    conn = _connect()
-    try:
-        cur = conn.cursor()
-        for item_id in item_ids:
+    _asegurar_inicializado()
+    with get_conn() as conn:
+        with conn.cursor() as cur:
             cur.execute(
-                _sql("UPDATE ordenes_pedido_items SET estado_presupuesto = 'Completado' WHERE id = ?"),
-                (int(item_id),),
+                "UPDATE ordenes_pedido SET estado = %s, observaciones = %s WHERE codigo = %s",
+                (estado, observaciones, codigo),
             )
         conn.commit()
-    finally:
-        conn.close()
 
 
-def guardar_presupuesto_filas(
-    filas: list[dict[str, Any]],
-    reemplazar_semana_op: bool = True,
-) -> int:
-    """
-    Guarda filas de presupuesto en la BD con tolerancia a columnas NOT NULL
-    heredadas en PostgreSQL y reemplazo idempotente por (centro_costo, semana_abastece).
-    """
+def obtener_pendientes_orden_para_presupuesto(anio: str | None = None) -> list[dict[str, Any]]:
+    _asegurar_inicializado()
+    with get_conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            if anio and anio != "Todos":
+                cur.execute(
+                    """
+                    SELECT i.*, o.anio, o.semana_abastece, o.centro_costo, o.fecha_pedido
+                    FROM ordenes_pedido_items i
+                    JOIN ordenes_pedido o ON o.codigo = i.codigo_orden
+                    WHERE i.enviado_presupuesto = FALSE AND o.anio = %s
+                    ORDER BY i.id ASC
+                    """,
+                    (_normalizar_anio(anio),),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT i.*, o.anio, o.semana_abastece, o.centro_costo, o.fecha_pedido
+                    FROM ordenes_pedido_items i
+                    JOIN ordenes_pedido o ON o.codigo = i.codigo_orden
+                    WHERE i.enviado_presupuesto = FALSE
+                    ORDER BY i.id ASC
+                    """
+                )
+            return [dict(r) for r in cur.fetchall()]
+
+
+def marcar_pendientes_presupuesto_completados(ids_items: list[int]) -> None:
+    if not ids_items:
+        return
+    _asegurar_inicializado()
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE ordenes_pedido_items SET enviado_presupuesto = TRUE WHERE id = ANY(%s)",
+                (list(ids_items),),
+            )
+        conn.commit()
+
+
+# ==========================================
+# PRESUPUESTOS
+# ==========================================
+def guardar_presupuesto_filas(filas: list[dict[str, Any]], anio_def: str = "2026") -> int:
     if not filas:
         return 0
+    _asegurar_inicializado()
+    anio_fallback = _normalizar_anio(anio_def)
+    insertadas = 0
 
-    registros: list[dict[str, Any]] = []
-    pares_a_reemplazar: set[tuple[str, str]] = set()
-    ahora_dt = datetime.now().replace(microsecond=0)
-    ahora_val = ahora_dt if _es_postgres() else ahora_dt.isoformat(timespec="seconds")
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            for f in filas:
+                ins = str(f.get("insumo") or "").strip()
+                if not ins:
+                    continue
+                anio_val = _normalizar_anio(f.get("anio") or f.get("AÑO") or anio_fallback)
+                sem_val = normalizar_semana(f.get("semana_abastece")) or "0"
+                op_val = str(f.get("centro_costo") or "ACP").strip().upper()
+                rub_val = str(f.get("rubro") or "Insumos menores").strip()
+                prov_val = str(f.get("proveedor") or "").strip()
+                und_val = str(f.get("unidad") or "und").strip() or "und"
+                cant_val = float(f.get("cantidad") or 0.0)
+                prec_val = float(f.get("precio") or 0.0)
+                desc_val = float(f.get("descuento") or 0.0)
+                tot_raw = f.get("total")
+                tot_val = float(tot_raw) if tot_raw is not None and tot_raw != "" else round((cant_val * prec_val) - desc_val, 2)
+                fac_val = str(f.get("numero_factura") or "").strip()
+                est_val = str(f.get("estado_pago") or "Pendiente").strip() or "Pendiente"
+                met_val = str(f.get("metodo_pago") or "").strip()
+                fecha_ped = f.get("fecha_pedido") or date.today()
+                fecha_pag = f.get("fecha_pago")
+                obs_val = str(f.get("documentos_respaldo") or "").strip()
 
-    for r in filas:
-        ins = str(r.get("insumo") or "").strip()
-        if not ins:
-            continue
-        sem = normalizar_semana(r.get("semana_abastece")) or "0"
-        op = _normalizar_op(r.get("centro_costo"))
-        pares_a_reemplazar.add((op, sem))
-
-        cant = round(_to_float(r.get("cantidad"), 0.0), 2)
-        prec = round(_to_float(r.get("precio"), 0.0), 2)
-        desc = round(_to_float(r.get("descuento"), 0.0), 2)
-        tot = round((cant * prec) - desc, 2)
-        met = str(r.get("metodo_pago") or "").strip()
-        est = "Pendiente" if not met else (str(r.get("estado_pago") or "Cancelado").strip() or "Cancelado")
-
-        fecha_ped_iso = _fecha_iso(r.get("fecha_pedido")) or date.today().strftime("%Y-%m-%d")
-        fecha_pag_iso = None if est == "Pendiente" else _fecha_iso(r.get("fecha_pago"))
-
-        registros.append({
-            "semana_abastece": sem,
-            "fecha_pedido": fecha_ped_iso,
-            "fecha_pago": fecha_pag_iso,
-            "estado_pago": est,
-            "metodo_pago": met,
-            "numero_factura": str(r.get("numero_factura") or "").strip(),
-            "centro_costo": op,
-            "rubro": str(r.get("rubro") or "Insumos menores").strip() or "Insumos menores",
-            "proveedor": str(r.get("proveedor") or "").strip(),
-            "insumo": ins,
-            "unidad": str(r.get("unidad") or "und").strip() or "und",
-            "cantidad": cant,
-            "precio": prec,
-            "descuento": desc,
-            "total": tot,
-            "documentos_respaldo": str(r.get("documentos_respaldo") or "").strip(),
-            "actualizado_en": ahora_val,
-        })
-
-    if not registros:
-        return 0
-
-    conn = _connect()
-    try:
-        cur = conn.cursor()
-        cols_bd = _asegurar_columnas_presupuestos(cur)
-        not_null_map = _obtener_columnas_not_null_postgres(cur)
-
-        if _es_postgres() and "fecha_pago" in cols_bd:
-            cur.execute("SAVEPOINT sp_drop_notnull")
-            try:
-                cur.execute("ALTER TABLE presupuestos ALTER COLUMN fecha_pago DROP NOT NULL;")
-                cur.execute("RELEASE SAVEPOINT sp_drop_notnull")
-                not_null_map.pop("fecha_pago", None)
-            except Exception:
-                cur.execute("ROLLBACK TO SAVEPOINT sp_drop_notnull")
-
-        if reemplazar_semana_op and {"centro_costo", "semana_abastece"}.issubset(cols_bd):
-            for op_k, sem_k in pares_a_reemplazar:
+                # Evita duplicados exactos en el mismo año/OP/SEM/factura/insumo
                 cur.execute(
-                    _sql("DELETE FROM presupuestos WHERE centro_costo = ? AND semana_abastece = ?"),
-                    (op_k, sem_k),
+                    """
+                    SELECT id FROM presupuestos
+                    WHERE anio = %s
+                      AND centro_costo = %s
+                      AND semana_abastece = %s
+                      AND LOWER(COALESCE(proveedor, '')) = LOWER(%s)
+                      AND LOWER(COALESCE(numero_factura, '')) = LOWER(%s)
+                      AND LOWER(insumo) = LOWER(%s)
+                      AND cantidad = %s
+                      AND precio = %s
+                    LIMIT 1
+                    """,
+                    (anio_val, op_val, sem_val, prov_val, fac_val, ins, cant_val, prec_val),
                 )
+                existente = cur.fetchone()
+                if existente:
+                    cur.execute(
+                        """
+                        UPDATE presupuestos
+                        SET fecha_pedido = %s, fecha_pago = %s, estado_pago = %s,
+                            metodo_pago = %s, rubro = %s, unidad = %s,
+                            descuento = %s, total = %s, documentos_respaldo = %s
+                        WHERE id = %s
+                        """,
+                        (fecha_ped, fecha_pag, est_val, met_val, rub_val, und_val, desc_val, tot_val, obs_val, existente[0]),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        INSERT INTO presupuestos (
+                            anio, semana_abastece, fecha_pedido, fecha_pago, estado_pago,
+                            metodo_pago, numero_factura, centro_costo, rubro, proveedor,
+                            insumo, unidad, cantidad, precio, descuento, total, documentos_respaldo
+                        )
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        """,
+                        (
+                            anio_val, sem_val, fecha_ped, fecha_pag, est_val,
+                            met_val, fac_val, op_val, rub_val, prov_val,
+                            ins, und_val, cant_val, prec_val, desc_val, tot_val, obs_val,
+                        ),
+                    )
+                insertadas += 1
 
-        cols_insert = [col for col, _ in COLUMNAS_PRESUPUESTO_ESPERADAS if col in cols_bd]
-        placeholders = ", ".join(["?"] * len(cols_insert))
-        sql_insert = _sql(
-            f"INSERT INTO presupuestos ({', '.join(cols_insert)}) VALUES ({placeholders})"
-        )
-
-        def _armar_tupla(reg: dict[str, Any], forzar_fallback_fecha_pago: bool = False) -> tuple[Any, ...]:
-            fila_vals = []
-            for col in cols_insert:
-                val = reg.get(col)
-                if val is None:
-                    if col in not_null_map:
-                        val = _valor_fallback_not_null(col, not_null_map[col], reg)
-                    elif col == "fecha_pago" and forzar_fallback_fecha_pago:
-                        val = reg.get("fecha_pedido") or date.today().strftime("%Y-%m-%d")
-                fila_vals.append(val)
-            return tuple(fila_vals)
-
-        valores = [_armar_tupla(reg, forzar_fallback_fecha_pago=False) for reg in registros]
-
-        cur.execute("SAVEPOINT sp_batch_insert")
-        try:
-            cur.executemany(sql_insert, valores)
-            cur.execute("RELEASE SAVEPOINT sp_batch_insert")
-        except Exception:
-            cur.execute("ROLLBACK TO SAVEPOINT sp_batch_insert")
-            # Reintento fila por fila usando fallback en fecha_pago / columnas NOT NULL
-            for reg in registros:
-                cur.execute("SAVEPOINT sp_row_insert")
-                try:
-                    cur.execute(sql_insert, _armar_tupla(reg, forzar_fallback_fecha_pago=True))
-                    cur.execute("RELEASE SAVEPOINT sp_row_insert")
-                except Exception as row_exc:
-                    cur.execute("ROLLBACK TO SAVEPOINT sp_row_insert")
-                    if st is not None:
-                        st.warning(f"Fila omitida en BD ({reg.get('insumo')}): {row_exc}")
-
+                if prec_val > 0:
+                    cur.execute(
+                        """
+                        INSERT INTO catalogo_insumos (insumo, unidad, rubro, ultimo_precio, ultimo_proveedor, actualizado_en)
+                        VALUES (%s, %s, %s, %s, %s, NOW())
+                        ON CONFLICT (insumo) DO UPDATE
+                        SET unidad = EXCLUDED.unidad,
+                            rubro = EXCLUDED.rubro,
+                            ultimo_precio = EXCLUDED.ultimo_precio,
+                            ultimo_proveedor = CASE WHEN EXCLUDED.ultimo_proveedor <> '' THEN EXCLUDED.ultimo_proveedor ELSE catalogo_insumos.ultimo_proveedor END,
+                            actualizado_en = NOW()
+                        """,
+                        (ins, und_val, rub_val, prec_val, prov_val),
+                    )
         conn.commit()
-    finally:
-        conn.close()
-    return len(registros)
+    return insertadas
 
 
 def consultar_presupuestos(
-    semana: str | None = None,
-    proveedor: str | None = None,
-    centro_costo: str | None = None,
-    metodo_pago: str | None = None,
-    estado_pago: str | None = None,
+    semana: str = "Todas",
+    proveedor: str = "Todos",
+    centro_costo: str = "Todos",
+    metodo_pago: str = "Todos",
+    estado_pago: str = "Todos",
+    anio: str = "Todos",
 ) -> list[dict[str, Any]]:
-    conn = _connect()
+    _asegurar_inicializado()
+    filtros = []
+    params: list[Any] = []
+
+    if anio and anio != "Todos":
+        filtros.append("anio = %s")
+        params.append(_normalizar_anio(anio))
+    if semana and semana != "Todas":
+        sem_n = normalizar_semana(semana)
+        if sem_n:
+            filtros.append("semana_abastece = %s")
+            params.append(sem_n)
+    if proveedor and proveedor != "Todos":
+        filtros.append("UPPER(proveedor) = UPPER(%s)")
+        params.append(str(proveedor).strip())
+    if centro_costo and centro_costo != "Todos":
+        filtros.append("UPPER(centro_costo) = UPPER(%s)")
+        params.append(str(centro_costo).strip())
+    if metodo_pago and metodo_pago != "Todos":
+        filtros.append("metodo_pago = %s")
+        params.append(str(metodo_pago).strip())
+    if estado_pago and estado_pago != "Todos":
+        filtros.append("estado_pago = %s")
+        params.append(str(estado_pago).strip())
+
+    where_sql = ("WHERE " + " AND ".join(filtros)) if filtros else ""
+    sql = f"""
+        SELECT * FROM presupuestos
+        {where_sql}
+        ORDER BY anio DESC, CAST(NULLIF(REGEXP_REPLACE(semana_abastece, '[^0-9]', '', 'g'), '') AS INTEGER) DESC NULLS LAST, id DESC
+    """
     try:
-        cur = conn.cursor()
-        sql = "SELECT * FROM presupuestos WHERE 1=1"
-        params: list[Any] = []
-
-        if semana and str(semana) not in {"Todas", "Todos"}:
-            sql += _sql(" AND semana_abastece = ?")
-            params.append(normalizar_semana(semana))
-        if proveedor and str(proveedor) not in {"Todas", "Todos"}:
-            sql += _sql(" AND UPPER(proveedor) = UPPER(?)")
-            params.append(str(proveedor).strip())
-        if centro_costo and str(centro_costo) not in {"Todas", "Todos"}:
-            sql += _sql(" AND UPPER(centro_costo) = UPPER(?)")
-            params.append(_normalizar_op(centro_costo))
-        if metodo_pago and str(metodo_pago) not in {"Todas", "Todos"}:
-            sql += _sql(" AND metodo_pago = ?")
-            params.append(str(metodo_pago).strip())
-        if estado_pago and str(estado_pago) not in {"Todas", "Todos"}:
-            sql += _sql(" AND estado_pago = ?")
-            params.append(str(estado_pago).strip())
-
-        sql += " ORDER BY id ASC"
-        cur.execute(_sql(sql), params)
-        cols = [d[0] for d in cur.description]
-        return [dict(zip(cols, r)) for r in cur.fetchall()]
-    finally:
-        conn.close()
+        with get_conn() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(sql, params)
+                return [dict(r) for r in cur.fetchall()]
+    except Exception:
+        return []
 
 
-def obtener_semanas_presupuestos() -> list[str]:
-    conn = _connect()
+def obtener_semanas_presupuestos(anio: str | None = None) -> list[str]:
+    _asegurar_inicializado()
     try:
-        cur = conn.cursor()
-        cur.execute("SELECT DISTINCT semana_abastece FROM presupuestos ORDER BY semana_abastece ASC")
-        rows = [normalizar_semana(r[0]) for r in cur.fetchall() if r and r[0]]
-    finally:
-        conn.close()
-    limpias: list[str] = []
-    for s in rows:
-        if s and s not in limpias:
-            limpias.append(s)
-    return sorted(limpias, key=lambda x: int(x) if x.isdigit() else 0)
+        with get_conn() as conn:
+            with conn.cursor() as cur:
+                if anio and anio != "Todos":
+                    cur.execute(
+                        "SELECT DISTINCT semana_abastece FROM presupuestos WHERE anio = %s ORDER BY semana_abastece",
+                        (_normalizar_anio(anio),),
+                    )
+                else:
+                    cur.execute("SELECT DISTINCT semana_abastece FROM presupuestos ORDER BY semana_abastece")
+                sems = []
+                for (s,) in cur.fetchall():
+                    n = normalizar_semana(s)
+                    if n and n not in sems:
+                        sems.append(n)
+                return sorted(sems, key=lambda x: int(x) if x.isdigit() else 0, reverse=True)
+    except Exception:
+        return []
 
 
-def eliminar_presupuesto_por_id(presupuesto_id: int) -> None:
-    conn = _connect()
-    try:
-        cur = conn.cursor()
-        cur.execute(_sql("DELETE FROM presupuestos WHERE id = ?"), (int(presupuesto_id),))
+def eliminar_presupuesto_por_id(registro_id: int) -> None:
+    _asegurar_inicializado()
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM presupuestos WHERE id = %s", (int(registro_id),))
         conn.commit()
-    finally:
-        conn.close()
