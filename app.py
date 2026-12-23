@@ -86,12 +86,13 @@ def _crear_proveedor_y_limpiar(key_input: str, key_aviso: str, es_verdura: bool 
     tipo_txt = "proveedor de verduras" if es_verdura else "proveedor"
     st.session_state[key_aviso] = f"{tipo_txt.capitalize()} '{nuevo}' añadido."
     st.session_state.mensaje_sap = f"Creado {tipo_txt}: {nuevo}"
+    limpiar_caches_bd()
 
 
 def _sanitizar_semana_key(key_name: str):
     actual = st.session_state.get(key_name, "")
     limpio = normalizar_semana(actual)
-    if actual != limpio:
+    if limpio and actual != limpio:
         st.session_state[key_name] = limpio
 
 
@@ -493,7 +494,6 @@ def _orden_desde_presupuesto_excel(
     fecha_ped: date | None = None,
     obs_gral: str = "",
 ) -> bytes:
-    """Genera Orden de Pedido en Excel con el formato FOSSO de la Imagen 3."""
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "OrdenPedido"
@@ -612,7 +612,6 @@ def _exportar_presupuesto_excel_formato_imagen2(
     filtro_prov: str = "Todos",
     filtro_rubro: str = "Todos",
 ) -> bytes:
-    """Genera Reporte de presupuestos - FOSSO con el formato exacto de la Imagen 2."""
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "ReportePresupuestos"
@@ -858,18 +857,29 @@ st.set_page_config(
     layout="wide",
 )
 
+st.markdown(
+    """
+    <style>
+    [data-testid="stAppViewContainer"] .main { transition: none !important; }
+    .stApp [data-testid="stStatusWidget"] { opacity: 0.65; }
+    div[data-testid="stDecoration"] { display: none; }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
-@st.cache_data(ttl=120, show_spinner=False)
+
+@st.cache_data(ttl=300, show_spinner=False)
 def get_catalogo_cached():
     return _obtener_catalogo_bd()
 
 
-@st.cache_data(ttl=120, show_spinner=False)
+@st.cache_data(ttl=300, show_spinner=False)
 def get_proveedores_cached():
     return _obtener_proveedores_bd()
 
 
-@st.cache_data(ttl=120, show_spinner=False)
+@st.cache_data(ttl=300, show_spinner=False)
 def get_semanas_cached():
     semanas_raw = _obtener_semanas_bd()
     limpias = []
@@ -880,7 +890,22 @@ def get_semanas_cached():
     return limpias
 
 
-@st.cache_data(ttl=60, show_spinner=False)
+@st.cache_data(ttl=300, show_spinner=False)
+def get_rubros_cached():
+    return _rubros_con_predictivos(obtener_rubros_actuales())
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def get_memoria_cached():
+    return obtener_memoria_predictiva()
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def get_prov_verduras_cached():
+    return obtener_proveedores_verduras()
+
+
+@st.cache_data(ttl=120, show_spinner=False)
 def get_presupuestos_cached(semana, proveedor, centro_costo, metodo_pago, estado_pago):
     sem_filtro = normalizar_semana(semana) if semana and semana != "Todas" else semana
     return _consultar_presupuestos_bd(sem_filtro, proveedor, centro_costo, metodo_pago, estado_pago)
@@ -890,6 +915,9 @@ def limpiar_caches_bd():
     get_catalogo_cached.clear()
     get_proveedores_cached.clear()
     get_semanas_cached.clear()
+    get_rubros_cached.clear()
+    get_memoria_cached.clear()
+    get_prov_verduras_cached.clear()
     get_presupuestos_cached.clear()
 
 
@@ -971,6 +999,7 @@ with st.sidebar:
         if st.button("Guardar rubro", use_container_width=True, key="btn_crear_rubro_sidebar"):
             r_ok = registrar_nuevo_rubro(nuevo_rub_txt)
             if r_ok:
+                limpiar_caches_bd()
                 st.success(f"Rubro '{r_ok}' agregado.")
                 st.rerun()
     st.divider()
@@ -979,8 +1008,8 @@ with st.sidebar:
         st.rerun()
 
 modulo = st.session_state.modulo_activo
-rubros_actuales = _rubros_con_predictivos(obtener_rubros_actuales())
-memoria_pred = obtener_memoria_predictiva()
+rubros_actuales = get_rubros_cached()
+memoria_pred = get_memoria_cached()
 
 st.markdown(
     f"""
@@ -1000,7 +1029,7 @@ st.markdown(
 # ==========================================
 if modulo == "Orden de pedido":
     proveedores_hist = _lista_proveedores_actualizada(get_proveedores_cached())
-    proveedores_verduras = obtener_proveedores_verduras()
+    proveedores_verduras = get_prov_verduras_cached()
     catalogo = get_catalogo_cached()
     mapa_catalogo = {c["insumo"]: c for c in catalogo}
     nombres_catalogo = list(mapa_catalogo.keys())
@@ -1112,7 +1141,7 @@ if modulo == "Orden de pedido":
 # MÓDULO 2: PRESUPUESTOS
 # ==========================================
 elif modulo == "Presupuestos":
-    todos_proveedores = _lista_proveedores_actualizada(get_proveedores_cached()) + obtener_proveedores_verduras()
+    todos_proveedores = _lista_proveedores_actualizada(get_proveedores_cached()) + get_prov_verduras_cached()
     catalogo = get_catalogo_cached()
     nombres_cat_pres = [c["insumo"] for c in catalogo]
 
@@ -1505,7 +1534,7 @@ elif modulo == "Presupuestos":
 # MÓDULO 3: PANEL DE VISTA PREVIA (MONITOREO)
 # ==========================================
 elif modulo == "Panel de Vista previa":
-    todos_proveedores = _lista_proveedores_actualizada(get_proveedores_cached()) + obtener_proveedores_verduras()
+    todos_proveedores = _lista_proveedores_actualizada(get_proveedores_cached()) + get_prov_verduras_cached()
     semanas_bd = get_semanas_cached()
     historial_lotes = st.session_state.get("historial_panel_vista_previa") or []
 
