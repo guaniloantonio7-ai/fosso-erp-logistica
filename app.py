@@ -17,6 +17,9 @@ from db import (
     METODOS_PAGO,
     ESTADOS_PAGO,
     normalizar_semana,
+    obtener_operaciones_actuales,
+    registrar_nueva_operacion,
+    eliminar_operacion,
     obtener_eerr,
     obtener_rubros_actuales,
     registrar_nuevo_rubro,
@@ -388,7 +391,7 @@ def _normalizar_op_valor(op_val: str, defecto: str = "") -> str:
         return "UNIFRUTTI"
     if txt in {"AGROOLMOS", "AGROLMOS"}:
         return "FOODBANK"
-    return txt if txt in CENTROS_COSTO else (txt or defecto)
+    return txt
 
 
 def _formato_variacion_precio(precio_actual: float, precio_anterior: float) -> str:
@@ -522,7 +525,7 @@ def _normalizar_fila_presupuesto(
         or normalizar_semana(def_sem)
         or "0"
     )
-    op = _normalizar_op_valor(raw.get("OP") or raw.get("centro_costo") or raw.get("fundo"), def_op) or CENTROS_COSTO[0]
+    op = _normalizar_op_valor(raw.get("OP") or raw.get("centro_costo") or raw.get("fundo"), def_op) or "ACP"
     prov_raw = raw.get("PROVEEDOR") if "PROVEEDOR" in raw else raw.get("proveedor", def_prov)
     prov = _normalizar_nombre_proveedor(prov_raw)
     if prov and registrar_prov:
@@ -1064,6 +1067,11 @@ st.markdown(
 
 
 @st.cache_data(ttl=300, show_spinner=False)
+def get_operaciones_cached():
+    return obtener_operaciones_actuales()
+
+
+@st.cache_data(ttl=300, show_spinner=False)
 def get_catalogo_cached():
     return _obtener_catalogo_bd()
 
@@ -1106,6 +1114,7 @@ def get_presupuestos_cached(semana, proveedor, centro_costo, metodo_pago, estado
 
 
 def limpiar_caches_bd():
+    get_operaciones_cached.clear()
     get_catalogo_cached.clear()
     get_proveedores_cached.clear()
     get_semanas_cached.clear()
@@ -1123,6 +1132,8 @@ st.session_state.setdefault("_ir_modulo_pendiente", None)
 st.session_state.setdefault("proveedores_creados_sesion", [])
 st.session_state.setdefault("proveedores_verduras_sesion", [])
 st.session_state.setdefault("rubros_creados_sesion", [])
+st.session_state.setdefault("operaciones_creadas_sesion", [])
+st.session_state.setdefault("operaciones_eliminadas_sesion", [])
 st.session_state.setdefault("items_pedido", [])
 st.session_state.setdefault("cola_nuevos_pedido", [])
 st.session_state.setdefault("items_presupuesto", [])
@@ -1190,6 +1201,40 @@ with st.sidebar:
     st.markdown("<h3 style='color:#1B6B3A; margin-bottom:2px;'>FOSSO ERP</h3>", unsafe_allow_html=True)
     st.radio("Módulos", MODULOS, key="nav_modulo_radio", on_change=_sincronizar_modulo_radio)
     st.divider()
+
+    # Pestaña / bloque para crear o eliminar operaciones (OP)
+    with st.expander("Gestionar operaciones (OP)", expanded=False):
+        ops_sidebar = get_operaciones_cached()
+        tab_op_crear, tab_op_elim = st.tabs(["Crear", "Eliminar"])
+        with tab_op_crear:
+            nueva_op_txt = st.text_input("Nombre de la operación", placeholder="Ej. CHAVIMOCHIC", key="txt_crear_op_sidebar")
+            if st.button("Guardar operación", type="primary", use_container_width=True, key="btn_crear_op_sidebar"):
+                op_ok = registrar_nueva_operacion(nueva_op_txt)
+                if op_ok:
+                    limpiar_caches_bd()
+                    st.session_state.mensaje_sap = f"Operación creada: {op_ok}"
+                    st.success(f"Operación '{op_ok}' añadida.")
+                    st.rerun()
+                else:
+                    st.warning("Ingresa un nombre válido.")
+        with tab_op_elim:
+            if len(ops_sidebar) <= 1:
+                st.caption("Debe existir al menos una operación activa.")
+            else:
+                op_a_borrar = st.selectbox("Operación a eliminar", ops_sidebar, key="sel_del_op_sidebar")
+                conf_del_op = st.checkbox(f"Confirmar quitar {op_a_borrar}", key="chk_del_op_sidebar")
+                if st.button(
+                    "Eliminar operación",
+                    use_container_width=True,
+                    disabled=not conf_del_op,
+                    key="btn_del_op_sidebar",
+                ):
+                    if eliminar_operacion(op_a_borrar):
+                        limpiar_caches_bd()
+                        st.session_state.mensaje_sap = f"Operación eliminada: {op_a_borrar}"
+                        st.success(f"Operación '{op_a_borrar}' quitada de las listas.")
+                        st.rerun()
+
     with st.expander("Crear nuevo proveedor", expanded=False):
         st.text_input("Nombre del proveedor", key="txt_crear_prov_sidebar")
         st.button(
@@ -1212,6 +1257,7 @@ with st.sidebar:
         st.rerun()
 
 modulo = st.session_state.modulo_activo
+operaciones_actuales = get_operaciones_cached()
 rubros_actuales = get_rubros_cached()
 memoria_pred = get_memoria_cached()
 
@@ -1242,7 +1288,7 @@ if modulo == "Orden de pedido":
     with c1:
         proveedor_general = st.selectbox("Proveedor general (opcional)", [""] + proveedores_hist + proveedores_verduras, key="sel_prov_ord_gral")
     with c2:
-        centro_costo = st.selectbox("OP / Centro de costo", CENTROS_COSTO, key="cc_ord")
+        centro_costo = st.selectbox("OP / Centro de costo", operaciones_actuales, key="cc_ord")
     with c3:
         fecha_pedido = st.date_input("Fecha pedido", value=date.today(), key="fp_ord")
     with c4:
@@ -1380,7 +1426,7 @@ elif modulo == "Presupuestos":
             metodo_pago = "" if estado_pago == "Pendiente" else st.selectbox("Método de pago", METODOS_PAGO, key="met_pres")
             numero_factura = st.text_input("FACTURA", value=st.session_state.ia_factura_num, key="fac_pres")
         with p4:
-            centro_costo_p = st.selectbox("OP / Centro de costo", CENTROS_COSTO, key="cc_pres")
+            centro_costo_p = st.selectbox("OP / Centro de costo", operaciones_actuales, key="cc_pres")
             prov_ia = _normalizar_nombre_proveedor(st.session_state.ia_proveedor)
             idx_prov = (([""] + todos_proveedores).index(prov_ia)) if prov_ia in todos_proveedores else 0
             proveedor_p = st.selectbox("Proveedor", [""] + todos_proveedores, index=idx_prov, key="prov_pres")
@@ -1395,7 +1441,8 @@ elif modulo == "Presupuestos":
         with tab_xlsx_p:
             imp1, imp2, imp3 = st.columns([1.4, 1.1, 2.5])
             with imp1:
-                op_import_sel = st.selectbox("Fundo / OP del Excel", CENTROS_COSTO, index=CENTROS_COSTO.index(centro_costo_p) if centro_costo_p in CENTROS_COSTO else 0, key="sel_op_imp_pres")
+                idx_op_imp = operaciones_actuales.index(centro_costo_p) if centro_costo_p in operaciones_actuales else 0
+                op_import_sel = st.selectbox("Fundo / OP del Excel", operaciones_actuales, index=idx_op_imp, key="sel_op_imp_pres")
             with imp2:
                 sem_import_raw = st.text_input("SEM del Excel", value=semana_pres or "", placeholder="Ej. 51", key="txt_sem_imp_pres", on_change=_sanitizar_semana_key, args=("txt_sem_imp_pres",))
                 sem_import_sel = normalizar_semana(sem_import_raw) or semana_pres or "0"
@@ -1529,6 +1576,7 @@ elif modulo == "Presupuestos":
                 return
 
             df_pres_base = pd.DataFrame(st.session_state.items_presupuesto)
+            ops_editor = sorted(set(operaciones_actuales + [str(x) for x in df_pres_base.get("OP", pd.Series()).dropna().tolist() if str(x).strip()]))
             df_pres_edit = st.data_editor(
                 df_pres_base,
                 num_rows="dynamic",
@@ -1538,7 +1586,7 @@ elif modulo == "Presupuestos":
                     "Eliminar": st.column_config.CheckboxColumn("Eliminar", default=False),
                     "AÑO": st.column_config.TextColumn("AÑO"),
                     "SEM": st.column_config.TextColumn("SEM"),
-                    "OP": st.column_config.SelectboxColumn("OP", options=CENTROS_COSTO, required=True),
+                    "OP": st.column_config.SelectboxColumn("OP", options=ops_editor, required=True),
                     "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_actuales, required=True),
                     "ESTADO PAGO": st.column_config.SelectboxColumn("ESTADO PAGO", options=ESTADOS_PAGO),
                     "MÉTODO PAGO": st.column_config.SelectboxColumn("MÉTODO PAGO", options=[""] + METODOS_PAGO),
@@ -1723,7 +1771,7 @@ elif modulo == "Presupuestos":
         st.subheader("Presupuestos guardados (solo consulta por OP y SEM)")
         semanas_bd_p = get_semanas_cached()
         fg1, fg2, fg3 = st.columns([1.5, 1.5, 2.0])
-        gf_op = fg1.selectbox("Operación / Fundo (OP)", ["Todos"] + CENTROS_COSTO, key="gf_op_pres")
+        gf_op = fg1.selectbox("Operación / Fundo (OP)", ["Todos"] + operaciones_actuales, key="gf_op_pres")
         gf_sem = fg2.selectbox("Semana (SEM)", ["Todas"] + semanas_bd_p, key="gf_sem_pres")
         gf_prov = fg3.selectbox("Proveedor", ["Todos"] + todos_proveedores, key="gf_prov_pres")
 
@@ -1778,18 +1826,10 @@ elif modulo == "Panel de Vista previa":
     # Solo 2 pestañas fijas para evitar saturación de pestañas
     tabs_vp = st.tabs(["Panel activo", "Cierres archivados"])
 
-    # --- Pestaña 0: Panel activo ---
+    # --- Pestaña 0: Panel activo (sin selector de lote monitoreado) ---
     with tabs_vp[0]:
-        fuentes = ["Sesión actual (sin duplicar BD)"]
-        if st.session_state.panel_importado_df is not None and not st.session_state.panel_importado_df.empty:
-            fuentes.append("Último envío desde Presupuestos")
-        fuentes.append("Base de datos ERP")
-
-        top_f, top_limpiar = st.columns([4.2, 1.3])
-        with top_f:
-            fuente_sel = st.selectbox("Presupuesto / Lote monitoreado", fuentes, key="sel_fuente_panel_vp")
+        _, top_limpiar = st.columns([4.5, 1.3])
         with top_limpiar:
-            st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
             if st.button("Limpiar tabla de vista previa", use_container_width=True, key="btn_limpiar_panel_vp"):
                 st.session_state.panel_importado_df = None
                 st.session_state["historial_panel_vista_previa"] = []
@@ -1805,27 +1845,15 @@ elif modulo == "Panel de Vista previa":
                 st.rerun()
 
         df_base_panel = pd.DataFrame()
-        if fuente_sel == "Último envío desde Presupuestos" and st.session_state.panel_importado_df is not None:
-            df_base_panel = _deduplicar_df_panel(st.session_state.panel_importado_df.copy())
-        elif fuente_sel == "Base de datos ERP":
-            regs_bd = get_presupuestos_cached("Todas", "Todos", "Todos", "Todos", "Todos")
-            if regs_bd:
-                df_reg = pd.DataFrame(regs_bd)
-                df_reg["SEM"] = df_reg["semana_abastece"].apply(normalizar_semana)
-                df_reg["OP"] = df_reg["centro_costo"].apply(lambda x: _normalizar_op_valor(x, ""))
-                df_reg["PROVEEDOR"] = df_reg["proveedor"].apply(_normalizar_nombre_proveedor)
-                df_reg["FACTURA"] = df_reg["numero_factura"].fillna("")
-                df_base_panel = _deduplicar_df_panel(_construir_df_fusionado(df_reg).drop(columns=["ID"], errors="ignore"))
-        else:
-            partes_df = []
-            if st.session_state.panel_importado_df is not None and not st.session_state.panel_importado_df.empty:
-                partes_df.append(st.session_state.panel_importado_df.copy())
-            elif historial_lotes:
-                for lote in historial_lotes:
-                    if lote.get("filas"):
-                        partes_df.append(pd.DataFrame(lote["filas"]))
-            if partes_df:
-                df_base_panel = _deduplicar_df_panel(pd.concat(partes_df, ignore_index=True))
+        partes_df = []
+        if st.session_state.panel_importado_df is not None and not st.session_state.panel_importado_df.empty:
+            partes_df.append(st.session_state.panel_importado_df.copy())
+        elif historial_lotes:
+            for lote in historial_lotes:
+                if lote.get("filas"):
+                    partes_df.append(pd.DataFrame(lote["filas"]))
+        if partes_df:
+            df_base_panel = _deduplicar_df_panel(pd.concat(partes_df, ignore_index=True))
 
         if df_base_panel.empty:
             st.info(f"El panel está limpio. Envía un presupuesto desde **Presupuestos** o revisa **Cierres archivados** ({anio_sel}).")
@@ -1848,7 +1876,7 @@ elif modulo == "Panel de Vista previa":
             df_base_panel["MÉTODO PAGO"] = df_base_panel["MÉTODO PAGO"].fillna("").astype(str)
 
             sem_opts = ["Todas"] + sorted([s for s in set(semanas_bd + df_base_panel["SEM"].dropna().tolist()) if s])
-            op_opts = ["Todos"] + sorted([o for o in set(CENTROS_COSTO + df_base_panel["OP"].dropna().tolist()) if o])
+            op_opts = ["Todos"] + sorted([o for o in set(operaciones_actuales + df_base_panel["OP"].dropna().tolist()) if o])
             prov_opts = ["Todos"] + sorted([p for p in set(todos_proveedores + df_base_panel["PROVEEDOR"].dropna().tolist()) if p])
             rub_opts = ["Todos"] + sorted([r for r in set(rubros_actuales + df_base_panel["RUBRO"].dropna().tolist()) if r])
 
@@ -1877,6 +1905,7 @@ elif modulo == "Panel de Vista previa":
             if df_filt.empty:
                 st.warning("No hay registros con esa combinación de filtros.")
             else:
+                ops_editor_panel = sorted(set(operaciones_actuales + [str(x) for x in df_filt["OP"].dropna().tolist() if str(x).strip()]))
                 df_panel_edit = st.data_editor(
                     df_filt,
                     num_rows="dynamic",
@@ -1884,7 +1913,7 @@ elif modulo == "Panel de Vista previa":
                     hide_index=True,
                     column_config={
                         "AÑO": st.column_config.TextColumn("AÑO"),
-                        "OP": st.column_config.SelectboxColumn("OP", options=CENTROS_COSTO, required=True),
+                        "OP": st.column_config.SelectboxColumn("OP", options=ops_editor_panel, required=True),
                         "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_actuales, required=True),
                         "ESTADO PAGO": st.column_config.SelectboxColumn("ESTADO PAGO", options=ESTADOS_PAGO),
                         "MÉTODO PAGO": st.column_config.SelectboxColumn("MÉTODO PAGO", options=[""] + METODOS_PAGO),
@@ -2099,6 +2128,7 @@ elif modulo == "Panel de Vista previa":
                 if df_c_filt.empty:
                     st.warning("No hay registros en este cierre que coincidan con los filtros.")
                 else:
+                    ops_editor_c = sorted(set(operaciones_actuales + [str(x) for x in df_c_filt["OP"].dropna().tolist() if str(x).strip()]))
                     df_c_edit = st.data_editor(
                         df_c_filt,
                         num_rows="dynamic",
@@ -2106,7 +2136,7 @@ elif modulo == "Panel de Vista previa":
                         hide_index=True,
                         column_config={
                             "AÑO": st.column_config.TextColumn("AÑO"),
-                            "OP": st.column_config.SelectboxColumn("OP", options=CENTROS_COSTO, required=True),
+                            "OP": st.column_config.SelectboxColumn("OP", options=ops_editor_c, required=True),
                             "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_actuales, required=True),
                             "ESTADO PAGO": st.column_config.SelectboxColumn("ESTADO PAGO", options=ESTADOS_PAGO),
                             "MÉTODO PAGO": st.column_config.SelectboxColumn("MÉTODO PAGO", options=[""] + METODOS_PAGO),
