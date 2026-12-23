@@ -541,6 +541,63 @@ def _leer_excel_rapido(uploaded_file) -> pd.DataFrame:
     return pd.read_excel(bio, header=None, engine="openpyxl")
 
 
+def _parsear_excel_orden_pedido(df_raw: pd.DataFrame, prov_defecto: str = "") -> list[dict]:
+    if df_raw is None or df_raw.empty:
+        return []
+    filas = []
+    header_idx = None
+    col_map = {}
+
+    for idx, row in df_raw.iterrows():
+        norm_vals = [re.sub(r"\s+", " ", str(x or "").strip().upper()) for x in row.tolist()]
+        if "INSUMO" in norm_vals or "INSUMOS" in norm_vals:
+            header_idx = idx
+            for c_i, h in enumerate(norm_vals):
+                if h in {"PROVEEDOR", "PROV"}:
+                    col_map["PROVEEDOR"] = c_i
+                elif h in {"INSUMO", "INSUMOS", "DESCRIPCION", "DESCRIPCIÓN"}:
+                    col_map["INSUMO"] = c_i
+                elif h in {"UNIDAD", "UM", "UND"}:
+                    col_map["UNIDAD"] = c_i
+                elif h in {"CANTIDAD", "CANT", "CANT."} and "CANTIDAD" not in col_map:
+                    col_map["CANTIDAD"] = c_i
+                elif h in {"OBSERVACIONES", "OBS", "OBSERVACION", "OBSERVACIÓN"}:
+                    col_map["OBSERVACIONES"] = c_i
+            break
+
+    start_idx = (header_idx + 1) if header_idx is not None else 0
+    for idx in range(start_idx, len(df_raw)):
+        raw_vals = df_raw.iloc[idx].tolist()
+        vals_str = [str(x).strip() if pd.notna(x) else "" for x in raw_vals]
+        if not any(vals_str):
+            continue
+
+        if col_map:
+            prov = _normalizar_nombre_proveedor(vals_str[col_map["PROVEEDOR"]] if "PROVEEDOR" in col_map and col_map["PROVEEDOR"] < len(vals_str) else "") or _normalizar_nombre_proveedor(prov_defecto)
+            ins = vals_str[col_map["INSUMO"]] if "INSUMO" in col_map and col_map["INSUMO"] < len(vals_str) else ""
+            und = (vals_str[col_map["UNIDAD"]] if "UNIDAD" in col_map and col_map["UNIDAD"] < len(vals_str) else "") or "und"
+            cant = _parsear_cantidad_coma_excel(raw_vals[col_map["CANTIDAD"]] if "CANTIDAD" in col_map and col_map["CANTIDAD"] < len(raw_vals) else 0.0, 2)
+            obs = vals_str[col_map["OBSERVACIONES"]] if "OBSERVACIONES" in col_map and col_map["OBSERVACIONES"] < len(vals_str) else ""
+        else:
+            prov = _normalizar_nombre_proveedor(vals_str[0] if len(vals_str) > 0 else "") or _normalizar_nombre_proveedor(prov_defecto)
+            ins = vals_str[1] if len(vals_str) > 1 else ""
+            und = (vals_str[2] if len(vals_str) > 2 and vals_str[2] else "") or "und"
+            cant = _parsear_cantidad_coma_excel(raw_vals[3] if len(raw_vals) > 3 else 0.0, 2)
+            obs = vals_str[4] if len(vals_str) > 4 else ""
+
+        if not ins or ins.lower() in {"nan", "none", "total", "subtotal"}:
+            continue
+
+        filas.append({
+            "PROVEEDOR": prov,
+            "INSUMO": ins,
+            "UNIDAD": und,
+            "CANTIDAD": cant,
+            "OBSERVACIONES": obs,
+        })
+    return filas
+
+
 def _parsear_excel_migracion_fosso(df_raw: pd.DataFrame, def_sem="0", def_op="ACP", def_anio="2026") -> tuple[list[dict], list[str]]:
     if df_raw is None or df_raw.empty:
         return [], []
@@ -1104,6 +1161,7 @@ st.session_state.setdefault("operaciones_creadas_sesion", [])
 st.session_state.setdefault("operaciones_eliminadas_sesion", [])
 st.session_state.setdefault("items_pedido", [])
 st.session_state.setdefault("cola_nuevos_pedido", [])
+st.session_state.setdefault("aviso_importacion_ord", "")
 st.session_state.setdefault("items_presupuesto", [])
 st.session_state.setdefault("cola_nuevos_presupuesto", [])
 st.session_state.setdefault("filas_calc_pres_actual", [])
@@ -1201,6 +1259,25 @@ if modulo == "Orden de pedido":
     semana_abastece = normalizar_semana(c4.text_input("SEM (solo N°)", key="sem_ord_input", on_change=_sanitizar_semana_key, args=("sem_ord_input",)))
     observaciones = st.text_input("Observaciones generales", key="obs_ord_gral")
 
+    st.subheader("Importar Excel para armar y descargar la orden")
+    u_col1, u_col2 = st.columns([3.8, 1.4])
+    arch_ord_up = u_col1.file_uploader("Subir Excel de pedido (.xlsx, .xls, .csv)", type=["xlsx", "xls", "csv"], key="up_orden_excel")
+    with u_col2:
+        st.markdown("<br>", unsafe_allow_html=True)
+        if st.button("Analizar Excel", type="primary", use_container_width=True, disabled=(arch_ord_up is None), key="btn_analizar_ord_excel"):
+            df_raw_ord = _leer_excel_rapido(arch_ord_up)
+            filas_ord = _parsear_excel_orden_pedido(df_raw_ord, prov_defecto=proveedor_general)
+            st.session_state.items_pedido = filas_ord
+            st.session_state.cola_nuevos_pedido = []
+            st.session_state.pop("orden_xlsx_descarga", None)
+            if EDITOR_PEDIDO_KEY in st.session_state:
+                del st.session_state[EDITOR_PEDIDO_KEY]
+            st.session_state.aviso_importacion_ord = f"Se analizaron {len(filas_ord)} fila(s) desde **{arch_ord_up.name}**."
+            st.rerun()
+
+    if st.session_state.aviso_importacion_ord:
+        st.success(st.session_state.aviso_importacion_ord)
+
     f_pr, f_ins, f_und, f_cnt, f_btn = st.columns([1.5, 2.4, 0.8, 0.9, 1.0])
     sel_prov_fila = f_pr.selectbox("Proveedor", [""] + proveedores_hist, key="sel_prov_fila_v3")
     sugerencia_sel = f_ins.selectbox("Insumo", [""] + nombres_catalogo, key="sel_ins_ord_v3")
@@ -1221,11 +1298,88 @@ if modulo == "Orden de pedido":
         if EDITOR_PEDIDO_KEY in st.session_state:
             del st.session_state[EDITOR_PEDIDO_KEY]
 
-    df_ped_edit = st.data_editor(pd.DataFrame(st.session_state.items_pedido, columns=COLS_ORDEN_DESDE_PRES), num_rows="dynamic", use_container_width=True, key=EDITOR_PEDIDO_KEY)
-    if st.button("Guardar orden de pedido (y enlazar a Presupuesto)", type="primary"):
+    df_ped_base = _preparar_df_con_check_eliminar(pd.DataFrame(st.session_state.items_pedido, columns=COLS_ORDEN_DESDE_PRES)) if st.session_state.items_pedido else pd.DataFrame(columns=["Eliminar"] + COLS_ORDEN_DESDE_PRES)
+    if not df_ped_base.empty:
+        df_ped_base["Eliminar"] = df_ped_base["Eliminar"].fillna(False).astype(bool)
+
+    df_ped_edit = st.data_editor(
+        df_ped_base,
+        num_rows="dynamic",
+        use_container_width=True,
+        hide_index=True,
+        column_config={"Eliminar": st.column_config.CheckboxColumn("Eliminar", default=False)},
+        key=EDITOR_PEDIDO_KEY,
+    )
+
+    elim_ped = df_ped_edit["Eliminar"].fillna(False).astype(bool) if "Eliminar" in df_ped_edit.columns else pd.Series(False, index=df_ped_edit.index)
+    n_elim_ped = int(elim_ped.sum())
+    df_ped_activas = df_ped_edit[~elim_ped].copy()
+
+    items_calc_ord = [
+        {
+            "PROVEEDOR": _normalizar_nombre_proveedor(r.get("PROVEEDOR") or proveedor_general),
+            "INSUMO": str(r.get("INSUMO") or "").strip(),
+            "UNIDAD": str(r.get("UNIDAD") or "und").strip() or "und",
+            "CANTIDAD": _parsear_cantidad_coma_excel(r.get("CANTIDAD"), 2),
+            "OBSERVACIONES": str(r.get("OBSERVACIONES") or "").strip(),
+        }
+        for _, r in df_ped_activas.iterrows()
+        if str(r.get("INSUMO") or "").strip()
+    ]
+
+    oa1, oa2, oa3 = st.columns([1.2, 1.5, 1.8])
+    if oa1.button(f"Eliminar marcadas ({n_elim_ped})", disabled=(n_elim_ped == 0), use_container_width=True, key="btn_del_marcadas_ord"):
+        st.session_state.items_pedido = items_calc_ord
+        st.session_state.pop("orden_xlsx_descarga", None)
+        if EDITOR_PEDIDO_KEY in st.session_state:
+            del st.session_state[EDITOR_PEDIDO_KEY]
+        st.rerun()
+
+    if oa2.button("Limpiar tabla", use_container_width=True, key="btn_limpiar_ord"):
+        st.session_state.items_pedido = []
+        st.session_state.aviso_importacion_ord = ""
+        st.session_state.pop("orden_xlsx_descarga", None)
+        if EDITOR_PEDIDO_KEY in st.session_state:
+            del st.session_state[EDITOR_PEDIDO_KEY]
+        st.rerun()
+
+    if oa3.button("Generar Orden (.xlsx) para descargar", type="primary", disabled=(not items_calc_ord), use_container_width=True, key="btn_gen_ord_xlsx"):
+        sem_dl = semana_abastece or "0"
+        anio_dl = str(fecha_pedido.year if fecha_pedido else 2026)
+        xlsx_ord = _orden_desde_presupuesto_excel(
+            items_calc_ord,
+            centro_costo,
+            sem_dl,
+            fecha_ped=fecha_pedido,
+            obs_gral=observaciones,
+            anio=anio_dl,
+            logo_path=LOGO_PATH,
+        )
+        st.session_state["orden_xlsx_descarga"] = {
+            "bytes": xlsx_ord,
+            "nombre": f"OrdenPedido_{anio_dl}_{centro_costo}_Sem{sem_dl}.xlsx",
+        }
+
+    ord_dl = st.session_state.get("orden_xlsx_descarga")
+    if ord_dl:
+        st.download_button(
+            f"Descargar {ord_dl['nombre']}",
+            data=ord_dl["bytes"],
+            file_name=ord_dl["nombre"],
+            mime=EXCEL_MIME,
+            use_container_width=True,
+        )
+
+    if st.button("Guardar orden de pedido (y enlazar a Presupuesto)"):
         items_save = [
-            {"proveedor": _normalizar_nombre_proveedor(r.get("PROVEEDOR") or proveedor_general), "insumo": str(r.get("INSUMO") or "").strip(), "unidad": str(r.get("UNIDAD") or "und").strip() or "und", "cantidad": _parsear_cantidad_coma_excel(r.get("CANTIDAD"), 2), "observaciones": str(r.get("OBSERVACIONES") or "").strip()}
-            for _, r in df_ped_edit.iterrows() if str(r.get("INSUMO") or "").strip()
+            {
+                "proveedor": x["PROVEEDOR"],
+                "insumo": x["INSUMO"],
+                "unidad": x["UNIDAD"],
+                "cantidad": x["CANTIDAD"],
+                "observaciones": x["OBSERVACIONES"],
+            }
+            for x in items_calc_ord
         ]
         if not semana_abastece or not items_save:
             st.error("Ingresa SEM y al menos un insumo.")
@@ -1366,7 +1520,10 @@ elif modulo == "Presupuestos":
             df_pres_base = _preparar_df_con_check_eliminar(pd.DataFrame(filas_norm))
             rubros_ed_pres = _catalogo_rubros_combinado(rubros_actuales, df_pres_base)
             df_pres_edit = st.data_editor(
-                df_pres_base, num_rows="dynamic", use_container_width=True, hide_index=True,
+                df_pres_base,
+                num_rows="dynamic",
+                use_container_width=True,
+                hide_index=True,
                 column_config={
                     "Eliminar": st.column_config.CheckboxColumn("Eliminar", default=False),
                     "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_ed_pres, required=True),
@@ -1376,9 +1533,28 @@ elif modulo == "Presupuestos":
                 },
                 key=EDITOR_PRES_KEY,
             )
-            df_work = df_pres_edit.copy()
-            if "Eliminar" in df_work.columns:
-                df_work = df_work[~df_work["Eliminar"].fillna(False).astype(bool)]
+
+            elim_mask_pres = df_pres_edit["Eliminar"].fillna(False).astype(bool) if "Eliminar" in df_pres_edit.columns else pd.Series(False, index=df_pres_edit.index)
+            n_elim_pres = int(elim_mask_pres.sum())
+
+            col_del_p, _ = st.columns([1.4, 4.0])
+            if col_del_p.button(f"Eliminar marcadas ({n_elim_pres})", disabled=(n_elim_pres == 0), use_container_width=True, key="btn_del_marcadas_pres"):
+                df_restante = df_pres_edit[~elim_mask_pres].drop(columns=["Eliminar"], errors="ignore").copy()
+                if "INSUMO" in df_restante.columns:
+                    df_restante = df_restante[df_restante["INSUMO"].fillna("").astype(str).str.strip() != ""]
+                nuevas_filas = [_asegurar_columnas_fila_presupuesto(rec) for rec in df_restante.to_dict("records")]
+                st.session_state.items_presupuesto = nuevas_filas
+                st.session_state["filas_calc_pres_actual"] = [{k: v for k, v in rec.items() if k not in ("PREDICCION_RUBRO", "Eliminar")} for rec in nuevas_filas]
+                if nuevas_filas:
+                    _guardar_borrador_presupuesto_disco(nuevas_filas, {"anio": anio_pres_def, "sem": semana_pres or "0", "op": centro_costo_p})
+                else:
+                    _borrar_borrador_presupuesto_disco()
+                st.session_state.pop("paquete_descargas_pres", None)
+                if EDITOR_PRES_KEY in st.session_state:
+                    del st.session_state[EDITOR_PRES_KEY]
+                st.rerun()
+
+            df_work = df_pres_edit[~elim_mask_pres].copy()
             if "INSUMO" in df_work.columns:
                 df_work = df_work[df_work["INSUMO"].fillna("").astype(str).str.strip() != ""].copy()
 
