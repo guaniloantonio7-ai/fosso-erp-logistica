@@ -51,6 +51,21 @@ EDITOR_PRES_KEY = "editor_presupuesto_fluido"
 EDITOR_PANEL_KEY = "editor_panel_fusionado"
 CARPETA_EVIDENCIAS_LOCAL = "evidencias_erp"
 COLS_ORDEN_DESDE_PRES = ["PROVEEDOR", "INSUMO", "UNIDAD", "CANTIDAD", "OBSERVACIONES"]
+RUBROS_EXONERADOS_IGV = {"verduras", "frutas", "tuberculos", "tubérculos"}
+
+
+def _es_rubro_exonerado_igv(rubro: str) -> bool:
+    txt = str(rubro or "").strip().lower()
+    return txt in RUBROS_EXONERADOS_IGV
+
+
+def _calcular_sin_igv(total: float, rubro: str) -> float:
+    tot = round(float(total or 0.0), 2)
+    if tot <= 0:
+        return 0.0
+    if _es_rubro_exonerado_igv(rubro):
+        return tot
+    return round(tot / 1.18, 2)
 
 
 def _normalizar_nombre_proveedor(nombre: str) -> str:
@@ -165,7 +180,7 @@ def _separar_factura_y_observacion(valor_fac: str) -> tuple[str, str]:
 
 def _rubros_con_predictivos(rubros_act: list[str]) -> list[str]:
     base = list(rubros_act or [])
-    for extra in ["Verduras", "Frutas", "Abarrotes", "Carnes", "Lácteos", "Limpieza"]:
+    for extra in ["Verduras", "Frutas", "Tubérculos", "Abarrotes", "Carnes", "Lácteos", "Limpieza"]:
         if extra not in base:
             base.append(extra)
     return base
@@ -181,6 +196,8 @@ def _mapear_rubro_migracion(rubro_raw: str, rubros_act: list[str]) -> str:
         return "Verduras"
     if clave.startswith("fru"):
         return "Frutas"
+    if clave.startswith("tub"):
+        return "Tubérculos"
     if clave in {"abarrotes", "menestras", "menestra", "abarrote"}:
         return "Insumos menores"
     if clave in {"huevo", "huevos"}:
@@ -195,12 +212,6 @@ def _mapear_rubro_migracion(rubro_raw: str, rubros_act: list[str]) -> str:
         if op.lower() == clave:
             return op
     return "Insumos menores"
-
-
-def _es_columna_insumo(txt: str) -> bool:
-    return txt.strip().lower() in {
-        "insumo", "insumos", "producto", "productos", "detalle", "descripcion", "descripción",
-    }
 
 
 def _normalizar_op_valor(op_val: str, defecto: str = "") -> str:
@@ -387,7 +398,7 @@ def _normalizar_fila_presupuesto(
         total_con_igv = _parsear_cantidad_coma_excel(raw.get("TOTAL"), decimales=2)
     else:
         total_con_igv = round((cant * prec) - desc, 2)
-    costo_sin_igv = round(total_con_igv / 1.18, 2) if total_con_igv > 0 else 0.0
+    costo_sin_igv = _calcular_sin_igv(total_con_igv, rub)
 
     return {
         "Eliminar": False,
@@ -671,14 +682,13 @@ def _exportar_presupuesto_excel_formato_imagen2(
             ins = str(r.get("Insumo") if "Insumo" in r else r.get("INSUMO", "") or "").strip()
             if not ins:
                 continue
+            rub = str(r.get("RUBRO") or "Insumos menores").strip()
             cant = _parsear_cantidad_coma_excel(r.get("CANT") if "CANT" in r else r.get("CANTIDAD", 0.0), 2)
             prec = _parsear_cantidad_coma_excel(r.get("PRECIO", 0.0), 2)
             desc = _parsear_cantidad_coma_excel(r.get("DESCUENTO", 0.0), 2)
             tot_raw = r.get("TOTAL")
             total = _parsear_cantidad_coma_excel(tot_raw, 2) if (tot_raw is not None and pd.notna(tot_raw) and str(tot_raw).strip() != "") else round((cant * prec) - desc, 2)
-            sin_igv_raw = r.get("COSTO SIN IGV")
-            sin_igv = _parsear_cantidad_coma_excel(sin_igv_raw, 2) if (sin_igv_raw is not None and pd.notna(sin_igv_raw) and str(sin_igv_raw).strip() != "") else (round(total / 1.18, 2) if total > 0 else 0.0)
-            rub = str(r.get("RUBRO") or "Insumos menores").strip()
+            sin_igv = _calcular_sin_igv(total, rub)
             eerr = str(r.get("EERR") or obtener_eerr(rub)).strip()
             filas_df.append({
                 "SEM": str(r.get("SEM") or "0"),
@@ -797,7 +807,9 @@ def _construir_df_fusionado(df_reg: pd.DataFrame) -> pd.DataFrame:
     out["PRECIO"] = pd.to_numeric(df_reg["precio"], errors="coerce").fillna(0.0).round(2)
     out["DESCUENTO"] = pd.to_numeric(df_reg.get("descuento", 0.0), errors="coerce").fillna(0.0).round(2)
     out["TOTAL"] = ((out["CANT"] * out["PRECIO"]) - out["DESCUENTO"]).round(2)
-    out["COSTO SIN IGV"] = (out["TOTAL"] / 1.18).round(2)
+    out["COSTO SIN IGV"] = [
+        _calcular_sin_igv(t, r) for t, r in zip(out["TOTAL"], out["RUBRO"])
+    ]
     out["NÚMERO DE FACTURA"] = df_reg["FACTURA"].fillna("").astype(str)
     out["OBSERVACIONES"] = df_reg.get("documentos_respaldo", pd.Series([""] * len(df_reg))).fillna("").astype(str)
     out["ESTADO PAGO"] = df_reg.get("estado_pago", pd.Series(["Pendiente"] * len(df_reg))).fillna("Pendiente").astype(str)
@@ -816,8 +828,8 @@ def _filas_presupuesto_a_df_panel(filas: list[dict], lote_id: str = "") -> pd.Da
         prec = _parsear_cantidad_coma_excel(x.get("PRECIO", 0.0), 2)
         desc = _parsear_cantidad_coma_excel(x.get("DESCUENTO", 0.0), 2)
         tot = round((cant * prec) - desc, 2)
-        sin_igv = round(tot / 1.18, 2) if tot > 0 else 0.0
         rub = str(x.get("RUBRO") or "Insumos menores").strip()
+        sin_igv = _calcular_sin_igv(tot, rub)
         met = str(x.get("MÉTODO PAGO") or "").strip()
         est = "Pendiente" if not met else str(x.get("ESTADO PAGO") or "Cancelado")
         rows.append({
@@ -1331,7 +1343,8 @@ elif modulo == "Presupuestos":
             prec_s = pd.to_numeric(df_work["PRECIO"], errors="coerce").fillna(0.0).round(2)
             desc_s = pd.to_numeric(df_work["DESCUENTO"], errors="coerce").fillna(0.0).round(2)
             total_s = ((cant_s * prec_s) - desc_s).round(2)
-            sin_igv_s = (total_s / 1.18).round(2)
+            rub_s = df_work["RUBRO"].fillna("Insumos menores").astype(str)
+            sin_igv_s = pd.Series([_calcular_sin_igv(t, r) for t, r in zip(total_s, rub_s)], index=df_work.index)
 
             df_work["CANTIDAD"] = cant_s
             df_work["PRECIO"] = prec_s
@@ -1339,8 +1352,8 @@ elif modulo == "Presupuestos":
             df_work["TOTAL"] = total_s
             df_work["COSTO SIN IGV"] = sin_igv_s
 
-            eerr_map = {r: obtener_eerr(r) for r in df_work["RUBRO"].fillna("Insumos menores").unique()}
-            df_work["EERR"] = df_work["RUBRO"].fillna("Insumos menores").map(lambda x: eerr_map.get(x, "Costo de ventas - Materia prima"))
+            eerr_map = {r: obtener_eerr(r) for r in rub_s.unique()}
+            df_work["EERR"] = rub_s.map(lambda x: eerr_map.get(x, "Costo de ventas - Materia prima"))
 
             total_con_igv = float(total_s.sum())
             total_sin_igv = float(sin_igv_s.sum())
@@ -1348,7 +1361,7 @@ elif modulo == "Presupuestos":
 
             res_igv_df = pd.DataFrame([
                 {"CONCEPTO": "Costo sin IGV", "MONTO": _fmt_soles(total_sin_igv)},
-                {"CONCEPTO": "IGV (18%)", "MONTO": _fmt_soles(igv_calc)},
+                {"CONCEPTO": "IGV (18% gravado)", "MONTO": _fmt_soles(igv_calc)},
                 {"CONCEPTO": "Costo con IGV", "MONTO": _fmt_soles(total_con_igv)},
             ])
             st.dataframe(res_igv_df, use_container_width=True, hide_index=True)
@@ -1522,7 +1535,7 @@ elif modulo == "Presupuestos":
             sin_igv_g = float(df_g_view["COSTO SIN IGV"].sum())
             gm1, gm2, gm3 = st.columns(3)
             gm1.metric("Costo sin IGV", _fmt_soles(sin_igv_g))
-            gm2.metric("IGV (18%)", _fmt_soles(tot_g - sin_igv_g))
+            gm2.metric("IGV (18% gravado)", _fmt_soles(tot_g - sin_igv_g))
             gm3.metric("Costo con IGV", _fmt_soles(tot_g))
 
             st.dataframe(df_g_view, use_container_width=True, hide_index=True)
@@ -1649,12 +1662,13 @@ elif modulo == "Panel de Vista previa":
             prec_e = pd.to_numeric(df_panel_edit["PRECIO"], errors="coerce").fillna(0.0).round(2)
             desc_e = pd.to_numeric(df_panel_edit["DESCUENTO"], errors="coerce").fillna(0.0).round(2)
             tot_e = ((cant_e * prec_e) - desc_e).round(2)
-            sin_igv_e = (tot_e / 1.18).round(2)
+            rub_e = df_panel_edit["RUBRO"].fillna("Insumos menores").astype(str)
+            sin_igv_e = pd.Series([_calcular_sin_igv(t, r) for t, r in zip(tot_e, rub_e)], index=df_panel_edit.index)
 
             m1, m2, m3, m4 = st.columns(4)
             m1.metric("Ítems", len(df_panel_edit))
             m2.metric("Costo sin IGV", _fmt_soles(sin_igv_e.sum()))
-            m3.metric("IGV (18%)", _fmt_soles(tot_e.sum() - sin_igv_e.sum()))
+            m3.metric("IGV (18% gravado)", _fmt_soles(tot_e.sum() - sin_igv_e.sum()))
             m4.metric("Costo con IGV", _fmt_soles(tot_e.sum()))
 
             excel_monitoreo = _exportar_presupuesto_excel_formato_imagen2(
