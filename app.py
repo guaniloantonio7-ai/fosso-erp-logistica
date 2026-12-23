@@ -502,7 +502,7 @@ def _extraer_archivos_desde_zip(zip_bytes: bytes) -> dict[str, list[dict]]:
 def _comprimir_evidencias_zip(evidencias_dict: dict, excel_bytes: bytes | None = None, nombre_excel: str = "Presupuesto.xlsx") -> bytes:
     buf = io.BytesIO()
     hashes_vistos = set()
-    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         if excel_bytes:
             zf.writestr(nombre_excel, excel_bytes)
         for clave, etiqueta in TIPOS_EVIDENCIA:
@@ -1078,6 +1078,36 @@ def _exportar_presupuesto_excel_formato_imagen2(
     return out.getvalue()
 
 
+def _firma_df_export(df: pd.DataFrame, extra: str = "") -> str:
+    if df is None or df.empty:
+        return f"empty|{extra}"
+    payload = df.to_csv(index=False).encode("utf-8", errors="ignore")
+    return f"{hashlib.sha256(payload).hexdigest()}|{extra}"
+
+
+@st.cache_data(show_spinner=False, max_entries=32)
+def _excel_cerrado_cached(
+    firma_df: str,
+    records_json: str,
+    logo_path: str | None,
+    sem: str,
+    op: str,
+    prov: str,
+    rubro: str,
+    anio: str,
+) -> bytes:
+    df_tmp = pd.DataFrame(json.loads(records_json)) if records_json else pd.DataFrame()
+    return _exportar_presupuesto_excel_formato_imagen2(
+        df_tmp,
+        logo_path,
+        filtro_sem=sem,
+        filtro_op=op,
+        filtro_prov=prov,
+        filtro_rubro=rubro,
+        filtro_anio=anio,
+    )
+
+
 def _construir_df_fusionado(df_reg: pd.DataFrame) -> pd.DataFrame:
     cols_orden = [
         "ID", "AÑO", "SEM", "OP", "PROVEEDOR", "RUBRO", "Insumo", "UM",
@@ -1167,7 +1197,7 @@ st.markdown(
     """
     <style>
     [data-testid="stAppViewContainer"] .main { transition: none !important; }
-    .stApp [data-testid="stStatusWidget"] { opacity: 0.65; }
+    .stApp [data-testid="stStatusWidget"] { opacity: 0.45; }
     div[data-testid="stDecoration"] { display: none; }
     </style>
     """,
@@ -1537,12 +1567,11 @@ elif modulo == "Presupuestos":
 
             if arch_pres_up is not None and st.button("Importar Excel a vista previa", type="primary", key="btn_imp_excel_pres"):
                 try:
-                    with st.spinner("Leyendo y limpiando Excel..."):
-                        df_raw = _leer_excel_rapido(arch_pres_up)
-                        filas_imp, provs_nuevos = _parsear_excel_migracion_fosso(
-                            df_raw, rubros_act=rubros_actuales, def_sem=sem_import_sel,
-                            def_op=op_import_sel, def_estado="Pendiente", def_metodo="", def_anio=anio_pres_def,
-                        )
+                    df_raw = _leer_excel_rapido(arch_pres_up)
+                    filas_imp, provs_nuevos = _parsear_excel_migracion_fosso(
+                        df_raw, rubros_act=rubros_actuales, def_sem=sem_import_sel,
+                        def_op=op_import_sel, def_estado="Pendiente", def_metodo="", def_anio=anio_pres_def,
+                    )
                     for pn in provs_nuevos:
                         registrar_proveedor_en_sesion(pn)
                     st.session_state.items_presupuesto = filas_imp
@@ -1568,8 +1597,7 @@ elif modulo == "Presupuestos":
             if archivo_subido and st.button("Analizar con IA", type="primary"):
                 mime = archivo_subido.type or ("application/pdf" if archivo_subido.name.lower().endswith(".pdf") else "image/jpeg")
                 try:
-                    with st.spinner("Analizando factura/boleta con IA..."):
-                        resultado = analizar_factura_con_ia(archivo_subido.getvalue(), mime, catalogo)
+                    resultado = analizar_factura_con_ia(archivo_subido.getvalue(), mime, catalogo)
                     if resultado.get("numero_factura"):
                         st.session_state.ia_factura_num = str(resultado["numero_factura"]).strip()
                     if resultado.get("proveedor_detectado"):
@@ -1618,6 +1646,10 @@ elif modulo == "Presupuestos":
                 "CANTIDAD": cant_p, "PRECIO": prec_p, "RUBRO": rub_p,
                 "ESTADO PAGO": estado_pago, "MÉTODO PAGO": metodo_pago,
             }, rubros_act=rubros_actuales, def_anio=anio_pres_def))
+            _guardar_borrador_presupuesto_disco(
+                st.session_state.items_presupuesto + st.session_state.cola_nuevos_presupuesto,
+                meta={"anio": anio_pres_def, "sem": semana_pres or "0", "op": centro_costo_p, "observaciones": st.session_state.observaciones_presupuesto},
+            )
             st.rerun()
 
         if st.session_state.cola_nuevos_presupuesto:
@@ -1625,10 +1657,6 @@ elif modulo == "Presupuestos":
             st.session_state.cola_nuevos_presupuesto = []
             if EDITOR_PRES_KEY in st.session_state:
                 del st.session_state[EDITOR_PRES_KEY]
-            _guardar_borrador_presupuesto_disco(
-                st.session_state.items_presupuesto,
-                meta={"anio": anio_pres_def, "sem": semana_pres or "0", "op": centro_costo_p, "observaciones": st.session_state.observaciones_presupuesto},
-            )
 
         st.subheader("4. Presupuesto")
         _, col_vp_btn = st.columns([4, 1.4])
@@ -1704,9 +1732,7 @@ elif modulo == "Presupuestos":
                 {"CONCEPTO": "Costo con IGV", "MONTO": _fmt_soles(total_con_igv)},
             ]), use_container_width=True, hide_index=True)
 
-            filas_records = df_work.to_dict("records")
-            st.session_state["filas_calc_pres_actual"] = filas_records
-            _guardar_borrador_presupuesto_disco(filas_records, meta={"observaciones": st.session_state.get("observaciones_presupuesto", "")})
+            st.session_state["filas_calc_pres_actual"] = df_work.to_dict("records")
 
         _render_vista_previa_presupuesto()
         filas_calc = st.session_state.get("filas_calc_pres_actual") or st.session_state.get("items_presupuesto") or []
@@ -1733,8 +1759,6 @@ elif modulo == "Presupuestos":
         resumen_ev_actual = _construir_resumen_evidencias(evidencias_dict)
         obs_pres = st.text_area("Observaciones de evidencia / orden", value=st.session_state.observaciones_presupuesto, key="txt_obs_pres")
         st.session_state.observaciones_presupuesto = obs_pres
-        if filas_calc:
-            _guardar_borrador_presupuesto_disco(filas_calc, meta={"anio": anio_pres_def, "sem": semana_pres or "0", "op": centro_costo_p, "observaciones": obs_pres.strip()})
 
         if filas_calc:
             anio_ord_dl = str(filas_calc[0].get("AÑO") or filas_calc[0].get("anio") or anio_pres_def or "2026").strip()
@@ -1742,18 +1766,17 @@ elif modulo == "Presupuestos":
             op_ord_dl = _normalizar_op_valor(filas_calc[0].get("OP"), centro_costo_p)
 
             if st.button("Generar archivos para descargar (Orden / Excel / ZIP)", use_container_width=True):
-                with st.spinner("Generando archivos con formato FOSSO..."):
-                    df_exp_fosso = _filas_presupuesto_a_df_panel(filas_calc, lote_id=f"{anio_ord_dl} {op_ord_dl} {sem_ord_dl}", anio_def=anio_ord_dl, evidencias_resumen=resumen_ev_actual)
-                    excel_pres_bytes = _exportar_presupuesto_excel_formato_imagen2(
-                        df_exp_fosso, LOGO_PATH, filtro_sem=sem_ord_dl, filtro_op=op_ord_dl,
-                        filtro_prov=proveedor_p or "Todos", filtro_rubro="Todos", filtro_anio=anio_ord_dl,
-                    )
-                    orden_xlsx_bytes = _orden_desde_presupuesto_excel(filas_calc, op_ord_dl, sem_ord_dl, fecha_ped=fecha_pedido_p, obs_gral=obs_pres.strip(), anio=anio_ord_dl)
-                    zip_bytes = _comprimir_evidencias_zip(evidencias_dict, excel_bytes=excel_pres_bytes, nombre_excel=f"Reporte_Presupuesto_{anio_ord_dl}_{op_ord_dl}_Sem{sem_ord_dl}.xlsx")
-                    st.session_state["paquete_descargas_pres"] = {
-                        "anio": anio_ord_dl, "op": op_ord_dl, "sem": sem_ord_dl,
-                        "orden_xlsx": orden_xlsx_bytes, "excel_pres": excel_pres_bytes, "zip": zip_bytes,
-                    }
+                df_exp_fosso = _filas_presupuesto_a_df_panel(filas_calc, lote_id=f"{anio_ord_dl} {op_ord_dl} {sem_ord_dl}", anio_def=anio_ord_dl, evidencias_resumen=resumen_ev_actual)
+                excel_pres_bytes = _exportar_presupuesto_excel_formato_imagen2(
+                    df_exp_fosso, LOGO_PATH, filtro_sem=sem_ord_dl, filtro_op=op_ord_dl,
+                    filtro_prov=proveedor_p or "Todos", filtro_rubro="Todos", filtro_anio=anio_ord_dl,
+                )
+                orden_xlsx_bytes = _orden_desde_presupuesto_excel(filas_calc, op_ord_dl, sem_ord_dl, fecha_ped=fecha_pedido_p, obs_gral=obs_pres.strip(), anio=anio_ord_dl)
+                zip_bytes = _comprimir_evidencias_zip(evidencias_dict, excel_bytes=excel_pres_bytes, nombre_excel=f"Reporte_Presupuesto_{anio_ord_dl}_{op_ord_dl}_Sem{sem_ord_dl}.xlsx")
+                st.session_state["paquete_descargas_pres"] = {
+                    "anio": anio_ord_dl, "op": op_ord_dl, "sem": sem_ord_dl,
+                    "orden_xlsx": orden_xlsx_bytes, "excel_pres": excel_pres_bytes, "zip": zip_bytes,
+                }
 
             paq_dl = st.session_state.get("paquete_descargas_pres")
             if paq_dl:
@@ -1945,9 +1968,11 @@ elif modulo == "Panel de Vista previa":
                 m3.metric("IGV (18% gravado)", _fmt_soles(tot_e.sum() - sin_igv_e.sum()))
                 m4.metric("Costo con IGV", _fmt_soles(tot_e.sum()))
 
-                excel_monitoreo = _exportar_presupuesto_excel_formato_imagen2(
-                    df_panel_edit, LOGO_PATH, filtro_sem=f_sem, filtro_op=f_cc,
-                    filtro_prov=f_prov, filtro_rubro=f_rub, filtro_anio=str(anio_sel),
+                firma_m = _firma_df_export(df_panel_edit, f"{anio_sel}|{f_sem}|{f_cc}|{f_prov}|{f_rub}")
+                excel_monitoreo = _excel_cerrado_cached(
+                    firma_m,
+                    df_panel_edit.to_json(orient="records", force_ascii=False),
+                    LOGO_PATH, f_sem, f_cc, f_prov, f_rub, str(anio_sel),
                 )
                 c_exp, c_save, c_cerrar = st.columns(3)
                 with c_exp:
@@ -2141,10 +2166,14 @@ elif modulo == "Panel de Vista previa":
                             st.success(f"Cambios guardados en **{anio_sel} · {etiqueta_c}**.")
                             st.rerun()
                     with ca2:
-                        excel_cerrado = _exportar_presupuesto_excel_formato_imagen2(
-                            df_c_edit, LOGO_PATH, filtro_sem=str(paquete_c.get("sem") or "Todas"),
-                            filtro_op=str(paquete_c.get("op") or "Todos"), filtro_prov=sel_prov_c,
-                            filtro_rubro=sel_rub_c, filtro_anio=str(paquete_c.get("anio") or anio_sel),
+                        op_c_val = str(paquete_c.get("op") or "ACP")
+                        sem_c_val = str(paquete_c.get("sem") or "0")
+                        anio_c_val = str(paquete_c.get("anio") or anio_sel)
+                        firma_c = _firma_df_export(df_c_edit, f"{anio_c_val}|{op_c_val}|{sem_c_val}|{sel_prov_c}|{sel_rub_c}")
+                        excel_cerrado = _excel_cerrado_cached(
+                            firma_c,
+                            df_c_edit.to_json(orient="records", force_ascii=False),
+                            LOGO_PATH, sem_c_val, op_c_val, sel_prov_c, sel_rub_c, anio_c_val,
                         )
                         st.download_button("Exportar cerrado (.xlsx)", data=excel_cerrado, file_name=f"Cerrado_{anio_sel}_{etiqueta_c.replace(' ', '_')}.xlsx", mime=EXCEL_MIME, use_container_width=True, key=f"dl_c_{slug_c}")
                     with ca3:
@@ -2235,27 +2264,34 @@ elif modulo == "Panel de Vista previa":
                             key=f"dl_zip_c_{slug_c}",
                         )
                 with col_ev_zip_xlsx:
-                    ev_combinadas_export = _extraer_archivos_desde_zip(zip_actual_c or b"")
-                    for clave_e, lista_e in ev_c_dict.items():
-                        ev_combinadas_export.setdefault(clave_e, []).extend(lista_e)
-                    excel_c_zip = _exportar_presupuesto_excel_formato_imagen2(
-                        df_c_edit, LOGO_PATH, filtro_sem=sem_c_val,
-                        filtro_op=op_c_val, filtro_prov=sel_prov_c,
-                        filtro_rubro=sel_rub_c, filtro_anio=anio_c_val,
+                    firma_ev_adj = "|".join(
+                        f"{k}:{','.join(a['sha256'] for a in lst)}"
+                        for k, lst in ev_c_dict.items() if lst
                     )
-                    zip_excel_ev_bytes = _comprimir_evidencias_zip(
-                        ev_combinadas_export,
-                        excel_bytes=excel_c_zip,
-                        nombre_excel=f"Reporte_Presupuesto_{anio_c_val}_{op_c_val}_Sem{sem_c_val}.xlsx",
-                    )
-                    st.download_button(
-                        "Exportar ZIP (Excel + Adjuntos)",
-                        data=zip_excel_ev_bytes,
-                        file_name=f"Presupuesto_Evidencias_{anio_c_val}_{op_c_val}_Sem{sem_c_val}.zip",
-                        mime="application/zip",
-                        use_container_width=True,
-                        key=f"dl_zip_xlsx_c_{slug_c}",
-                    )
+                    firma_zip_actual = f"{firma_c}|{firma_ev_adj}|{_hash_bytes(zip_actual_c or b'')}"
+                    zip_state_key = f"zip_listo_{slug_c}"
+                    zip_cache_obj = st.session_state.get(zip_state_key)
+                    if not zip_cache_obj or zip_cache_obj.get("firma") != firma_zip_actual:
+                        if st.button("Preparar ZIP (Excel + Adjuntos)", use_container_width=True, key=f"prep_zip_c_{slug_c}"):
+                            ev_combinadas_export = _extraer_archivos_desde_zip(zip_actual_c or b"")
+                            for clave_e, lista_e in ev_c_dict.items():
+                                ev_combinadas_export.setdefault(clave_e, []).extend(lista_e)
+                            zip_excel_ev_bytes = _comprimir_evidencias_zip(
+                                ev_combinadas_export,
+                                excel_bytes=excel_cerrado,
+                                nombre_excel=f"Reporte_Presupuesto_{anio_c_val}_{op_c_val}_Sem{sem_c_val}.xlsx",
+                            )
+                            st.session_state[zip_state_key] = {"firma": firma_zip_actual, "bytes": zip_excel_ev_bytes}
+                            st.rerun()
+                    else:
+                        st.download_button(
+                            "Exportar ZIP (Excel + Adjuntos)",
+                            data=zip_cache_obj["bytes"],
+                            file_name=f"Presupuesto_Evidencias_{anio_c_val}_{op_c_val}_Sem{sem_c_val}.zip",
+                            mime="application/zip",
+                            use_container_width=True,
+                            key=f"dl_zip_xlsx_c_{slug_c}",
+                        )
 
     with st.expander("Archivo comprimido de evidencias en el ERP (descarga diferida)"):
         paquetes = st.session_state.get("archivo_evidencias_erp") or []
