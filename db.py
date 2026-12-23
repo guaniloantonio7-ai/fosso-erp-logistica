@@ -760,15 +760,6 @@ def guardar_presupuesto_filas(filas: list[dict[str, Any]], anio_def: str = "2026
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
     """
 
-    sql_insert_sin_fecha_pago = """
-        INSERT INTO presupuestos (
-            anio, semana_abastece, fecha_pedido, estado_pago,
-            metodo_pago, numero_factura, centro_costo, rubro, proveedor,
-            insumo, unidad, cantidad, precio, descuento, total, documentos_respaldo
-        )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-    """
-
     with get_conn() as conn:
         with conn.cursor() as cur:
             if not st.session_state.get("_pres_cols_verificadas"):
@@ -787,15 +778,15 @@ def guardar_presupuesto_filas(filas: list[dict[str, Any]], anio_def: str = "2026
                 rub_val = _safe_str(f.get("rubro") or f.get("RUBRO"), "Insumos menores") or "Insumos menores"
                 prov_val = _safe_str(f.get("proveedor") or f.get("PROVEEDOR"), "SIN PROVEEDOR") or "SIN PROVEEDOR"
                 und_val = _safe_str(f.get("unidad") or f.get("UM") or f.get("UNIDAD"), "und") or "und"
-                cant_val = _safe_float(f.get("cantidad") if "cantidad" in f else f.get("CANT"), 0.0)
-                prec_val = _safe_float(f.get("precio") if "precio" in f else f.get("PRECIO"), 0.0)
-                desc_val = _safe_float(f.get("descuento") if "descuento" in f else f.get("DESCUENTO"), 0.0)
+                cant_val = max(0.0, _safe_float(f.get("cantidad") if "cantidad" in f else f.get("CANT"), 0.0))
+                prec_val = max(0.0, _safe_float(f.get("precio") if "precio" in f else f.get("PRECIO"), 0.0))
+                desc_val = max(0.0, _safe_float(f.get("descuento") if "descuento" in f else f.get("DESCUENTO"), 0.0))
                 tot_raw = f.get("total") if "total" in f else f.get("TOTAL")
-                tot_val = _safe_float(tot_raw, round((cant_val * prec_val) - desc_val, 2))
+                tot_val = max(0.0, _safe_float(tot_raw, round((cant_val * prec_val) - desc_val, 2)))
                 fac_val = _safe_str(f.get("numero_factura") or f.get("FACTURA") or f.get("NÚMERO DE FACTURA"), "")
                 met_val = _safe_str(f.get("metodo_pago") or f.get("MÉTODO PAGO"), "")
                 est_raw = _safe_str(f.get("estado_pago") or f.get("ESTADO PAGO"), "Pendiente")
-                est_val = "Pendiente" if not met_val else (est_raw or "Cancelado")
+                est_val = "Pendiente" if not met_val else (est_raw if est_raw in ESTADOS_PAGO else "Cancelado")
                 fecha_ped = f.get("fecha_pedido")
                 if not isinstance(fecha_ped, date):
                     fecha_ped = date.today()
@@ -806,11 +797,6 @@ def guardar_presupuesto_filas(filas: list[dict[str, Any]], anio_def: str = "2026
 
                 params_insert = (
                     anio_val, sem_val, fecha_ped, fecha_pag, est_val,
-                    met_val, fac_val, op_val, rub_val, prov_val,
-                    ins, und_val, cant_val, prec_val, desc_val, tot_val, obs_val,
-                )
-                params_insert_sin_fecha_pago = (
-                    anio_val, sem_val, fecha_ped, est_val,
                     met_val, fac_val, op_val, rub_val, prov_val,
                     ins, und_val, cant_val, prec_val, desc_val, tot_val, obs_val,
                 )
@@ -866,10 +852,17 @@ def guardar_presupuesto_filas(filas: list[dict[str, Any]], anio_def: str = "2026
                         cur.execute(sql_insert, params_insert)
                     cur.execute("RELEASE SAVEPOINT sp_fila_pres")
                     insertadas += 1
-                except psycopg2.errors.NotNullViolation:
+                except (psycopg2.errors.NotNullViolation, psycopg2.errors.CheckViolation):
                     cur.execute("ROLLBACK TO SAVEPOINT sp_fila_pres")
                     try:
-                        cur.execute(sql_insert_sin_fecha_pago, params_insert_sin_fecha_pago)
+                        cur.execute(
+                            sql_insert,
+                            (
+                                anio_val, sem_val, fecha_ped, None, "Pendiente",
+                                "", fac_val, op_val, rub_val, prov_val,
+                                ins, und_val, cant_val, prec_val, 0.0, round(cant_val * prec_val, 2), obs_val,
+                            ),
+                        )
                         cur.execute("RELEASE SAVEPOINT sp_fila_pres")
                         insertadas += 1
                     except Exception:
