@@ -228,42 +228,61 @@ def _deduplicar_df_panel(df: pd.DataFrame) -> pd.DataFrame:
     return work
 
 
-def _df_a_filas_bd(df_src: pd.DataFrame, rubros_act: list[str], op_def: str = "ACP", sem_def: str = "0", anio_def: str = "2026") -> list[dict]:
+def _df_a_filas_bd(
+    df_src: pd.DataFrame,
+    rubros_act: list[str],
+    op_def: str = "ACP",
+    sem_def: str = "0",
+    anio_def: str = "2026",
+) -> list[dict]:
     filas_bd = []
     if df_src is None or df_src.empty:
         return filas_bd
+
+    op_base = _normalizar_op_valor(op_def, "ACP") or "ACP"
+    sem_base = normalizar_semana(sem_def) or "0"
+    anio_base = str(anio_def or "2026").strip() or "2026"
+
     for _, r in df_src.iterrows():
         ins = str(r.get("Insumo") if "Insumo" in r else r.get("INSUMO", "") or "").strip()
-        if not ins or ins.lower() == "nan":
+        if not ins or ins.lower() in {"nan", "none"}:
             continue
-        met = str(r.get("MÉTODO PAGO") or "").strip()
-        if met.lower() == "nan":
-            met = ""
+
+        met_raw = str(r.get("MÉTODO PAGO") or "").strip()
+        met = "" if met_raw.lower() in {"", "nan", "none"} else met_raw
+
         est_raw = str(r.get("ESTADO PAGO") or "").strip()
-        est = "Pendiente" if not met else (est_raw if est_raw and est_raw.lower() != "nan" else "Cancelado")
-        op_val = _normalizar_op_valor(r.get("OP"), op_def) or "ACP"
-        sem_val = normalizar_semana(r.get("SEM")) or sem_def or "0"
-        anio_val = str(r.get("AÑO") or r.get("anio") or anio_def or "2026").strip()
-        if anio_val.lower() in {"", "nan", "none"}:
-            anio_val = anio_def or "2026"
+        est = "Pendiente" if not met else (est_raw if est_raw and est_raw.lower() not in {"nan", "none"} else "Cancelado")
+
+        op_val = _normalizar_op_valor(r.get("OP"), op_base) or op_base
+        sem_val = normalizar_semana(r.get("SEM")) or sem_base
+        anio_raw = str(r.get("AÑO") or r.get("anio") or anio_base).strip()
+        anio_val = anio_base if anio_raw.lower() in {"", "nan", "none"} else anio_raw
+
         obs_txt = str(r.get("OBSERVACIONES") or "").strip()
-        if obs_txt.lower() == "nan":
+        if obs_txt.lower() in {"nan", "none"}:
             obs_txt = ""
         ev_txt = str(r.get("EVIDENCIAS") or "").strip()
-        if ev_txt.lower() == "nan":
+        if ev_txt.lower() in {"nan", "none"}:
             ev_txt = ""
         doc_respaldo = " | ".join([p for p in [obs_txt, ev_txt] if p and p != "Sin evidencias adjuntas"])
+
         fac_txt = str(r.get("NÚMERO DE FACTURA") if "NÚMERO DE FACTURA" in r else r.get("FACTURA", "") or "").strip()
-        if fac_txt.lower() == "nan":
+        if fac_txt.lower() in {"nan", "none"}:
             fac_txt = ""
-        prov_txt = _normalizar_nombre_proveedor(r.get("PROVEEDOR") or "")
+
+        prov_txt = _normalizar_nombre_proveedor(r.get("PROVEEDOR") or "") or "SIN PROVEEDOR"
+
         und_txt = str(r.get("UM") if "UM" in r else r.get("UNIDAD", "und") or "und").strip()
-        if not und_txt or und_txt.lower() == "nan":
+        if not und_txt or und_txt.lower() in {"nan", "none"}:
             und_txt = "und"
+
         cant_val = _parsear_cantidad_coma_excel(r.get("CANT") if "CANT" in r else r.get("CANTIDAD", 0.0), 2)
         prec_val = _parsear_cantidad_coma_excel(r.get("PRECIO", 0.0), 2)
         desc_val = _parsear_cantidad_coma_excel(r.get("DESCUENTO", 0.0), 2)
         tot_val = round((cant_val * prec_val) - desc_val, 2)
+        rub_val = _mapear_rubro_migracion(r.get("RUBRO"), rubros_act) or "Insumos menores"
+
         filas_bd.append({
             "anio": anio_val,
             "semana_abastece": sem_val,
@@ -273,7 +292,7 @@ def _df_a_filas_bd(df_src: pd.DataFrame, rubros_act: list[str], op_def: str = "A
             "metodo_pago": met,
             "numero_factura": fac_txt,
             "centro_costo": op_val,
-            "rubro": _mapear_rubro_migracion(r.get("RUBRO"), rubros_act),
+            "rubro": rub_val,
             "proveedor": prov_txt,
             "insumo": ins,
             "unidad": und_txt,
@@ -301,7 +320,7 @@ def _calcular_sin_igv(total: float, rubro: str) -> float:
 
 def _normalizar_nombre_proveedor(nombre: str) -> str:
     txt = str(nombre or "").strip()
-    if not txt or txt.lower() == "nan":
+    if not txt or txt.lower() in {"nan", "none"}:
         return ""
     upper = txt.upper()
     if upper == "MAKRO":
@@ -445,7 +464,7 @@ def _mapear_rubro_migracion(rubro_raw: str, rubros_act: list[str]) -> str:
 
 def _normalizar_op_valor(op_val: str, defecto: str = "") -> str:
     txt = str(op_val or "").strip().upper()
-    if not txt or txt == "NAN":
+    if not txt or txt in {"NAN", "NONE"}:
         return defecto
     if txt in {"UNIF", "UNIFRUTTI"}:
         return "UNIFRUTTI"
@@ -642,8 +661,8 @@ def _normalizar_fila_presupuesto(
     )
     op = _normalizar_op_valor(raw.get("OP") or raw.get("centro_costo") or raw.get("fundo"), def_op) or "ACP"
     prov_raw = raw.get("PROVEEDOR") if "PROVEEDOR" in raw else raw.get("proveedor", def_prov)
-    prov = _normalizar_nombre_proveedor(prov_raw)
-    if prov and registrar_prov:
+    prov = _normalizar_nombre_proveedor(prov_raw) or "SIN PROVEEDOR"
+    if prov and prov != "SIN PROVEEDOR" and registrar_prov:
         registrar_proveedor_en_sesion(prov)
 
     fac_raw = raw.get("FACTURA") if "FACTURA" in raw else (
@@ -735,8 +754,8 @@ def _parsear_excel_migracion_fosso(
         if not c2 or c2.lower() == "nan":
             continue
 
-        prov = _normalizar_nombre_proveedor(c0)
-        if prov and prov not in proveedores_nuevos:
+        prov = _normalizar_nombre_proveedor(c0) or "SIN PROVEEDOR"
+        if prov != "SIN PROVEEDOR" and prov not in proveedores_nuevos:
             proveedores_nuevos.append(prov)
 
         rub = _mapear_rubro_migracion(c1, rubros_act)
@@ -1159,7 +1178,7 @@ def _filas_presupuesto_a_df_panel(filas: list[dict], lote_id: str = "", anio_def
             "AÑO": anio_v,
             "SEM": normalizar_semana(x.get("SEM")) or "0",
             "OP": _normalizar_op_valor(x.get("OP"), "ACP"),
-            "PROVEEDOR": _normalizar_nombre_proveedor(x.get("PROVEEDOR") or ""),
+            "PROVEEDOR": _normalizar_nombre_proveedor(x.get("PROVEEDOR") or "") or "SIN PROVEEDOR",
             "RUBRO": rub,
             "Insumo": ins,
             "UM": str(x.get("UNIDAD") if "UNIDAD" in x else x.get("UM", "und") or "und"),
@@ -1489,7 +1508,7 @@ if modulo == "Orden de pedido":
             nom = str(r.get("INSUMO") or "").strip()
             if not nom:
                 continue
-            prov = _normalizar_nombre_proveedor(r.get("PROVEEDOR") or proveedor_general)
+            prov = _normalizar_nombre_proveedor(r.get("PROVEEDOR") or proveedor_general) or "SIN PROVEEDOR"
             items_save.append({
                 "proveedor": prov, "insumo": nom,
                 "unidad": str(r.get("UNIDAD") or "und").strip() or "und",
@@ -1902,7 +1921,7 @@ elif modulo == "Panel de Vista previa":
             df_base_panel["AÑO"] = df_base_panel["AÑO"].fillna(str(anio_sel)).astype(str)
             df_base_panel["SEM"] = df_base_panel["SEM"].apply(normalizar_semana)
             df_base_panel["OP"] = df_base_panel["OP"].apply(lambda x: _normalizar_op_valor(x, "ACP"))
-            df_base_panel["PROVEEDOR"] = df_base_panel["PROVEEDOR"].apply(_normalizar_nombre_proveedor)
+            df_base_panel["PROVEEDOR"] = df_base_panel["PROVEEDOR"].apply(lambda x: _normalizar_nombre_proveedor(x) or "SIN PROVEEDOR")
             df_base_panel["ESTADO PAGO"] = df_base_panel["ESTADO PAGO"].fillna("Pendiente").astype(str)
             df_base_panel["MÉTODO PAGO"] = df_base_panel["MÉTODO PAGO"].fillna("").astype(str)
             df_base_panel["EVIDENCIAS"] = df_base_panel["EVIDENCIAS"].fillna("Sin evidencias adjuntas").astype(str)
@@ -2077,7 +2096,7 @@ elif modulo == "Panel de Vista previa":
 
                 df_c_base = df_c_base.reset_index(drop=True)
                 df_c_base["AÑO"] = df_c_base["AÑO"].fillna(str(anio_sel)).astype(str)
-                df_c_base["PROVEEDOR"] = df_c_base["PROVEEDOR"].apply(_normalizar_nombre_proveedor)
+                df_c_base["PROVEEDOR"] = df_c_base["PROVEEDOR"].apply(lambda x: _normalizar_nombre_proveedor(x) or "SIN PROVEEDOR")
                 df_c_base["RUBRO"] = df_c_base["RUBRO"].fillna("Insumos menores").astype(str)
                 df_c_base["ESTADO PAGO"] = df_c_base["ESTADO PAGO"].fillna("Pendiente").astype(str)
                 df_c_base["MÉTODO PAGO"] = df_c_base["MÉTODO PAGO"].fillna("").astype(str)
