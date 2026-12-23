@@ -40,6 +40,44 @@ from ia_factura import analizar_factura_con_ia
 from exportadores import EXCEL_MIME
 
 
+def _predecir_rubro_seguro(insumo: str, proveedor: str = "") -> tuple[str, str, float]:
+    fn = getattr(_db_mod, "predecir_rubro_insumo", None)
+    if callable(fn):
+        return fn(insumo, proveedor)
+    prov_u = str(proveedor or "").upper()
+    if "SANTA ISABEL" in prov_u:
+        return ("Panaderia", "Proveedor SANTA ISABEL -> Panaderia", 0.96)
+    txt = f"{insumo} {proveedor}".lower()
+    reglas = [
+        ("EPPS", ("guante", "toca", "cofia", "mascarilla", "epp")),
+        ("Gastos logisticos", ("flete", "cochera", "transporte")),
+        ("Gas", ("gas", "balon", "balón")),
+        ("Limpieza", ("lejia", "lejía", "esponja", "carmelita", "detergente", "limpia todo", "limpia vidrios")),
+        ("Descartables", ("botella", "taper", "bolsa", "ziploc")),
+        ("Arroz", ("arroz",)),
+        ("Azúcar", ("azucar", "azúcar")),
+        ("Aceite", ("aceite",)),
+        ("Fideos", ("fideo", "tallarin", "tallarín")),
+        ("Menestras", ("lenteja", "frejol", "frijol", "trigo moron", "trigo morón")),
+        ("Panaderia", ("pan", "harina", "levadura")),
+        ("Embutidos", ("hot dog", "chorizo", "jamon", "jamón")),
+        ("Cárnicos aves", ("pollo", "gallina", "pavo")),
+        ("Cárnicos Res", ("res", "bisteck", "lomo")),
+        ("Cárnicos Cerdo", ("cerdo", "chancho", "chuleta")),
+        ("Pescado", ("pescado", "tilapia", "marisco")),
+        ("Huevos", ("huevo",)),
+        ("Lacteos", ("leche", "queso", "mantequilla")),
+        ("Kiosco", ("helado", "galleta", "gaseosa")),
+        ("Frutas", ("platano", "plátano", "manzana", "naranja", "uva", "fresa")),
+        ("Verduras", ("cebolla", "tomate", "papa", "lechuga", "zanahoria")),
+        ("Abarrotes", ("sal", "atun", "atún", "gelatina")),
+    ]
+    for rubro, kws in reglas:
+        if any(k in txt for k in kws):
+            return (rubro, f"Coincidencia -> {rubro}", 0.85)
+    return ("Insumos menores", "Predicción por defecto -> Insumos menores", 0.45)
+
+
 def obtener_operaciones_actuales() -> list[str]:
     fn = getattr(_db_mod, "obtener_operaciones_actuales", None)
     if callable(fn):
@@ -151,7 +189,8 @@ def _migrar_cerrados_con_anio(cerrados: dict[str, dict]) -> dict[str, dict]:
 def _guardar_borrador_presupuesto_disco(filas: list[dict], meta: dict | None = None) -> None:
     try:
         os.makedirs(CARPETA_BORRADORES_LOCAL, exist_ok=True)
-        payload = {"actualizado": str(date.today()), "meta": meta or {}, "filas": filas or []}
+        filas_limpias = [{k: v for k, v in (f or {}).items() if k != "PREDICCION_RUBRO"} for f in (filas or [])]
+        payload = {"actualizado": str(date.today()), "meta": meta or {}, "filas": filas_limpias}
         tmp_path = f"{RUTA_BORRADOR_PRES}.tmp"
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, default=str)
@@ -281,7 +320,7 @@ def _df_a_filas_bd(
         prec_val = _parsear_cantidad_coma_excel(r.get("PRECIO", 0.0), 2)
         desc_val = _parsear_cantidad_coma_excel(r.get("DESCUENTO", 0.0), 2)
         tot_val = round((cant_val * prec_val) - desc_val, 2)
-        rub_val = _mapear_rubro_migracion(r.get("RUBRO"), rubros_act) or "Insumos menores"
+        rub_val = _mapear_rubro_migracion(r.get("RUBRO"), rubros_act, insumo=ins, proveedor=prov_txt)
 
         filas_bd.append({
             "anio": anio_val,
@@ -331,7 +370,7 @@ def _normalizar_nombre_proveedor(nombre: str) -> str:
 
 
 def _lista_proveedores_actualizada(proveedores_bd: list[str]) -> list[str]:
-    base = ["MAKRO TRUX", "MAKRO CIX", "SHUGUR", "YUGOCORP"]
+    base = ["MAKRO TRUX", "MAKRO CIX", "SHUGUR", "YUGOCORP", "SANTA ISABEL"]
     creados_sesion = list(st.session_state.get("proveedores_creados_sesion") or [])
     combinados = base + list(PROVEEDORES_MAESTROS or []) + list(proveedores_bd or []) + creados_sesion
     resultado = []
@@ -428,38 +467,54 @@ def _separar_factura_y_observacion(valor_fac: str) -> tuple[str, str]:
 
 def _rubros_con_predictivos(rubros_act: list[str]) -> list[str]:
     base = list(rubros_act or [])
-    for extra in ["Verduras", "Frutas", "Tubérculos", "Abarrotes", "Carnes", "Lácteos", "Limpieza"]:
-        if extra not in base:
-            base.append(extra)
-    return base
+    return base if base else [
+        "Abarrotes", "Arroz", "Azúcar", "Aceite", "Verduras", "Frutas",
+        "Descartables", "Limpieza", "Insumos menores", "Fideos", "Gas",
+        "EPPS", "Gastos logisticos", "Embutidos", "Panaderia", "Menestras",
+        "Cárnicos aves", "Cárnicos Res", "Cárnicos Cerdo", "Pescado",
+        "Huevos", "Kiosco", "Lacteos",
+    ]
 
 
-def _mapear_rubro_migracion(rubro_raw: str, rubros_act: list[str]) -> str:
+def _mapear_rubro_migracion(rubro_raw: str, rubros_act: list[str], insumo: str = "", proveedor: str = "") -> str:
     limpio = str(rubro_raw or "").strip()
     clave = limpio.lower()
     opciones = _rubros_con_predictivos(rubros_act)
-    if not clave or clave == "nan":
-        return "Insumos menores"
-    if clave.startswith("ver"):
-        return "Verduras"
-    if clave.startswith("fru"):
-        return "Frutas"
-    if clave.startswith("tub"):
-        return "Tubérculos"
-    if clave in {"abarrotes", "menestras", "menestra", "abarrote"}:
-        return "Insumos menores"
-    if clave in {"huevo", "huevos"}:
-        return "Huevos"
-    if clave in {"gas", "gas cocina"}:
-        return "Gas"
-    if clave == "gas de cocina":
-        return "Gas de cocina"
-    if clave in {"gastos logisticos", "gastos logísticos", "flete"}:
-        return "Gastos logísticos"
+
+    if not clave or clave in {"nan", "none", "sin rubro", "por definir"}:
+        pred, _, _ = _predecir_rubro_seguro(insumo, proveedor)
+        return pred if pred in opciones else "Insumos menores"
+
     for op in opciones:
         if op.lower() == clave:
             return op
-    return "Insumos menores"
+
+    alias = {
+        "carnicos aves": "Cárnicos aves",
+        "carnes aves": "Cárnicos aves",
+        "pollo": "Cárnicos aves",
+        "carnicos res": "Cárnicos Res",
+        "carnes res": "Cárnicos Res",
+        "res": "Cárnicos Res",
+        "carnicos cerdo": "Cárnicos Cerdo",
+        "carnes cerdo": "Cárnicos Cerdo",
+        "cerdo": "Cárnicos Cerdo",
+        "gastos logísticos": "Gastos logisticos",
+        "gastos logisticos": "Gastos logisticos",
+        "flete": "Gastos logisticos",
+        "panadería": "Panaderia",
+        "panaderia": "Panaderia",
+        "lácteos": "Lacteos",
+        "lacteos": "Lacteos",
+        "azucar": "Azúcar",
+        "pescados": "Pescado",
+        "huevo": "Huevos",
+    }
+    if clave in alias and alias[clave] in opciones:
+        return alias[clave]
+
+    pred, _, _ = _predecir_rubro_seguro(insumo, proveedor)
+    return pred if pred in opciones else "Insumos menores"
 
 
 def _normalizar_op_valor(op_val: str, defecto: str = "") -> str:
@@ -681,8 +736,18 @@ def _normalizar_fila_presupuesto(
     prec = max(0.0, _parsear_cantidad_coma_excel(raw.get("PRECIO") if "PRECIO" in raw else raw.get("precio", 0.0), decimales=2))
     desc = max(0.0, _parsear_cantidad_coma_excel(raw.get("DESCUENTO") if "DESCUENTO" in raw else raw.get("descuento", 0.0), decimales=2))
 
-    rub_raw = str(raw.get("RUBRO") or raw.get("rubro") or "Insumos menores").strip()
-    rub = _mapear_rubro_migracion(rub_raw, rubros_act)
+    rub_raw = str(raw.get("RUBRO") or raw.get("rubro") or "").strip()
+    pred_txt = str(raw.get("PREDICCION_RUBRO") or "").strip()
+    if not rub_raw or rub_raw.lower() in {"nan", "none", "sin rubro", "por definir"}:
+        rub_pred, motivo_pred, conf_pred = _predecir_rubro_seguro(ins, prov)
+        rub = _mapear_rubro_migracion(rub_pred, rubros_act, insumo=ins, proveedor=prov)
+        pred_txt = f"Sugerido ({int(conf_pred * 100)}%): {motivo_pred}"
+    else:
+        rub = _mapear_rubro_migracion(rub_raw, rubros_act, insumo=ins, proveedor=prov)
+        if rub.lower() != rub_raw.lower() and not pred_txt:
+            _, motivo_pred, conf_pred = _predecir_rubro_seguro(ins, prov)
+            pred_txt = f"Ajustado ({int(conf_pred * 100)}%): {motivo_pred}"
+
     eerr = obtener_eerr(rub)
 
     met_raw = str(raw.get("MÉTODO PAGO") or raw.get("metodo_pago") or def_metodo or "").strip()
@@ -718,6 +783,7 @@ def _normalizar_fila_presupuesto(
         "COSTO SIN IGV": round(costo_sin_igv, 2),
         "TOTAL": round(total_con_igv, 2),
         "RUBRO": rub,
+        "PREDICCION_RUBRO": pred_txt,
         "EERR": eerr,
         "ESTADO PAGO": est,
         "MÉTODO PAGO": met,
@@ -758,7 +824,14 @@ def _parsear_excel_migracion_fosso(
         if prov != "SIN PROVEEDOR" and prov not in proveedores_nuevos:
             proveedores_nuevos.append(prov)
 
-        rub = _mapear_rubro_migracion(c1, rubros_act)
+        rub_vacio = (not c1) or c1.lower() in {"nan", "none", "sin rubro", "por definir"}
+        rub = _mapear_rubro_migracion(c1, rubros_act, insumo=c2, proveedor=prov)
+        pred_txt = ""
+        if rub_vacio:
+            rub_pred, motivo_pred, conf_pred = _predecir_rubro_seguro(c2, prov)
+            rub = _mapear_rubro_migracion(rub_pred, rubros_act, insumo=c2, proveedor=prov)
+            pred_txt = f"Sugerido ({int(conf_pred * 100)}%): {motivo_pred}"
+
         um = (vals_str[3] if len(vals_str) > 3 and vals_str[3].lower() != "nan" else "") or "und"
         cant = _parsear_cantidad_coma_excel(raw_vals[4] if len(raw_vals) > 4 else 0, decimales=2)
         prec = _parsear_cantidad_coma_excel(raw_vals[5] if len(raw_vals) > 5 else 0, decimales=2)
@@ -787,12 +860,28 @@ def _parsear_excel_migracion_fosso(
             "DESCUENTO": 0.0,
             "TOTAL": total_con_igv,
             "RUBRO": rub,
+            "PREDICCION_RUBRO": pred_txt,
             "ESTADO PAGO": "Pendiente" if not def_metodo else def_estado,
             "MÉTODO PAGO": def_metodo or "",
             "OBSERVACIONES": obs,
         }, def_sem, def_op, prov, fac, "Pendiente", def_metodo or "", rubros_act=rubros_act, registrar_prov=False, def_anio=def_anio))
 
     return filas, proveedores_nuevos
+
+
+def _mostrar_preview_predicciones_gris(df_work: pd.DataFrame) -> None:
+    if df_work is None or df_work.empty or "PREDICCION_RUBRO" not in df_work.columns:
+        return
+    df_pred = df_work[df_work["PREDICCION_RUBRO"].fillna("").astype(str).str.strip() != ""].copy()
+    if df_pred.empty:
+        return
+    cols_show = [c for c in ["PROVEEDOR", "INSUMO", "RUBRO", "PREDICCION_RUBRO"] if c in df_pred.columns]
+    st.caption(f"Predicciones detectadas ({len(df_pred)} fila(s) en gris suave) — puedes ajustar el RUBRO en la tabla editable de arriba.")
+
+    def _estilo_gris(row: pd.Series) -> list[str]:
+        return ["color: #6b7280; background-color: #f3f4f6; font-style: italic;" for _ in row.index]
+
+    st.dataframe(df_pred[cols_show].style.apply(_estilo_gris, axis=1), use_container_width=True, hide_index=True)
 
 
 def _leer_excel_rapido(uploaded_file) -> pd.DataFrame:
@@ -810,6 +899,7 @@ def _orden_desde_presupuesto_excel(
     fecha_ped: date | None = None,
     obs_gral: str = "",
     anio: str = "2026",
+    logo_path: str | None = None,
 ) -> bytes:
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -827,9 +917,9 @@ def _orden_desde_presupuesto_excel(
 
     ws.row_dimensions[1].height = 46
     ws.row_dimensions[2].height = 14
-    if LOGO_PATH and os.path.exists(LOGO_PATH):
+    if logo_path and os.path.exists(logo_path):
         try:
-            img = XLImage(LOGO_PATH)
+            img = XLImage(logo_path)
             img.width = 135
             img.height = 52
             ws.add_image(img, "A1")
@@ -1100,7 +1190,8 @@ def _exportar_presupuesto_excel_formato_imagen2(
 def _firma_df_export(df: pd.DataFrame, extra: str = "") -> str:
     if df is None or df.empty:
         return f"empty|{extra}"
-    payload = df.to_csv(index=False).encode("utf-8", errors="ignore")
+    df_clean = df.drop(columns=["PREDICCION_RUBRO"], errors="ignore")
+    payload = df_clean.to_csv(index=False).encode("utf-8", errors="ignore")
     return f"{hashlib.sha256(payload).hexdigest()}|{extra}"
 
 
@@ -1390,7 +1481,7 @@ with st.sidebar:
         if st.session_state.get("aviso_crear_prov_sidebar"):
             st.caption(st.session_state["aviso_crear_prov_sidebar"])
     with st.expander("Crear nuevo rubro", expanded=False):
-        nuevo_rub_txt = st.text_input("Nombre del rubro", placeholder="Ej. Verduras", key="txt_crear_rubro_sidebar")
+        nuevo_rub_txt = st.text_input("Nombre del rubro", placeholder="Ej. Lacteos", key="txt_crear_rubro_sidebar")
         if st.button("Guardar rubro", use_container_width=True, key="btn_crear_rubro_sidebar"):
             r_ok = registrar_nuevo_rubro(nuevo_rub_txt)
             if r_ok:
@@ -1602,9 +1693,10 @@ elif modulo == "Presupuestos":
                         filas_imp,
                         meta={"anio": anio_pres_def, "sem": sem_import_sel, "op": op_import_sel, "observaciones": st.session_state.observaciones_presupuesto},
                     )
+                    n_pred = sum(1 for f in filas_imp if str(f.get("PREDICCION_RUBRO") or "").strip())
                     st.session_state.aviso_importacion_pres = (
                         f"Se cargaron {len(filas_imp)} filas para **{op_import_sel}** | **{anio_pres_def} · SEM {sem_import_sel}** "
-                        f"(pago: Pendiente) desde '{arch_pres_up.name}'."
+                        f"desde '{arch_pres_up.name}' ({n_pred} rubro(s) sugeridos por predicción)."
                     )
                     st.session_state.mensaje_sap = f"Migrados {len(filas_imp)} ítems ({op_import_sel} · {anio_pres_def} SEM {sem_import_sel})"
                     st.rerun()
@@ -1623,12 +1715,14 @@ elif modulo == "Presupuestos":
                         st.session_state.ia_proveedor = registrar_proveedor_en_sesion(resultado["proveedor_detectado"])
                     nuevos = []
                     for it in resultado.get("items", []):
-                        rub_det = _mapear_rubro_migracion(it.get("rubro_sugerido", ""), rubros_actuales)
+                        ins_ia = str(it.get("insumo", "") or "").strip()
+                        prov_ia_fila = proveedor_p or st.session_state.ia_proveedor or ""
+                        rub_det = _mapear_rubro_migracion(it.get("rubro_sugerido", ""), rubros_actuales, insumo=ins_ia, proveedor=prov_ia_fila)
                         nuevos.append(_normalizar_fila_presupuesto({
                             "AÑO": anio_pres_def, "SEM": semana_pres or "0", "OP": centro_costo_p,
-                            "PROVEEDOR": proveedor_p or st.session_state.ia_proveedor or "",
+                            "PROVEEDOR": prov_ia_fila,
                             "FACTURA": numero_factura.strip() or st.session_state.ia_factura_num or "",
-                            "INSUMO": it.get("insumo", ""), "UNIDAD": it.get("unidad", "und"),
+                            "INSUMO": ins_ia, "UNIDAD": it.get("unidad", "und"),
                             "CANTIDAD": _parsear_cantidad_coma_excel(it.get("cantidad") or 1, decimales=2),
                             "PRECIO": _parsear_cantidad_coma_excel(it.get("precio") or 0, decimales=2),
                             "DESCUENTO": _parsear_cantidad_coma_excel(it.get("descuento") or 0, decimales=2),
@@ -1700,6 +1794,9 @@ elif modulo == "Presupuestos":
                 return
 
             df_pres_base = pd.DataFrame(st.session_state.items_presupuesto)
+            if "PREDICCION_RUBRO" not in df_pres_base.columns:
+                df_pres_base["PREDICCION_RUBRO"] = ""
+
             ops_editor = sorted(set(operaciones_actuales + [str(x) for x in df_pres_base.get("OP", pd.Series()).dropna().tolist() if str(x).strip()]))
             df_pres_edit = st.data_editor(
                 df_pres_base, num_rows="dynamic", use_container_width=True, hide_index=True,
@@ -1709,6 +1806,7 @@ elif modulo == "Presupuestos":
                     "SEM": st.column_config.TextColumn("SEM"),
                     "OP": st.column_config.SelectboxColumn("OP", options=ops_editor, required=True),
                     "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_actuales, required=True),
+                    "PREDICCION_RUBRO": st.column_config.TextColumn("SUGERENCIA RUBRO", disabled=True),
                     "ESTADO PAGO": st.column_config.SelectboxColumn("ESTADO PAGO", options=ESTADOS_PAGO),
                     "MÉTODO PAGO": st.column_config.SelectboxColumn("MÉTODO PAGO", options=[""] + METODOS_PAGO),
                     "CANTIDAD": st.column_config.NumberColumn("CANTIDAD", format="%.2f"),
@@ -1743,6 +1841,8 @@ elif modulo == "Presupuestos":
             df_work["COSTO SIN IGV"] = sin_igv_s
             df_work["EERR"] = rub_s.map(lambda x: obtener_eerr(x))
 
+            _mostrar_preview_predicciones_gris(df_work)
+
             total_con_igv = float(total_s.sum())
             total_sin_igv = float(sin_igv_s.sum())
             st.dataframe(pd.DataFrame([
@@ -1751,7 +1851,8 @@ elif modulo == "Presupuestos":
                 {"CONCEPTO": "Costo con IGV", "MONTO": _fmt_soles(total_con_igv)},
             ]), use_container_width=True, hide_index=True)
 
-            st.session_state["filas_calc_pres_actual"] = df_work.to_dict("records")
+            filas_sin_pred = [{k: v for k, v in rec.items() if k != "PREDICCION_RUBRO"} for rec in df_work.to_dict("records")]
+            st.session_state["filas_calc_pres_actual"] = filas_sin_pred
 
         _render_vista_previa_presupuesto()
         filas_calc = st.session_state.get("filas_calc_pres_actual") or st.session_state.get("items_presupuesto") or []
@@ -1790,7 +1891,7 @@ elif modulo == "Presupuestos":
                     df_exp_fosso, LOGO_PATH, filtro_sem=sem_ord_dl, filtro_op=op_ord_dl,
                     filtro_prov=proveedor_p or "Todos", filtro_rubro="Todos", filtro_anio=anio_ord_dl,
                 )
-                orden_xlsx_bytes = _orden_desde_presupuesto_excel(filas_calc, op_ord_dl, sem_ord_dl, fecha_ped=fecha_pedido_p, obs_gral=obs_pres.strip(), anio=anio_ord_dl)
+                orden_xlsx_bytes = _orden_desde_presupuesto_excel(filas_calc, op_ord_dl, sem_ord_dl, fecha_ped=fecha_pedido_p, obs_gral=obs_pres.strip(), anio=anio_ord_dl, logo_path=LOGO_PATH)
                 zip_bytes = _comprimir_evidencias_zip(evidencias_dict, excel_bytes=excel_pres_bytes, nombre_excel=f"Reporte_Presupuesto_{anio_ord_dl}_{op_ord_dl}_Sem{sem_ord_dl}.xlsx")
                 st.session_state["paquete_descargas_pres"] = {
                     "anio": anio_ord_dl, "op": op_ord_dl, "sem": sem_ord_dl,
@@ -1918,6 +2019,7 @@ elif modulo == "Panel de Vista previa":
                 if col_def not in df_base_panel.columns:
                     df_base_panel[col_def] = val_def
 
+            df_base_panel = df_base_panel.drop(columns=["PREDICCION_RUBRO"], errors="ignore")
             df_base_panel["AÑO"] = df_base_panel["AÑO"].fillna(str(anio_sel)).astype(str)
             df_base_panel["SEM"] = df_base_panel["SEM"].apply(normalizar_semana)
             df_base_panel["OP"] = df_base_panel["OP"].apply(lambda x: _normalizar_op_valor(x, "ACP"))
@@ -2021,14 +2123,15 @@ elif modulo == "Panel de Vista previa":
                                 and (normalizar_semana(p.get("semana")) or "0") == sem_g
                             ]
                             ev_res = " | ".join(sorted(set(grp.get("EVIDENCIAS", pd.Series([""])).fillna("").astype(str).tolist()))) if "EVIDENCIAS" in grp.columns else ""
+                            grp_limpio = grp.drop(columns=["PREDICCION_RUBRO"], errors="ignore")
                             cerrados_dict[clave_c] = {
                                 "clave": f"{op_g} {sem_g}", "anio": str(anio_sel), "op": op_g,
                                 "sem": sem_g, "fecha_cierre": str(date.today()),
-                                "filas": grp.to_dict("records"),
+                                "filas": grp_limpio.to_dict("records"),
                                 "evidencia_ids": ev_ids,
                                 "evidencias_resumen": ev_res,
                             }
-                            filas_bd_grp = _df_a_filas_bd(grp, rubros_actuales, op_def=op_g, sem_def=sem_g, anio_def=str(anio_sel))
+                            filas_bd_grp = _df_a_filas_bd(grp_limpio, rubros_actuales, op_def=op_g, sem_def=sem_g, anio_def=str(anio_sel))
                             if filas_bd_grp:
                                 guardar_presupuesto_filas(filas_bd_grp, anio_def=str(anio_sel))
                             claves_cerradas.append(f"{anio_sel} · {op_g} {sem_g}")
@@ -2094,7 +2197,7 @@ elif modulo == "Panel de Vista previa":
                     if col_def not in df_c_base.columns:
                         df_c_base[col_def] = val_def
 
-                df_c_base = df_c_base.reset_index(drop=True)
+                df_c_base = df_c_base.drop(columns=["PREDICCION_RUBRO"], errors="ignore").reset_index(drop=True)
                 df_c_base["AÑO"] = df_c_base["AÑO"].fillna(str(anio_sel)).astype(str)
                 df_c_base["PROVEEDOR"] = df_c_base["PROVEEDOR"].apply(lambda x: _normalizar_nombre_proveedor(x) or "SIN PROVEEDOR")
                 df_c_base["RUBRO"] = df_c_base["RUBRO"].fillna("Insumos menores").astype(str)
