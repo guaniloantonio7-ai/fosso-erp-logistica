@@ -1,5 +1,6 @@
 import hashlib
 import io
+import json
 import os
 import re
 import zipfile
@@ -50,8 +51,47 @@ EDITOR_PEDIDO_KEY = "editor_pedido_fijo"
 EDITOR_PRES_KEY = "editor_presupuesto_fluido"
 EDITOR_PANEL_KEY = "editor_panel_fusionado"
 CARPETA_EVIDENCIAS_LOCAL = "evidencias_erp"
+CARPETA_BORRADORES_LOCAL = "borradores_erp"
+RUTA_BORRADOR_PRES = os.path.join(CARPETA_BORRADORES_LOCAL, "borrador_presupuesto.json")
 COLS_ORDEN_DESDE_PRES = ["PROVEEDOR", "INSUMO", "UNIDAD", "CANTIDAD", "OBSERVACIONES"]
 RUBROS_EXONERADOS_IGV = {"verduras", "frutas", "tuberculos", "tubérculos"}
+
+
+def _guardar_borrador_presupuesto_disco(filas: list[dict], meta: dict | None = None) -> None:
+    try:
+        os.makedirs(CARPETA_BORRADORES_LOCAL, exist_ok=True)
+        payload = {
+            "actualizado": str(date.today()),
+            "meta": meta or {},
+            "filas": filas or [],
+        }
+        tmp_path = f"{RUTA_BORRADOR_PRES}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, default=str)
+        os.replace(tmp_path, RUTA_BORRADOR_PRES)
+    except Exception:
+        pass
+
+
+def _cargar_borrador_presupuesto_disco() -> dict | None:
+    if not os.path.exists(RUTA_BORRADOR_PRES):
+        return None
+    try:
+        with open(RUTA_BORRADOR_PRES, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and isinstance(data.get("filas"), list):
+            return data
+    except Exception:
+        return None
+    return None
+
+
+def _borrar_borrador_presupuesto_disco() -> None:
+    try:
+        if os.path.exists(RUTA_BORRADOR_PRES):
+            os.remove(RUTA_BORRADOR_PRES)
+    except Exception:
+        pass
 
 
 def _es_rubro_exonerado_igv(rubro: str) -> bool:
@@ -955,7 +995,17 @@ st.session_state.setdefault("ia_semana", "")
 st.session_state.setdefault("ia_proveedor", "")
 st.session_state.setdefault("ia_factura_num", "")
 st.session_state.setdefault("aviso_importacion_pres", "")
+st.session_state.setdefault("borrador_restaurado_avisado", False)
 st.session_state.setdefault("mensaje_sap", "Listo | Conexión activa con base central")
+
+if not st.session_state.items_presupuesto:
+    borrador_prev = _cargar_borrador_presupuesto_disco()
+    if borrador_prev and borrador_prev.get("filas"):
+        st.session_state.items_presupuesto = borrador_prev["filas"]
+        meta_b = borrador_prev.get("meta") or {}
+        if meta_b.get("observaciones") and not st.session_state.observaciones_presupuesto:
+            st.session_state.observaciones_presupuesto = str(meta_b["observaciones"])
+        st.session_state.mensaje_sap = f"Borrador restaurado ({len(borrador_prev['filas'])} ítems · {borrador_prev.get('actualizado', '')})"
 
 MODULOS = [
     "Orden de pedido",
@@ -1161,6 +1211,21 @@ elif modulo == "Presupuestos":
     tab_pres_carga, tab_pres_guardados = st.tabs(["Cargar y editar", "Presupuestos guardados (OP y SEM)"])
 
     with tab_pres_carga:
+        borrador_info = _cargar_borrador_presupuesto_disco()
+        if borrador_info and borrador_info.get("filas"):
+            b_col1, b_col2 = st.columns([4.2, 1.2])
+            b_col1.caption(
+                f"Autoguardado activo en disco: {len(borrador_info['filas'])} fila(s) · "
+                f"último respaldo {borrador_info.get('actualizado', '')}."
+            )
+            if b_col2.button("Descartar borrador", use_container_width=True, key="btn_descartar_borrador_pres"):
+                _borrar_borrador_presupuesto_disco()
+                st.session_state.items_presupuesto = []
+                st.session_state["filas_calc_pres_actual"] = []
+                if EDITOR_PRES_KEY in st.session_state:
+                    del st.session_state[EDITOR_PRES_KEY]
+                st.rerun()
+
         st.subheader("1. Datos generales")
         p1, p2, p3, p4 = st.columns(4)
         with p1:
@@ -1213,6 +1278,10 @@ elif modulo == "Presupuestos":
                         st.session_state.pop("paquete_descargas_pres", None)
                         if EDITOR_PRES_KEY in st.session_state:
                             del st.session_state[EDITOR_PRES_KEY]
+                        _guardar_borrador_presupuesto_disco(
+                            filas_imp,
+                            meta={"sem": sem_import_sel, "op": op_import_sel, "observaciones": st.session_state.observaciones_presupuesto},
+                        )
                         st.session_state.aviso_importacion_pres = (
                             f"Se cargaron {len(filas_imp)} filas para **{op_import_sel}** | **SEM {sem_import_sel}** "
                             f"(pago: Pendiente) desde '{arch_pres_up.name}'."
@@ -1285,6 +1354,10 @@ elif modulo == "Presupuestos":
             st.session_state.cola_nuevos_presupuesto = []
             if EDITOR_PRES_KEY in st.session_state:
                 del st.session_state[EDITOR_PRES_KEY]
+            _guardar_borrador_presupuesto_disco(
+                st.session_state.items_presupuesto,
+                meta={"sem": semana_pres or "0", "op": centro_costo_p, "observaciones": st.session_state.observaciones_presupuesto},
+            )
 
         st.subheader("4. Presupuesto")
         col_vp_titulo, col_vp_btn = st.columns([4, 1.4])
@@ -1297,6 +1370,7 @@ elif modulo == "Presupuestos":
                 st.session_state.pop("paquete_descargas_pres", None)
                 if EDITOR_PRES_KEY in st.session_state:
                     del st.session_state[EDITOR_PRES_KEY]
+                _borrar_borrador_presupuesto_disco()
                 st.session_state.mensaje_sap = "Vista previa de Presupuesto limpiada"
                 st.rerun()
 
@@ -1367,7 +1441,12 @@ elif modulo == "Presupuestos":
             ])
             st.dataframe(res_igv_df, use_container_width=True, hide_index=True)
 
-            st.session_state["filas_calc_pres_actual"] = df_work.to_dict("records")
+            filas_records = df_work.to_dict("records")
+            st.session_state["filas_calc_pres_actual"] = filas_records
+            _guardar_borrador_presupuesto_disco(
+                filas_records,
+                meta={"observaciones": st.session_state.get("observaciones_presupuesto", "")},
+            )
 
         if hasattr(st, "fragment"):
             _render_vista_previa_presupuesto()
@@ -1398,9 +1477,13 @@ elif modulo == "Presupuestos":
             k: [{"nombre": u.name, "sha256": _hash_bytes(u.getvalue()), "bytes": u.getvalue()} for u in (v or [])]
             for k, v in mapa_ev.items()
         }
-        resumen_ev = _construir_resumen_evidencias(evidencias_dict)
         obs_pres = st.text_area("Observaciones de evidencia / orden", value=st.session_state.observaciones_presupuesto, key="txt_obs_pres")
         st.session_state.observaciones_presupuesto = obs_pres
+        if filas_calc:
+            _guardar_borrador_presupuesto_disco(
+                filas_calc,
+                meta={"sem": semana_pres or "0", "op": centro_costo_p, "observaciones": obs_pres.strip()},
+            )
 
         if filas_calc:
             sem_ord_dl = normalizar_semana(filas_calc[0].get("SEM")) or (semana_pres or "0")
@@ -1462,58 +1545,31 @@ elif modulo == "Presupuestos":
                     use_container_width=True,
                 )
 
-        b1, b2 = st.columns(2)
-        with b1:
-            if st.button("Guardar en la nube", type="primary", use_container_width=True):
-                st.session_state.items_presupuesto = filas_calc
-                if filas_calc:
-                    filas_bd = [{
-                        "semana_abastece": normalizar_semana(x.get("SEM")) or "0",
-                        "fecha_pedido": fecha_pedido_p,
-                        "fecha_pago": fecha_pago_p if x.get("ESTADO PAGO") == "Cancelado" else None,
-                        "estado_pago": "Pendiente" if not str(x.get("MÉTODO PAGO") or "").strip() else (x.get("ESTADO PAGO") or "Cancelado"),
-                        "metodo_pago": "" if not str(x.get("MÉTODO PAGO") or "").strip() else str(x.get("MÉTODO PAGO") or "").strip(),
-                        "numero_factura": x.get("FACTURA", ""),
-                        "centro_costo": _normalizar_op_valor(x.get("OP"), centro_costo_p),
-                        "rubro": x.get("RUBRO", "Insumos menores"),
-                        "proveedor": _normalizar_nombre_proveedor(x.get("PROVEEDOR") or ""),
-                        "insumo": x.get("INSUMO", ""),
-                        "unidad": x.get("UNIDAD", "und"),
-                        "cantidad": _parsear_cantidad_coma_excel(x.get("CANTIDAD"), 2),
-                        "precio": _parsear_cantidad_coma_excel(x.get("PRECIO"), 2),
-                        "descuento": _parsear_cantidad_coma_excel(x.get("DESCUENTO"), 2),
-                        "archivo_factura_url": archivo_subido.name if archivo_subido else None,
-                        "documentos_respaldo": x.get("OBSERVACIONES") or resumen_ev,
-                    } for x in filas_calc]
-                    guardar_presupuesto_filas(filas_bd)
-                    limpiar_caches_bd()
-                paquete = _archivar_evidencias_en_memoria_erp(
-                    semana_pres or "0", centro_costo_p, proveedor_p, numero_factura, evidencias_dict, obs_pres.strip(),
-                )
-                st.session_state.mensaje_sap = f"Guardado en Presupuestos (ZIP {paquete['id_paquete']})"
-                st.success("Presupuesto guardado en la nube. Revísalo en la pestaña **Presupuestos guardados (OP y SEM)**.")
-        with b2:
-            if filas_calc and st.button("Enviar a Panel de Vista previa", use_container_width=True):
-                sem_lote = normalizar_semana(filas_calc[0].get("SEM")) or (semana_pres or "0")
-                op_lote = _normalizar_op_valor(filas_calc[0].get("OP"), centro_costo_p)
-                lote_nombre = f"SEM {sem_lote} · {op_lote} ({date.today()})"
-                df_envio = _filas_presupuesto_a_df_panel(filas_calc, lote_id=lote_nombre)
+        if filas_calc and st.button("Enviar a Panel de Vista previa", type="primary", use_container_width=True):
+            sem_lote = normalizar_semana(filas_calc[0].get("SEM")) or (semana_pres or "0")
+            op_lote = _normalizar_op_valor(filas_calc[0].get("OP"), centro_costo_p)
+            lote_nombre = f"SEM {sem_lote} · {op_lote} ({date.today()})"
+            df_envio = _filas_presupuesto_a_df_panel(filas_calc, lote_id=lote_nombre)
 
-                st.session_state.items_presupuesto = filas_calc
-                st.session_state.panel_importado_df = df_envio
-                st.session_state["historial_panel_vista_previa"].append({
-                    "lote": lote_nombre,
-                    "fecha": str(date.today()),
-                    "sem": sem_lote,
-                    "op": op_lote,
-                    "filas": df_envio.to_dict("records"),
-                })
-                _archivar_evidencias_en_memoria_erp(
-                    sem_lote, op_lote, proveedor_p, numero_factura, evidencias_dict, obs_pres.strip(),
-                )
-                st.session_state.mensaje_sap = f"Enviado y guardado en Panel de Vista previa: {lote_nombre}"
-                _ir_a_modulo("Panel de Vista previa")
-                st.rerun()
+            st.session_state.items_presupuesto = filas_calc
+            st.session_state.panel_importado_df = df_envio
+            st.session_state["historial_panel_vista_previa"].append({
+                "lote": lote_nombre,
+                "fecha": str(date.today()),
+                "sem": sem_lote,
+                "op": op_lote,
+                "filas": df_envio.to_dict("records"),
+            })
+            _archivar_evidencias_en_memoria_erp(
+                sem_lote, op_lote, proveedor_p, numero_factura, evidencias_dict, obs_pres.strip(),
+            )
+            _guardar_borrador_presupuesto_disco(
+                filas_calc,
+                meta={"sem": sem_lote, "op": op_lote, "observaciones": obs_pres.strip()},
+            )
+            st.session_state.mensaje_sap = f"Enviado y guardado en Panel de Vista previa: {lote_nombre}"
+            _ir_a_modulo("Panel de Vista previa")
+            st.rerun()
 
     with tab_pres_guardados:
         st.subheader("Presupuestos guardados (solo consulta por OP y SEM)")
