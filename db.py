@@ -98,6 +98,26 @@ CATALOGO_BASE: list[dict[str, Any]] = [
     {"insumo": "Huevos", "unidad": "kg", "rubro": "Huevos", "ultimo_precio": 0.0, "ultimo_proveedor": ""},
 ]
 
+COLUMNAS_PRESUPUESTO_ESPERADAS: list[tuple[str, str]] = [
+    ("semana_abastece", "TEXT"),
+    ("fecha_pedido", "TEXT"),
+    ("fecha_pago", "TEXT"),
+    ("estado_pago", "TEXT DEFAULT 'Pendiente'"),
+    ("metodo_pago", "TEXT DEFAULT ''"),
+    ("numero_factura", "TEXT DEFAULT ''"),
+    ("centro_costo", "TEXT"),
+    ("rubro", "TEXT DEFAULT 'Insumos menores'"),
+    ("proveedor", "TEXT DEFAULT ''"),
+    ("insumo", "TEXT"),
+    ("unidad", "TEXT DEFAULT 'und'"),
+    ("cantidad", "REAL DEFAULT 0"),
+    ("precio", "REAL DEFAULT 0"),
+    ("descuento", "REAL DEFAULT 0"),
+    ("total", "REAL DEFAULT 0"),
+    ("documentos_respaldo", "TEXT DEFAULT ''"),
+    ("actualizado_en", "TEXT"),
+]
+
 
 def _get_database_url() -> str | None:
     env_url = (os.environ.get("DATABASE_URL") or "").strip()
@@ -187,6 +207,30 @@ def obtener_eerr(rubro: str | None) -> str:
     return EERR_POR_RUBRO.get(clave, "Costo de ventas - Materia prima")
 
 
+def _asegurar_columnas_presupuestos(cur) -> set[str]:
+    columnas_existentes: set[str] = set()
+    if _es_postgres():
+        for col, tipo in COLUMNAS_PRESUPUESTO_ESPERADAS:
+            cur.execute(f"ALTER TABLE presupuestos ADD COLUMN IF NOT EXISTS {col} {tipo}")
+        cur.execute(
+            """
+            SELECT column_name
+            FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'presupuestos'
+            """
+        )
+        columnas_existentes = {str(r[0]) for r in cur.fetchall()}
+    else:
+        cur.execute("PRAGMA table_info(presupuestos)")
+        existentes_info = {str(r[1]) for r in cur.fetchall()}
+        for col, tipo in COLUMNAS_PRESUPUESTO_ESPERADAS:
+            if col not in existentes_info:
+                cur.execute(f"ALTER TABLE presupuestos ADD COLUMN {col} {tipo}")
+        cur.execute("PRAGMA table_info(presupuestos)")
+        columnas_existentes = {str(r[1]) for r in cur.fetchall()}
+    return columnas_existentes
+
+
 def inicializar_bd() -> None:
     conn = _connect()
     try:
@@ -264,6 +308,9 @@ def inicializar_bd() -> None:
             )
             """
         )
+
+        _asegurar_columnas_presupuestos(cur)
+
         cur.execute(
             """
             CREATE INDEX IF NOT EXISTS idx_presupuestos_op_sem
@@ -605,14 +652,14 @@ def guardar_presupuesto_filas(
     reemplazar_semana_op: bool = True,
 ) -> int:
     """
-    Guarda filas de presupuesto en la BD.
-    Por defecto reemplaza los registros previos de cada par (centro_costo, semana_abastece)
-    presente en `filas` para evitar duplicaciones al cerrar o re-guardar una semana (ej. ACP 49).
+    Guarda filas de presupuesto en la BD garantizando que existan las columnas
+    esperadas y reemplazando el lote previo de cada (centro_costo, semana_abastece)
+    cuando `reemplazar_semana_op=True`.
     """
     if not filas:
         return 0
 
-    limpias: list[tuple[Any, ...]] = []
+    registros: list[dict[str, Any]] = []
     pares_a_reemplazar: set[tuple[str, str]] = set()
     ahora = datetime.now().isoformat(timespec="seconds")
 
@@ -631,58 +678,52 @@ def guardar_presupuesto_filas(
         met = str(r.get("metodo_pago") or "").strip()
         est = "Pendiente" if not met else (str(r.get("estado_pago") or "Cancelado").strip() or "Cancelado")
 
-        limpias.append(
-            (
-                sem,
-                _fecha_iso(r.get("fecha_pedido")) or _fecha_iso(date.today()),
-                _fecha_iso(r.get("fecha_pago")),
-                est,
-                met,
-                str(r.get("numero_factura") or "").strip(),
-                op,
-                str(r.get("rubro") or "Insumos menores").strip() or "Insumos menores",
-                str(r.get("proveedor") or "").strip(),
-                ins,
-                str(r.get("unidad") or "und").strip() or "und",
-                cant,
-                prec,
-                desc,
-                tot,
-                str(r.get("documentos_respaldo") or "").strip(),
-                ahora,
-            )
-        )
+        registros.append({
+            "semana_abastece": sem,
+            "fecha_pedido": _fecha_iso(r.get("fecha_pedido")) or _fecha_iso(date.today()),
+            "fecha_pago": _fecha_iso(r.get("fecha_pago")),
+            "estado_pago": est,
+            "metodo_pago": met,
+            "numero_factura": str(r.get("numero_factura") or "").strip(),
+            "centro_costo": op,
+            "rubro": str(r.get("rubro") or "Insumos menores").strip() or "Insumos menores",
+            "proveedor": str(r.get("proveedor") or "").strip(),
+            "insumo": ins,
+            "unidad": str(r.get("unidad") or "und").strip() or "und",
+            "cantidad": cant,
+            "precio": prec,
+            "descuento": desc,
+            "total": tot,
+            "documentos_respaldo": str(r.get("documentos_respaldo") or "").strip(),
+            "actualizado_en": ahora,
+        })
 
-    if not limpias:
+    if not registros:
         return 0
 
     conn = _connect()
     try:
         cur = conn.cursor()
-        if reemplazar_semana_op:
+        cols_bd = _asegurar_columnas_presupuestos(cur)
+
+        if reemplazar_semana_op and {"centro_costo", "semana_abastece"}.issubset(cols_bd):
             for op_k, sem_k in pares_a_reemplazar:
                 cur.execute(
                     _sql("DELETE FROM presupuestos WHERE centro_costo = ? AND semana_abastece = ?"),
                     (op_k, sem_k),
                 )
 
-        cur.executemany(
-            _sql(
-                """
-                INSERT INTO presupuestos (
-                    semana_abastece, fecha_pedido, fecha_pago, estado_pago, metodo_pago,
-                    numero_factura, centro_costo, rubro, proveedor, insumo, unidad,
-                    cantidad, precio, descuento, total, documentos_respaldo, actualizado_en
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """
-            ),
-            limpias,
+        cols_insert = [col for col, _ in COLUMNAS_PRESUPUESTO_ESPERADAS if col in cols_bd]
+        placeholders = ", ".join(["?"] * len(cols_insert))
+        sql_insert = _sql(
+            f"INSERT INTO presupuestos ({', '.join(cols_insert)}) VALUES ({placeholders})"
         )
+        valores = [tuple(reg.get(col) for col in cols_insert) for reg in registros]
+        cur.executemany(sql_insert, valores)
         conn.commit()
     finally:
         conn.close()
-    return len(limpias)
+    return len(registros)
 
 
 def consultar_presupuestos(
