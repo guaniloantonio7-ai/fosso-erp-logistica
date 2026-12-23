@@ -706,30 +706,51 @@ def guardar_presupuesto_filas(filas: list[dict[str, Any]], anio_def: str = "2026
     anio_fallback = _normalizar_anio(anio_def)
     insertadas = 0
 
+    def _safe_str(v: Any, default: str = "") -> str:
+        if v is None:
+            return default
+        s = str(v).strip()
+        return default if s.lower() in {"nan", "none", "nat"} else s
+
+    def _safe_float(v: Any, default: float = 0.0) -> float:
+        if v is None or v == "":
+            return default
+        try:
+            val = float(v)
+            return default if val != val else val
+        except Exception:
+            return default
+
     with get_conn() as conn:
         with conn.cursor() as cur:
             _asegurar_columnas_presupuestos(cur)
             for f in filas:
-                ins = str(f.get("insumo") or "").strip()
+                if not isinstance(f, dict):
+                    continue
+                ins = _safe_str(f.get("insumo") or f.get("INSUMO") or f.get("Insumo"), "")
                 if not ins:
                     continue
                 anio_val = _normalizar_anio(f.get("anio") or f.get("AÑO") or anio_fallback)
-                sem_val = normalizar_semana(f.get("semana_abastece")) or "0"
-                op_val = _normalizar_nombre_operacion(f.get("centro_costo") or "ACP")
-                rub_val = str(f.get("rubro") or "Insumos menores").strip()
-                prov_val = str(f.get("proveedor") or "").strip()
-                und_val = str(f.get("unidad") or "und").strip() or "und"
-                cant_val = float(f.get("cantidad") or 0.0)
-                prec_val = float(f.get("precio") or 0.0)
-                desc_val = float(f.get("descuento") or 0.0)
-                tot_raw = f.get("total")
-                tot_val = float(tot_raw) if tot_raw is not None and tot_raw != "" else round((cant_val * prec_val) - desc_val, 2)
-                fac_val = str(f.get("numero_factura") or "").strip()
-                est_val = str(f.get("estado_pago") or "Pendiente").strip() or "Pendiente"
-                met_val = str(f.get("metodo_pago") or "").strip()
+                sem_val = normalizar_semana(f.get("semana_abastece") or f.get("SEM")) or "0"
+                op_val = _normalizar_nombre_operacion(f.get("centro_costo") or f.get("OP") or "ACP") or "ACP"
+                rub_val = _safe_str(f.get("rubro") or f.get("RUBRO"), "Insumos menores") or "Insumos menores"
+                prov_val = _safe_str(f.get("proveedor") or f.get("PROVEEDOR"), "")
+                und_val = _safe_str(f.get("unidad") or f.get("UM") or f.get("UNIDAD"), "und") or "und"
+                cant_val = _safe_float(f.get("cantidad") if "cantidad" in f else f.get("CANT"), 0.0)
+                prec_val = _safe_float(f.get("precio") if "precio" in f else f.get("PRECIO"), 0.0)
+                desc_val = _safe_float(f.get("descuento") if "descuento" in f else f.get("DESCUENTO"), 0.0)
+                tot_raw = f.get("total") if "total" in f else f.get("TOTAL")
+                tot_val = _safe_float(tot_raw, round((cant_val * prec_val) - desc_val, 2))
+                fac_val = _safe_str(f.get("numero_factura") or f.get("FACTURA") or f.get("NÚMERO DE FACTURA"), "")
+                est_val = _safe_str(f.get("estado_pago") or f.get("ESTADO PAGO"), "Pendiente") or "Pendiente"
+                met_val = _safe_str(f.get("metodo_pago") or f.get("MÉTODO PAGO"), "")
                 fecha_ped = f.get("fecha_pedido") or date.today()
+                if not isinstance(fecha_ped, date):
+                    fecha_ped = date.today()
                 fecha_pag = f.get("fecha_pago")
-                obs_val = str(f.get("documentos_respaldo") or "").strip()
+                if fecha_pag is not None and not isinstance(fecha_pag, date):
+                    fecha_pag = None
+                obs_val = _safe_str(f.get("documentos_respaldo") or f.get("OBSERVACIONES"), "")
 
                 cur.execute(
                     """
