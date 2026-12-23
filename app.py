@@ -234,16 +234,36 @@ def _df_a_filas_bd(df_src: pd.DataFrame, rubros_act: list[str], op_def: str = "A
         return filas_bd
     for _, r in df_src.iterrows():
         ins = str(r.get("Insumo") if "Insumo" in r else r.get("INSUMO", "") or "").strip()
-        if not ins:
+        if not ins or ins.lower() == "nan":
             continue
         met = str(r.get("MÉTODO PAGO") or "").strip()
-        est = "Pendiente" if not met else (str(r.get("ESTADO PAGO") or "Cancelado").strip() or "Cancelado")
-        op_val = _normalizar_op_valor(r.get("OP"), op_def)
+        if met.lower() == "nan":
+            met = ""
+        est_raw = str(r.get("ESTADO PAGO") or "").strip()
+        est = "Pendiente" if not met else (est_raw if est_raw and est_raw.lower() != "nan" else "Cancelado")
+        op_val = _normalizar_op_valor(r.get("OP"), op_def) or "ACP"
         sem_val = normalizar_semana(r.get("SEM")) or sem_def or "0"
         anio_val = str(r.get("AÑO") or r.get("anio") or anio_def or "2026").strip()
+        if anio_val.lower() in {"", "nan", "none"}:
+            anio_val = anio_def or "2026"
         obs_txt = str(r.get("OBSERVACIONES") or "").strip()
+        if obs_txt.lower() == "nan":
+            obs_txt = ""
         ev_txt = str(r.get("EVIDENCIAS") or "").strip()
+        if ev_txt.lower() == "nan":
+            ev_txt = ""
         doc_respaldo = " | ".join([p for p in [obs_txt, ev_txt] if p and p != "Sin evidencias adjuntas"])
+        fac_txt = str(r.get("NÚMERO DE FACTURA") if "NÚMERO DE FACTURA" in r else r.get("FACTURA", "") or "").strip()
+        if fac_txt.lower() == "nan":
+            fac_txt = ""
+        prov_txt = _normalizar_nombre_proveedor(r.get("PROVEEDOR") or "")
+        und_txt = str(r.get("UM") if "UM" in r else r.get("UNIDAD", "und") or "und").strip()
+        if not und_txt or und_txt.lower() == "nan":
+            und_txt = "und"
+        cant_val = _parsear_cantidad_coma_excel(r.get("CANT") if "CANT" in r else r.get("CANTIDAD", 0.0), 2)
+        prec_val = _parsear_cantidad_coma_excel(r.get("PRECIO", 0.0), 2)
+        desc_val = _parsear_cantidad_coma_excel(r.get("DESCUENTO", 0.0), 2)
+        tot_val = round((cant_val * prec_val) - desc_val, 2)
         filas_bd.append({
             "anio": anio_val,
             "semana_abastece": sem_val,
@@ -251,15 +271,16 @@ def _df_a_filas_bd(df_src: pd.DataFrame, rubros_act: list[str], op_def: str = "A
             "fecha_pago": date.today() if est == "Cancelado" else None,
             "estado_pago": est,
             "metodo_pago": met,
-            "numero_factura": str(r.get("NÚMERO DE FACTURA") if "NÚMERO DE FACTURA" in r else r.get("FACTURA", "") or "").strip(),
+            "numero_factura": fac_txt,
             "centro_costo": op_val,
             "rubro": _mapear_rubro_migracion(r.get("RUBRO"), rubros_act),
-            "proveedor": _normalizar_nombre_proveedor(r.get("PROVEEDOR") or ""),
+            "proveedor": prov_txt,
             "insumo": ins,
-            "unidad": str(r.get("UM") if "UM" in r else r.get("UNIDAD", "und") or "und").strip() or "und",
-            "cantidad": _parsear_cantidad_coma_excel(r.get("CANT") if "CANT" in r else r.get("CANTIDAD", 0.0), 2),
-            "precio": _parsear_cantidad_coma_excel(r.get("PRECIO", 0.0), 2),
-            "descuento": _parsear_cantidad_coma_excel(r.get("DESCUENTO", 0.0), 2),
+            "unidad": und_txt,
+            "cantidad": cant_val,
+            "precio": prec_val,
+            "descuento": desc_val,
+            "total": tot_val,
             "documentos_respaldo": doc_respaldo,
         })
     return filas_bd
@@ -2132,14 +2153,12 @@ elif modulo == "Panel de Vista previa":
                             st.session_state.mensaje_sap = f"Reabierto en Panel activo: {anio_sel} · {etiqueta_c}"
                             st.rerun()
 
-                # Adjuntar documentación posterior al cierre para la OP y SEM seleccionadas
                 st.divider()
                 st.markdown(f"**Adjuntar / actualizar documentación posterior al cierre — {anio_sel} · {etiqueta_c}**")
-                zip_actual_c = _obtener_zip_cierre(
-                    str(paquete_c.get("anio") or anio_sel),
-                    str(paquete_c.get("op") or "ACP"),
-                    str(paquete_c.get("sem") or "0"),
-                )
+                op_c_val = str(paquete_c.get("op") or "ACP")
+                sem_c_val = str(paquete_c.get("sem") or "0")
+                anio_c_val = str(paquete_c.get("anio") or anio_sel)
+                zip_actual_c = _obtener_zip_cierre(anio_c_val, op_c_val, sem_c_val)
                 if paquete_c.get("evidencias_resumen"):
                     st.caption(f"Evidencias actuales: {paquete_c['evidencias_resumen']}")
 
@@ -2162,17 +2181,17 @@ elif modulo == "Panel de Vista previa":
                         "guia": ev_c_guia, "cotizacion": ev_c_cot, "voucher": ev_c_vouch,
                     }.items()
                 }
-                col_ev_btn, col_ev_dl = st.columns([2.2, 2.2])
+                col_ev_btn, col_ev_dl, col_ev_zip_xlsx = st.columns([1.8, 1.5, 1.9])
                 with col_ev_btn:
                     if st.button("Guardar evidencias y actualizar ZIP", type="primary", use_container_width=True, key=f"btn_ev_c_{slug_c}"):
                         paq_upd = _archivar_evidencias_en_memoria_erp(
-                            semana=str(paquete_c.get("sem") or "0"),
-                            centro_costo=str(paquete_c.get("op") or "ACP"),
+                            semana=sem_c_val,
+                            centro_costo=op_c_val,
                             proveedor=sel_prov_c if sel_prov_c != "Todos" else "VARIOS",
                             numero_factura=txt_bus_c.upper(),
                             evidencias_dict=ev_c_dict,
-                            observaciones=f"Actualización post-cierre {anio_sel} · {etiqueta_c}",
-                            anio=str(paquete_c.get("anio") or anio_sel),
+                            observaciones=f"Actualización post-cierre {anio_c_val} · {etiqueta_c}",
+                            anio=anio_c_val,
                             evidencias_previas_zip=zip_actual_c,
                         )
                         if paq_upd:
@@ -2185,39 +2204,58 @@ elif modulo == "Panel de Vista previa":
                             filas_act = cerrados_dict[clave_cerrada].get("filas") or []
                             for f_row in filas_act:
                                 f_row["EVIDENCIAS"] = paq_upd["resumen"]
+                                f_row["AÑO"] = anio_c_val
+                                f_row["OP"] = op_c_val
+                                f_row["SEM"] = sem_c_val
                             cerrados_dict[clave_cerrada]["filas"] = filas_act
 
                             st.session_state["presupuestos_cerrados"] = cerrados_dict
                             _guardar_cerrados_disco(cerrados_dict)
                             filas_bd_ev = _df_a_filas_bd(
                                 pd.DataFrame(filas_act), rubros_actuales,
-                                op_def=str(paquete_c.get("op") or "ACP"),
-                                sem_def=str(paquete_c.get("sem") or "0"),
-                                anio_def=str(paquete_c.get("anio") or anio_sel),
+                                op_def=op_c_val, sem_def=sem_c_val, anio_def=anio_c_val,
                             )
                             if filas_bd_ev:
-                                guardar_presupuesto_filas(filas_bd_ev, anio_def=str(paquete_c.get("anio") or anio_sel))
+                                guardar_presupuesto_filas(filas_bd_ev, anio_def=anio_c_val)
                                 limpiar_caches_bd()
-                            st.session_state.mensaje_sap = f"Evidencias actualizadas en {anio_sel} · {etiqueta_c}"
+                            st.session_state.mensaje_sap = f"Evidencias actualizadas en {anio_c_val} · {etiqueta_c}"
                             st.success("Evidencias guardadas en el ZIP y sincronizadas en el cierre.")
                             st.rerun()
                         else:
                             st.warning("Selecciona al menos un archivo para adjuntar.")
                 with col_ev_dl:
-                    zip_desc_c = _obtener_zip_cierre(
-                        str(paquete_c.get("anio") or anio_sel),
-                        str(paquete_c.get("op") or "ACP"),
-                        str(paquete_c.get("sem") or "0"),
-                    )
+                    zip_desc_c = _obtener_zip_cierre(anio_c_val, op_c_val, sem_c_val)
                     if zip_desc_c:
                         st.download_button(
-                            "Descargar ZIP de evidencias",
+                            "Descargar ZIP evidencias",
                             data=zip_desc_c,
-                            file_name=f"Evidencias_{anio_sel}_{etiqueta_c.replace(' ', '_')}.zip",
+                            file_name=f"Evidencias_{anio_c_val}_{etiqueta_c.replace(' ', '_')}.zip",
                             mime="application/zip",
                             use_container_width=True,
                             key=f"dl_zip_c_{slug_c}",
                         )
+                with col_ev_zip_xlsx:
+                    ev_combinadas_export = _extraer_archivos_desde_zip(zip_actual_c or b"")
+                    for clave_e, lista_e in ev_c_dict.items():
+                        ev_combinadas_export.setdefault(clave_e, []).extend(lista_e)
+                    excel_c_zip = _exportar_presupuesto_excel_formato_imagen2(
+                        df_c_edit, LOGO_PATH, filtro_sem=sem_c_val,
+                        filtro_op=op_c_val, filtro_prov=sel_prov_c,
+                        filtro_rubro=sel_rub_c, filtro_anio=anio_c_val,
+                    )
+                    zip_excel_ev_bytes = _comprimir_evidencias_zip(
+                        ev_combinadas_export,
+                        excel_bytes=excel_c_zip,
+                        nombre_excel=f"Reporte_Presupuesto_{anio_c_val}_{op_c_val}_Sem{sem_c_val}.xlsx",
+                    )
+                    st.download_button(
+                        "Exportar ZIP (Excel + Adjuntos)",
+                        data=zip_excel_ev_bytes,
+                        file_name=f"Presupuesto_Evidencias_{anio_c_val}_{op_c_val}_Sem{sem_c_val}.zip",
+                        mime="application/zip",
+                        use_container_width=True,
+                        key=f"dl_zip_xlsx_c_{slug_c}",
+                    )
 
     with st.expander("Archivo comprimido de evidencias en el ERP (descarga diferida)"):
         paquetes = st.session_state.get("archivo_evidencias_erp") or []
