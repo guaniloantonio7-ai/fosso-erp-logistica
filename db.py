@@ -239,20 +239,38 @@ def _asegurar_columnas_presupuestos(cur) -> set[str]:
     return columnas_existentes
 
 
-def _obtener_columnas_not_null_postgres(cur) -> set[str]:
+def _obtener_columnas_not_null_postgres(cur) -> dict[str, str]:
     if not _es_postgres():
-        return set()
+        return {}
     cur.execute(
         """
-        SELECT column_name
+        SELECT column_name, data_type
         FROM information_schema.columns
         WHERE table_schema = 'public'
           AND table_name = 'presupuestos'
           AND is_nullable = 'NO'
-          AND column_default IS NULL
         """
     )
-    return {str(r[0]) for r in cur.fetchall()}
+    return {str(r[0]): str(r[1]).lower() for r in cur.fetchall()}
+
+
+def _valor_fallback_not_null(col: str, dtype: str, reg: dict[str, Any]) -> Any:
+    if col == "fecha_pago":
+        return reg.get("fecha_pedido") or date.today().strftime("%Y-%m-%d")
+    if col == "fecha_pedido":
+        return date.today().strftime("%Y-%m-%d")
+    if col == "actualizado_en":
+        ahora_dt = datetime.now().replace(microsecond=0)
+        return ahora_dt if "timestamp" in dtype else ahora_dt.isoformat(timespec="seconds")
+    if "int" in dtype or "numeric" in dtype or "double" in dtype or "real" in dtype:
+        return 0
+    if "bool" in dtype:
+        return False
+    if "date" in dtype:
+        return date.today().strftime("%Y-%m-%d")
+    if "timestamp" in dtype:
+        return datetime.now().replace(microsecond=0)
+    return ""
 
 
 def inicializar_bd() -> None:
@@ -676,10 +694,8 @@ def guardar_presupuesto_filas(
     reemplazar_semana_op: bool = True,
 ) -> int:
     """
-    Guarda filas de presupuesto en la BD garantizando que existan las columnas
-    esperadas, evitando cadenas vacías en fechas, protegiendo columnas NOT NULL
-    y reemplazando el lote previo de cada (centro_costo, semana_abastece)
-    cuando `reemplazar_semana_op=True`.
+    Guarda filas de presupuesto en la BD con tolerancia a columnas NOT NULL
+    heredadas en PostgreSQL y reemplazo idempotente por (centro_costo, semana_abastece).
     """
     if not filas:
         return 0
@@ -734,14 +750,14 @@ def guardar_presupuesto_filas(
     try:
         cur = conn.cursor()
         cols_bd = _asegurar_columnas_presupuestos(cur)
-        not_null_sin_default = _obtener_columnas_not_null_postgres(cur)
+        not_null_map = _obtener_columnas_not_null_postgres(cur)
 
         if _es_postgres() and "fecha_pago" in cols_bd:
             cur.execute("SAVEPOINT sp_drop_notnull")
             try:
                 cur.execute("ALTER TABLE presupuestos ALTER COLUMN fecha_pago DROP NOT NULL;")
                 cur.execute("RELEASE SAVEPOINT sp_drop_notnull")
-                not_null_sin_default.discard("fecha_pago")
+                not_null_map.pop("fecha_pago", None)
             except Exception:
                 cur.execute("ROLLBACK TO SAVEPOINT sp_drop_notnull")
 
@@ -758,22 +774,37 @@ def guardar_presupuesto_filas(
             f"INSERT INTO presupuestos ({', '.join(cols_insert)}) VALUES ({placeholders})"
         )
 
-        valores: list[tuple[Any, ...]] = []
-        for reg in registros:
+        def _armar_tupla(reg: dict[str, Any], forzar_fallback_fecha_pago: bool = False) -> tuple[Any, ...]:
             fila_vals = []
             for col in cols_insert:
                 val = reg.get(col)
-                if val is None and col in not_null_sin_default:
-                    if col == "fecha_pago":
+                if val is None:
+                    if col in not_null_map:
+                        val = _valor_fallback_not_null(col, not_null_map[col], reg)
+                    elif col == "fecha_pago" and forzar_fallback_fecha_pago:
                         val = reg.get("fecha_pedido") or date.today().strftime("%Y-%m-%d")
-                    elif col in {"cantidad", "precio", "descuento", "total"}:
-                        val = 0.0
-                    else:
-                        val = ""
                 fila_vals.append(val)
-            valores.append(tuple(fila_vals))
+            return tuple(fila_vals)
 
-        cur.executemany(sql_insert, valores)
+        valores = [_armar_tupla(reg, forzar_fallback_fecha_pago=False) for reg in registros]
+
+        cur.execute("SAVEPOINT sp_batch_insert")
+        try:
+            cur.executemany(sql_insert, valores)
+            cur.execute("RELEASE SAVEPOINT sp_batch_insert")
+        except Exception:
+            cur.execute("ROLLBACK TO SAVEPOINT sp_batch_insert")
+            # Reintento fila por fila usando fallback en fecha_pago / columnas NOT NULL
+            for reg in registros:
+                cur.execute("SAVEPOINT sp_row_insert")
+                try:
+                    cur.execute(sql_insert, _armar_tupla(reg, forzar_fallback_fecha_pago=True))
+                    cur.execute("RELEASE SAVEPOINT sp_row_insert")
+                except Exception as row_exc:
+                    cur.execute("ROLLBACK TO SAVEPOINT sp_row_insert")
+                    if st is not None:
+                        st.warning(f"Fila omitida en BD ({reg.get('insumo')}): {row_exc}")
+
         conn.commit()
     finally:
         conn.close()
