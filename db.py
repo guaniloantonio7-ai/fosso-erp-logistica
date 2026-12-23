@@ -722,6 +722,15 @@ def guardar_presupuesto_filas(filas: list[dict[str, Any]], anio_def: str = "2026
         except Exception:
             return default
 
+    sql_insert = """
+        INSERT INTO presupuestos (
+            anio, semana_abastece, fecha_pedido, fecha_pago, estado_pago,
+            metodo_pago, numero_factura, centro_costo, rubro, proveedor,
+            insumo, unidad, cantidad, precio, descuento, total, documentos_respaldo
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+    """
+
     with get_conn() as conn:
         with conn.cursor() as cur:
             if not st.session_state.get("_pres_cols_verificadas"):
@@ -757,66 +766,88 @@ def guardar_presupuesto_filas(filas: list[dict[str, Any]], anio_def: str = "2026
                     fecha_pag = None
                 obs_val = _safe_str(f.get("documentos_respaldo") or f.get("OBSERVACIONES"), "")
 
-                cur.execute(
-                    """
-                    SELECT id FROM presupuestos
-                    WHERE COALESCE(anio, '2026') = %s
-                      AND centro_costo = %s
-                      AND semana_abastece = %s
-                      AND LOWER(COALESCE(proveedor, '')) = LOWER(%s)
-                      AND LOWER(COALESCE(numero_factura, '')) = LOWER(%s)
-                      AND LOWER(insumo) = LOWER(%s)
-                      AND cantidad = %s
-                      AND precio = %s
-                    LIMIT 1
-                    """,
-                    (anio_val, op_val, sem_val, prov_val, fac_val, ins, cant_val, prec_val),
+                params_insert = (
+                    anio_val, sem_val, fecha_ped, fecha_pag, est_val,
+                    met_val, fac_val, op_val, rub_val, prov_val,
+                    ins, und_val, cant_val, prec_val, desc_val, tot_val, obs_val,
                 )
-                existente = cur.fetchone()
-                if existente:
+
+                cur.execute("SAVEPOINT sp_fila_pres")
+                try:
                     cur.execute(
                         """
-                        UPDATE presupuestos
-                        SET anio = %s,
-                            fecha_pedido = %s, fecha_pago = %s, estado_pago = %s,
-                            metodo_pago = %s, rubro = %s, unidad = %s,
-                            descuento = %s, total = %s, documentos_respaldo = %s
-                        WHERE id = %s
+                        SELECT id FROM presupuestos
+                        WHERE COALESCE(anio, '2026') = %s
+                          AND centro_costo = %s
+                          AND semana_abastece = %s
+                          AND LOWER(COALESCE(proveedor, '')) = LOWER(%s)
+                          AND LOWER(COALESCE(numero_factura, '')) = LOWER(%s)
+                          AND LOWER(insumo) = LOWER(%s)
+                          AND cantidad = %s
+                          AND precio = %s
+                        LIMIT 1
                         """,
-                        (anio_val, fecha_ped, fecha_pag, est_val, met_val, rub_val, und_val, desc_val, tot_val, obs_val, existente[0]),
+                        (anio_val, op_val, sem_val, prov_val, fac_val, ins, cant_val, prec_val),
                     )
-                else:
-                    cur.execute(
-                        """
-                        INSERT INTO presupuestos (
-                            anio, semana_abastece, fecha_pedido, fecha_pago, estado_pago,
-                            metodo_pago, numero_factura, centro_costo, rubro, proveedor,
-                            insumo, unidad, cantidad, precio, descuento, total, documentos_respaldo
+                    existente = cur.fetchone()
+                    if existente and existente[0] is not None:
+                        cur.execute(
+                            """
+                            UPDATE presupuestos
+                            SET anio = %s,
+                                semana_abastece = %s,
+                                centro_costo = %s,
+                                proveedor = %s,
+                                insumo = %s,
+                                cantidad = %s,
+                                precio = %s,
+                                numero_factura = %s,
+                                fecha_pedido = %s,
+                                fecha_pago = %s,
+                                estado_pago = %s,
+                                metodo_pago = %s,
+                                rubro = %s,
+                                unidad = %s,
+                                descuento = %s,
+                                total = %s,
+                                documentos_respaldo = %s
+                            WHERE id = %s
+                            """,
+                            (
+                                anio_val, sem_val, op_val, prov_val, ins, cant_val, prec_val, fac_val,
+                                fecha_ped, fecha_pag, est_val, met_val, rub_val, und_val,
+                                desc_val, tot_val, obs_val, int(existente[0]),
+                            ),
                         )
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                        """,
-                        (
-                            anio_val, sem_val, fecha_ped, fecha_pag, est_val,
-                            met_val, fac_val, op_val, rub_val, prov_val,
-                            ins, und_val, cant_val, prec_val, desc_val, tot_val, obs_val,
-                        ),
-                    )
-                insertadas += 1
+                    else:
+                        cur.execute(sql_insert, params_insert)
+                    cur.execute("RELEASE SAVEPOINT sp_fila_pres")
+                    insertadas += 1
+                except psycopg2.errors.NotNullViolation:
+                    cur.execute("ROLLBACK TO SAVEPOINT sp_fila_pres")
+                    cur.execute(sql_insert, params_insert)
+                    cur.execute("RELEASE SAVEPOINT sp_fila_pres")
+                    insertadas += 1
 
                 if prec_val > 0:
-                    cur.execute(
-                        """
-                        INSERT INTO catalogo_insumos (insumo, unidad, rubro, ultimo_precio, ultimo_proveedor, actualizado_en)
-                        VALUES (%s, %s, %s, %s, %s, NOW())
-                        ON CONFLICT (insumo) DO UPDATE
-                        SET unidad = EXCLUDED.unidad,
-                            rubro = EXCLUDED.rubro,
-                            ultimo_precio = EXCLUDED.ultimo_precio,
-                            ultimo_proveedor = CASE WHEN EXCLUDED.ultimo_proveedor <> '' THEN EXCLUDED.ultimo_proveedor ELSE catalogo_insumos.ultimo_proveedor END,
-                            actualizado_en = NOW()
-                        """,
-                        (ins, und_val, rub_val, prec_val, prov_val),
-                    )
+                    cur.execute("SAVEPOINT sp_cat_pres")
+                    try:
+                        cur.execute(
+                            """
+                            INSERT INTO catalogo_insumos (insumo, unidad, rubro, ultimo_precio, ultimo_proveedor, actualizado_en)
+                            VALUES (%s, %s, %s, %s, %s, NOW())
+                            ON CONFLICT (insumo) DO UPDATE
+                            SET unidad = EXCLUDED.unidad,
+                                rubro = EXCLUDED.rubro,
+                                ultimo_precio = EXCLUDED.ultimo_precio,
+                                ultimo_proveedor = CASE WHEN EXCLUDED.ultimo_proveedor <> '' THEN EXCLUDED.ultimo_proveedor ELSE catalogo_insumos.ultimo_proveedor END,
+                                actualizado_en = NOW()
+                            """,
+                            (ins, und_val, rub_val, prec_val, prov_val),
+                        )
+                        cur.execute("RELEASE SAVEPOINT sp_cat_pres")
+                    except Exception:
+                        cur.execute("ROLLBACK TO SAVEPOINT sp_cat_pres")
         conn.commit()
     return insertadas
 
