@@ -178,12 +178,15 @@ def _normalizar_op(valor: Any) -> str:
     return txt or "ACP"
 
 
-def _fecha_iso(valor: Any) -> str:
+def _fecha_iso(valor: Any) -> str | None:
     if valor is None or valor == "":
-        return ""
+        return None
     if isinstance(valor, (date, datetime)):
         return valor.strftime("%Y-%m-%d")
-    return str(valor).strip()[:10]
+    txt = str(valor).strip()
+    if not txt or txt.lower() in {"nan", "none", "nat", "null"}:
+        return None
+    return txt[:10]
 
 
 def _to_float(valor: Any, defecto: float = 0.0) -> float:
@@ -529,7 +532,7 @@ def guardar_orden_pedido(
     sem_norm = normalizar_semana(semana_abastece) or "0"
     op_norm = _normalizar_op(centro_costo)
     codigo = f"OP-{op_norm}-S{sem_norm}-{datetime.now().strftime('%Y%m%d%H%M%S')}"
-    ahora = datetime.now().isoformat(timespec="seconds")
+    ahora = datetime.now().replace(microsecond=0)
 
     conn = _connect()
     try:
@@ -547,10 +550,10 @@ def guardar_orden_pedido(
                 str(proveedor or "GENERAL").strip(),
                 str(tipo_pedido or "Insumos menores").strip(),
                 op_norm,
-                _fecha_iso(fecha_pedido),
+                _fecha_iso(fecha_pedido) or date.today().strftime("%Y-%m-%d"),
                 sem_norm,
                 str(observaciones or "").strip(),
-                ahora,
+                ahora if _es_postgres() else ahora.isoformat(timespec="seconds"),
             ),
         )
         for it in items or []:
@@ -653,15 +656,16 @@ def guardar_presupuesto_filas(
 ) -> int:
     """
     Guarda filas de presupuesto en la BD garantizando que existan las columnas
-    esperadas y reemplazando el lote previo de cada (centro_costo, semana_abastece)
-    cuando `reemplazar_semana_op=True`.
+    esperadas, evitando cadenas vacías en fechas y reemplazando el lote previo
+    de cada (centro_costo, semana_abastece) cuando `reemplazar_semana_op=True`.
     """
     if not filas:
         return 0
 
     registros: list[dict[str, Any]] = []
     pares_a_reemplazar: set[tuple[str, str]] = set()
-    ahora = datetime.now().isoformat(timespec="seconds")
+    ahora_dt = datetime.now().replace(microsecond=0)
+    ahora_val = ahora_dt if _es_postgres() else ahora_dt.isoformat(timespec="seconds")
 
     for r in filas:
         ins = str(r.get("insumo") or "").strip()
@@ -678,10 +682,13 @@ def guardar_presupuesto_filas(
         met = str(r.get("metodo_pago") or "").strip()
         est = "Pendiente" if not met else (str(r.get("estado_pago") or "Cancelado").strip() or "Cancelado")
 
+        fecha_ped_iso = _fecha_iso(r.get("fecha_pedido")) or date.today().strftime("%Y-%m-%d")
+        fecha_pag_iso = None if est == "Pendiente" else _fecha_iso(r.get("fecha_pago"))
+
         registros.append({
             "semana_abastece": sem,
-            "fecha_pedido": _fecha_iso(r.get("fecha_pedido")) or _fecha_iso(date.today()),
-            "fecha_pago": _fecha_iso(r.get("fecha_pago")),
+            "fecha_pedido": fecha_ped_iso,
+            "fecha_pago": fecha_pag_iso,
             "estado_pago": est,
             "metodo_pago": met,
             "numero_factura": str(r.get("numero_factura") or "").strip(),
@@ -695,7 +702,7 @@ def guardar_presupuesto_filas(
             "descuento": desc,
             "total": tot,
             "documentos_respaldo": str(r.get("documentos_respaldo") or "").strip(),
-            "actualizado_en": ahora,
+            "actualizado_en": ahora_val,
         })
 
     if not registros:
