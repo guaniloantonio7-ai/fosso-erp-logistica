@@ -459,7 +459,7 @@ def _asegurar_columnas_fila_presupuesto(fila: dict) -> dict:
 def _guardar_borrador_presupuesto_disco(filas: list[dict], meta: dict | None = None) -> None:
     try:
         os.makedirs(CARPETA_BORRADORES_LOCAL, exist_ok=True)
-        limpias = [{k: v for k, v in (f or {}).items() if k != "PREDICCION_RUBRO"} for f in (filas or [])]
+        limpias = [{k: v for k, v in (f or {}).items() if k not in ("PREDICCION_RUBRO", "Eliminar")} for f in (filas or [])]
         payload = {"actualizado": str(date.today()), "meta": meta or {}, "filas": limpias}
         tmp = f"{RUTA_BORRADOR_PRES}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
@@ -523,7 +523,7 @@ def _eliminar_cerrado_por_clave(clave: str) -> None:
 def _deduplicar_df_panel(df: pd.DataFrame) -> pd.DataFrame:
     if df is None or df.empty:
         return pd.DataFrame()
-    work = df.drop(columns=["PREDICCION_RUBRO"], errors="ignore").copy()
+    work = df.drop(columns=["PREDICCION_RUBRO", "Eliminar"], errors="ignore").copy()
     subset_cols = [
         c for c in ["AÑO", "SEM", "OP", "PROVEEDOR", "RUBRO", "Insumo", "UM", "CANT", "PRECIO", "DESCUENTO", "NÚMERO DE FACTURA"]
         if c in work.columns
@@ -627,6 +627,8 @@ def _df_a_filas_bd(df_src: pd.DataFrame, op_def: str = "ACP", sem_def: str = "0"
     if df_src is None or df_src.empty:
         return filas_bd
     for _, r in df_src.iterrows():
+        if bool(r.get("Eliminar", False)):
+            continue
         ins = str(r.get("Insumo") if "Insumo" in r else r.get("INSUMO", "") or "").strip()
         if not ins:
             continue
@@ -742,6 +744,8 @@ def _orden_desde_presupuesto_excel(filas_calc: list[dict], centro_costo: str, se
 
     fila_act = 13
     for i, x in enumerate(filas_calc):
+        if bool(x.get("Eliminar", False)):
+            continue
         ws.row_dimensions[fila_act].height = 20
         prov_limpio = _normalizar_nombre_proveedor(x.get("PROVEEDOR") or "")
         cant_val = _parsear_cantidad_coma_excel(x.get("CANTIDAD"), 2)
@@ -839,6 +843,8 @@ def _exportar_presupuesto_excel_formato_imagen2(
     fila_act = 8
     totales_rubro: dict[str, float] = {}
     for _, r in (df_exp if df_exp is not None else pd.DataFrame()).iterrows():
+        if bool(r.get("Eliminar", False)):
+            continue
         ins = str(r.get("Insumo") if "Insumo" in r else r.get("INSUMO", "") or "").strip()
         if not ins:
             continue
@@ -918,7 +924,7 @@ def _exportar_presupuesto_excel_formato_imagen2(
 def _firma_df_export(df: pd.DataFrame, extra: str = "") -> str:
     if df is None or df.empty:
         return f"empty|{extra}"
-    df_clean = df.drop(columns=["PREDICCION_RUBRO"], errors="ignore")
+    df_clean = df.drop(columns=["PREDICCION_RUBRO", "Eliminar"], errors="ignore")
     return f"{hashlib.sha256(df_clean.to_csv(index=False).encode('utf-8', errors='ignore')).hexdigest()}|{extra}"
 
 
@@ -967,10 +973,24 @@ def _filas_presupuesto_a_df_panel(filas: list[dict], lote_id: str = "", anio_def
     return pd.DataFrame(rows)
 
 
+def _preparar_df_con_check_eliminar(df: pd.DataFrame) -> pd.DataFrame:
+    if df is None or df.empty:
+        return pd.DataFrame()
+    work = df.drop(columns=["PREDICCION_RUBRO"], errors="ignore").reset_index(drop=True).copy()
+    if "Eliminar" in work.columns:
+        work["Eliminar"] = work["Eliminar"].fillna(False).astype(bool)
+        cols = ["Eliminar"] + [c for c in work.columns if c != "Eliminar"]
+        work = work[cols]
+    else:
+        work.insert(0, "Eliminar", False)
+    return work
+
+
 def _sincronizar_edicion_panel(df_antes: pd.DataFrame, df_editado: pd.DataFrame) -> pd.DataFrame:
     if df_editado is None or df_editado.empty:
         return pd.DataFrame()
     work = df_editado.drop(columns=["PREDICCION_RUBRO"], errors="ignore").copy()
+    elim_s = work["Eliminar"].fillna(False).astype(bool) if "Eliminar" in work.columns else pd.Series(False, index=work.index)
     cant_n = pd.to_numeric(work.get("CANT", work.get("CANTIDAD", 0.0)), errors="coerce").fillna(0.0).round(2)
     prec_n = pd.to_numeric(work.get("PRECIO", 0.0), errors="coerce").fillna(0.0).round(2)
     desc_n = pd.to_numeric(work.get("DESCUENTO", 0.0), errors="coerce").fillna(0.0).round(2)
@@ -1003,6 +1023,7 @@ def _sincronizar_edicion_panel(df_antes: pd.DataFrame, df_editado: pd.DataFrame)
         tot_final = tot_calc
 
     rub_s = work.get("RUBRO", pd.Series(["Insumos menores"] * len(work), index=work.index)).map(lambda x: _mapear_rubro_oficial(x)[0])
+    work["Eliminar"] = elim_s
     work["PROVEEDOR"] = work.get("PROVEEDOR", pd.Series([""] * len(work), index=work.index)).map(_normalizar_nombre_proveedor)
     work["RUBRO"] = rub_s
     if "CANT" in work.columns:
@@ -1342,11 +1363,12 @@ elif modulo == "Presupuestos":
 
         if st.session_state.items_presupuesto:
             filas_norm = [_asegurar_columnas_fila_presupuesto(f) for f in st.session_state.items_presupuesto if isinstance(f, dict)]
-            df_pres_base = pd.DataFrame(filas_norm)
+            df_pres_base = _preparar_df_con_check_eliminar(pd.DataFrame(filas_norm))
             rubros_ed_pres = _catalogo_rubros_combinado(rubros_actuales, df_pres_base)
             df_pres_edit = st.data_editor(
                 df_pres_base, num_rows="dynamic", use_container_width=True, hide_index=True,
                 column_config={
+                    "Eliminar": st.column_config.CheckboxColumn("Eliminar", default=False),
                     "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_ed_pres, required=True),
                     "PREDICCION_RUBRO": st.column_config.TextColumn("SUGERENCIA RUBRO", disabled=True),
                     "ESTADO PAGO": st.column_config.SelectboxColumn("ESTADO PAGO", options=ESTADOS_PAGO),
@@ -1385,7 +1407,7 @@ elif modulo == "Presupuestos":
                     {"CONCEPTO": "Costo con IGV", "MONTO": _fmt_soles(total_con_igv)},
                 ]), use_container_width=True, hide_index=True)
 
-                st.session_state["filas_calc_pres_actual"] = [{k: v for k, v in rec.items() if k != "PREDICCION_RUBRO"} for rec in df_work.to_dict("records")]
+                st.session_state["filas_calc_pres_actual"] = [{k: v for k, v in rec.items() if k not in ("PREDICCION_RUBRO", "Eliminar")} for rec in df_work.to_dict("records")]
         else:
             st.info("Aún no hay filas en la vista previa. Sube un Excel en el punto 2 o agrega ítems en el punto 3.")
 
@@ -1537,7 +1559,7 @@ elif modulo == "Panel de Vista previa":
 
             @st.fragment
             def _render_panel_activo_fragment():
-                df_panel_entrada = df_filt.drop(columns=["PREDICCION_RUBRO"], errors="ignore").reset_index(drop=True)
+                df_panel_entrada = _preparar_df_con_check_eliminar(df_filt)
 
                 df_panel_edit = st.data_editor(
                     df_panel_entrada,
@@ -1545,6 +1567,7 @@ elif modulo == "Panel de Vista previa":
                     use_container_width=True,
                     hide_index=True,
                     column_config={
+                        "Eliminar": st.column_config.CheckboxColumn("Eliminar", default=False),
                         "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_catalogo_panel, required=True),
                         "ESTADO PAGO": st.column_config.SelectboxColumn("ESTADO PAGO", options=ESTADOS_PAGO),
                         "MÉTODO PAGO": st.column_config.SelectboxColumn("MÉTODO PAGO", options=[""] + METODOS_PAGO_FOSSO),
@@ -1553,51 +1576,62 @@ elif modulo == "Panel de Vista previa":
                 )
 
                 df_panel_sync = _sincronizar_edicion_panel(df_panel_entrada, df_panel_edit)
-                tot_panel = float(pd.to_numeric(df_panel_sync.get("TOTAL", 0.0), errors="coerce").fillna(0.0).sum())
-                sin_igv_panel = float(pd.to_numeric(df_panel_sync.get("COSTO SIN IGV", 0.0), errors="coerce").fillna(0.0).sum())
+                elim_mask = df_panel_sync["Eliminar"].fillna(False).astype(bool) if "Eliminar" in df_panel_sync.columns else pd.Series(False, index=df_panel_sync.index)
+                n_marcadas = int(elim_mask.sum())
+                df_panel_activas = df_panel_sync[~elim_mask].copy()
+
+                tot_panel = float(pd.to_numeric(df_panel_activas.get("TOTAL", 0.0), errors="coerce").fillna(0.0).sum())
+                sin_igv_panel = float(pd.to_numeric(df_panel_activas.get("COSTO SIN IGV", 0.0), errors="coerce").fillna(0.0).sum())
 
                 m1, m2, m3, m4 = st.columns(4)
-                m1.metric("Ítems filtrados", len(df_panel_sync))
+                m1.metric("Ítems activos", len(df_panel_activas), delta=f"-{n_marcadas} marcadas" if n_marcadas else None, delta_color="inverse")
                 m2.metric("Costo sin IGV", _fmt_soles(sin_igv_panel))
                 m3.metric("IGV estimado", _fmt_soles(round(tot_panel - sin_igv_panel, 2)))
                 m4.metric("Total con IGV", _fmt_soles(tot_panel))
 
-                if not df_panel_sync.empty and "RUBRO" in df_panel_sync.columns and "TOTAL" in df_panel_sync.columns:
+                if not df_panel_activas.empty and "RUBRO" in df_panel_activas.columns and "TOTAL" in df_panel_activas.columns:
                     res_rub = (
-                        df_panel_sync.assign(_T=pd.to_numeric(df_panel_sync["TOTAL"], errors="coerce").fillna(0.0))
+                        df_panel_activas.assign(_T=pd.to_numeric(df_panel_activas["TOTAL"], errors="coerce").fillna(0.0))
                         .groupby("RUBRO", as_index=False)["_T"].sum()
                         .sort_values("_T", ascending=False)
                     )
                     res_rub["TOTAL"] = res_rub["_T"].map(_fmt_soles)
                     st.dataframe(res_rub[["RUBRO", "TOTAL"]], use_container_width=True, hide_index=True)
 
-                c_sync, c_exp, c_save, c_cerrar = st.columns([1.2, 1.3, 1.3, 1.2])
+                c_del, c_sync, c_exp, c_save, c_cerrar = st.columns([1.2, 1.1, 1.3, 1.2, 1.2])
+                if c_del.button(f"Eliminar marcadas ({n_marcadas})", disabled=(n_marcadas == 0), use_container_width=True, key="btn_del_marcadas_panel"):
+                    df_base_actual = st.session_state.panel_importado_df.drop(index=df_filt.index, errors="ignore").copy()
+                    df_sin_elim = df_panel_activas.drop(columns=["Eliminar"], errors="ignore")
+                    df_base_actual = pd.concat([df_base_actual, df_sin_elim], ignore_index=True)
+                    st.session_state.panel_importado_df = df_base_actual if not df_base_actual.empty else None
+                    if EDITOR_PANEL_KEY in st.session_state:
+                        del st.session_state[EDITOR_PANEL_KEY]
+                    st.rerun(scope="fragment")
+
                 if c_sync.button("Consolidar en sesión", use_container_width=True, key="btn_consolidar_panel"):
-                    if len(df_filt.index) == len(df_panel_sync):
-                        df_base_actual = st.session_state.panel_importado_df.copy()
-                        for col_s in df_panel_sync.columns:
-                            if col_s in df_base_actual.columns:
-                                df_base_actual.loc[df_filt.index, col_s] = df_panel_sync[col_s].values
-                        st.session_state.panel_importado_df = df_base_actual
+                    df_sin_elim = df_panel_activas.drop(columns=["Eliminar"], errors="ignore")
+                    df_base_actual = st.session_state.panel_importado_df.drop(index=df_filt.index, errors="ignore").copy()
+                    df_base_actual = pd.concat([df_base_actual, df_sin_elim], ignore_index=True)
+                    st.session_state.panel_importado_df = df_base_actual if not df_base_actual.empty else None
                     if EDITOR_PANEL_KEY in st.session_state:
                         del st.session_state[EDITOR_PANEL_KEY]
                     st.rerun(scope="fragment")
 
                 excel_monitoreo = _excel_cerrado_cached(
-                    _firma_df_export(df_panel_sync, f"{anio_sel}|{f_sem}|{f_op}|{f_prov}|{f_rub}"),
-                    df_panel_sync.to_json(orient="records", force_ascii=False),
+                    _firma_df_export(df_panel_activas, f"{anio_sel}|{f_sem}|{f_op}|{f_prov}|{f_rub}"),
+                    df_panel_activas.drop(columns=["Eliminar"], errors="ignore").to_json(orient="records", force_ascii=False),
                     LOGO_PATH, f_sem, f_op, f_prov, f_rub, str(anio_sel),
                 )
                 c_exp.download_button("Exportar presupuesto filtrado (.xlsx)", data=excel_monitoreo, file_name=f"Reporte_Presupuestos_{anio_sel}_{f_op}_Sem{f_sem}.xlsx", mime=EXCEL_MIME, use_container_width=True)
                 if c_save.button("Guardar cambios filtrados en BD", use_container_width=True):
-                    filas_rep = _df_a_filas_bd(df_panel_sync, anio_def=str(anio_sel))
+                    filas_rep = _df_a_filas_bd(df_panel_activas, anio_def=str(anio_sel))
                     if filas_rep:
                         guardar_presupuesto_filas(filas_rep, anio_def=str(anio_sel))
                         limpiar_caches_bd()
                         st.success(f"Guardadas {len(filas_rep)} filas en BD.")
                 if c_cerrar.button("Cerrar presupuesto", type="primary", use_container_width=True):
                     cerrados_local = _migrar_cerrados_con_anio(st.session_state.setdefault("presupuestos_cerrados", {}))
-                    df_cierre = df_panel_sync.copy()
+                    df_cierre = df_panel_activas.drop(columns=["Eliminar"], errors="ignore").copy()
                     df_cierre["OP"] = df_cierre["OP"].apply(lambda x: _normalizar_op_valor(x, "ACP"))
                     df_cierre["SEM"] = df_cierre["SEM"].apply(lambda x: normalizar_semana(x) or "0")
                     for (op_g, sem_g), grp in df_cierre.groupby(["OP", "SEM"]):
@@ -1665,13 +1699,14 @@ elif modulo == "Panel de Vista previa":
 
                 @st.fragment
                 def _render_cierre_fragment():
-                    df_c_entrada = df_c_filt.drop(columns=["PREDICCION_RUBRO"], errors="ignore").reset_index(drop=True)
+                    df_c_entrada = _preparar_df_con_check_eliminar(df_c_filt)
                     df_c_edit = st.data_editor(
                         df_c_entrada,
                         num_rows="dynamic",
                         use_container_width=True,
                         hide_index=True,
                         column_config={
+                            "Eliminar": st.column_config.CheckboxColumn("Eliminar", default=False),
                             "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_cat_cierre, required=True),
                             "ESTADO PAGO": st.column_config.SelectboxColumn("ESTADO PAGO", options=ESTADOS_PAGO),
                             "MÉTODO PAGO": st.column_config.SelectboxColumn("MÉTODO PAGO", options=[""] + METODOS_PAGO_FOSSO),
@@ -1680,16 +1715,22 @@ elif modulo == "Panel de Vista previa":
                     )
 
                     df_c_calc = _sincronizar_edicion_panel(df_c_entrada, df_c_edit)
-                    tot_c = float(pd.to_numeric(df_c_calc.get("TOTAL", 0.0), errors="coerce").fillna(0.0).sum())
-                    sin_igv_c = float(pd.to_numeric(df_c_calc.get("COSTO SIN IGV", 0.0), errors="coerce").fillna(0.0).sum())
+                    elim_c = df_c_calc["Eliminar"].fillna(False).astype(bool) if "Eliminar" in df_c_calc.columns else pd.Series(False, index=df_c_calc.index)
+                    n_marc_c = int(elim_c.sum())
+                    df_c_activas = df_c_calc[~elim_c].copy()
+
+                    tot_c = float(pd.to_numeric(df_c_activas.get("TOTAL", 0.0), errors="coerce").fillna(0.0).sum())
+                    sin_igv_c = float(pd.to_numeric(df_c_activas.get("COSTO SIN IGV", 0.0), errors="coerce").fillna(0.0).sum())
                     cm1, cm2, cm3 = st.columns(3)
-                    cm1.metric("Ítems en cierre", len(df_c_calc))
+                    cm1.metric("Ítems en cierre", len(df_c_activas), delta=f"-{n_marc_c} marcadas" if n_marc_c else None, delta_color="inverse")
                     cm2.metric("Costo sin IGV", _fmt_soles(sin_igv_c))
                     cm3.metric("Total con IGV", _fmt_soles(tot_c))
 
-                    if st.button("Guardar cambios en cierre", type="primary", key=f"btn_save_cierre_{slug_c}"):
+                    cdel_btn, csave_btn = st.columns([1.2, 1.8])
+                    if cdel_btn.button(f"Eliminar marcadas ({n_marc_c})", disabled=(n_marc_c == 0), use_container_width=True, key=f"btn_del_cierre_{slug_c}"):
+                        df_sin_elim_c = df_c_activas.drop(columns=["Eliminar"], errors="ignore")
                         if cf_prov == "Todos" and cf_rub == "Todos" and cf_est == "Todos" and not cf_txt:
-                            df_c_final = df_c_calc
+                            df_c_final = df_sin_elim_c
                         else:
                             mask_orig = pd.Series(True, index=df_c_base.index)
                             if cf_prov != "Todos" and "PROVEEDOR" in df_c_base.columns:
@@ -1703,7 +1744,32 @@ elif modulo == "Panel de Vista previa":
                                     df_c_base.get("Insumo", pd.Series("", index=df_c_base.index)).astype(str).str.lower().str.contains(cf_txt, na=False)
                                     | df_c_base.get("NÚMERO DE FACTURA", pd.Series("", index=df_c_base.index)).astype(str).str.lower().str.contains(cf_txt, na=False)
                                 )
-                            df_c_final = pd.concat([df_c_base[~mask_orig], df_c_calc], ignore_index=True)
+                            df_c_final = pd.concat([df_c_base[~mask_orig], df_sin_elim_c], ignore_index=True)
+
+                        cerrados_dict[clave_sel]["filas"] = df_c_final.to_dict("records")
+                        _guardar_cerrados_disco(cerrados_dict)
+                        if f"editor_cierre_{slug_c}" in st.session_state:
+                            del st.session_state[f"editor_cierre_{slug_c}"]
+                        st.rerun(scope="fragment")
+
+                    if csave_btn.button("Guardar cambios en cierre", type="primary", use_container_width=True, key=f"btn_save_cierre_{slug_c}"):
+                        df_sin_elim_c = df_c_activas.drop(columns=["Eliminar"], errors="ignore")
+                        if cf_prov == "Todos" and cf_rub == "Todos" and cf_est == "Todos" and not cf_txt:
+                            df_c_final = df_sin_elim_c
+                        else:
+                            mask_orig = pd.Series(True, index=df_c_base.index)
+                            if cf_prov != "Todos" and "PROVEEDOR" in df_c_base.columns:
+                                mask_orig &= df_c_base["PROVEEDOR"].astype(str) == cf_prov
+                            if cf_rub != "Todos" and "RUBRO" in df_c_base.columns:
+                                mask_orig &= df_c_base["RUBRO"].astype(str) == cf_rub
+                            if cf_est != "Todos" and "ESTADO PAGO" in df_c_base.columns:
+                                mask_orig &= df_c_base["ESTADO PAGO"].astype(str) == cf_est
+                            if cf_txt:
+                                mask_orig &= (
+                                    df_c_base.get("Insumo", pd.Series("", index=df_c_base.index)).astype(str).str.lower().str.contains(cf_txt, na=False)
+                                    | df_c_base.get("NÚMERO DE FACTURA", pd.Series("", index=df_c_base.index)).astype(str).str.lower().str.contains(cf_txt, na=False)
+                                )
+                            df_c_final = pd.concat([df_c_base[~mask_orig], df_sin_elim_c], ignore_index=True)
 
                         cerrados_dict[clave_sel]["filas"] = df_c_final.to_dict("records")
                         _guardar_cerrados_disco(cerrados_dict)
@@ -1716,8 +1782,8 @@ elif modulo == "Panel de Vista previa":
 
                     zip_c = _obtener_zip_cierre(str(anio_sel), paq_c.get("op", "ACP"), paq_c.get("sem", "0"))
                     excel_c = _excel_cerrado_cached(
-                        _firma_df_export(df_c_calc, f"{clave_sel}|{cf_prov}|{cf_rub}|{cf_est}"),
-                        df_c_calc.to_json(orient="records", force_ascii=False),
+                        _firma_df_export(df_c_activas, f"{clave_sel}|{cf_prov}|{cf_rub}|{cf_est}"),
+                        df_c_activas.drop(columns=["Eliminar"], errors="ignore").to_json(orient="records", force_ascii=False),
                         LOGO_PATH, paq_c.get("sem", "0"), paq_c.get("op", "ACP"), cf_prov, cf_rub, str(anio_sel),
                     )
                     ca1, ca2, ca3 = st.columns(3)
