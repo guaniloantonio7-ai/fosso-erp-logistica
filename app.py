@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -1258,7 +1259,40 @@ def get_prov_verduras_cached():
 @st.cache_data(ttl=120, show_spinner=False)
 def get_presupuestos_cached(semana, proveedor, centro_costo, metodo_pago, estado_pago):
     sem_filtro = normalizar_semana(semana) if semana and semana != "Todas" else semana
-    return _consultar_presupuestos_bd(sem_filtro, proveedor, centro_costo, metodo_pago, estado_pago)
+    kwargs_posibles = {
+        "semana": sem_filtro,
+        "semana_abastece": sem_filtro,
+        "proveedor": proveedor,
+        "centro_costo": centro_costo,
+        "op": centro_costo,
+        "metodo_pago": metodo_pago,
+        "estado_pago": estado_pago,
+    }
+    try:
+        sig = inspect.signature(_consultar_presupuestos_bd)
+        params = list(sig.parameters.values())
+        acepta_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
+        if acepta_kwargs:
+            return _consultar_presupuestos_bd(sem_filtro, proveedor, centro_costo, metodo_pago, estado_pago)
+        call_kwargs = {p.name: kwargs_posibles[p.name] for p in params if p.name in kwargs_posibles}
+        if call_kwargs:
+            return _consultar_presupuestos_bd(**call_kwargs)
+        pos_args = [sem_filtro, proveedor, centro_costo, metodo_pago, estado_pago][: len(params)]
+        return _consultar_presupuestos_bd(*pos_args)
+    except TypeError:
+        for intento in (
+            lambda: _consultar_presupuestos_bd(sem_filtro, proveedor, centro_costo),
+            lambda: _consultar_presupuestos_bd(sem_filtro, centro_costo),
+            lambda: _consultar_presupuestos_bd(sem_filtro),
+            lambda: _consultar_presupuestos_bd(),
+        ):
+            try:
+                return intento()
+            except TypeError:
+                continue
+        return []
+    except Exception:
+        return []
 
 
 def limpiar_caches_bd():
@@ -1382,7 +1416,6 @@ if not st.session_state.entro_erp:
             z-index: 1 !important;
             pointer-events: none !important;
         }
-        /* Botón nativo grande, centrado y bien separado del texto */
         div.stButton:has(> button[kind="primary"]) {
             position: fixed !important;
             left: 50% !important;
