@@ -1348,20 +1348,44 @@ if not st.session_state.entro_erp:
         footer {
             display: none !important;
         }
-        .stApp, .main, .block-container {
-            padding-top: 0 !important;
-            padding-bottom: 0 !important;
+        html, body, .stApp, .main, .block-container {
+            padding: 0 !important;
+            margin: 0 !important;
             max-width: 100% !important;
+            width: 100vw !important;
+            height: 100vh !important;
+            overflow: hidden !important;
             background: #FFFFFF !important;
         }
+        iframe[title="streamlit_components.v1.components.html"],
+        div[data-testid="stHtml"] iframe,
+        div.stCustomComponentV1 > iframe {
+            position: fixed !important;
+            inset: 0 !important;
+            width: 100vw !important;
+            height: 100vh !important;
+            border: none !important;
+            z-index: 1 !important;
+        }
+        div.stButton:has(> button[kind="primary"]) {
+            position: fixed !important;
+            left: 50% !important;
+            top: calc(50% + 185px) !important;
+            transform: translateX(-50%) !important;
+            width: min(820px, 68vw) !important;
+            z-index: 20 !important;
+            margin: 0 !important;
+        }
         div.stButton > button[kind="primary"] {
+            width: 100% !important;
+            height: 44px !important;
             background-color: #C43B47 !important;
             border: none !important;
             border-radius: 6px !important;
             color: #FFFFFF !important;
-            height: 46px !important;
-            font-size: 16px !important;
+            font-size: 15px !important;
             font-weight: 600 !important;
+            box-shadow: none !important;
         }
         div.stButton > button[kind="primary"]:hover {
             background-color: #AE313C !important;
@@ -1379,16 +1403,16 @@ if not st.session_state.entro_erp:
         <style>
             * {{ box-sizing: border-box; margin: 0; padding: 0; }}
             html, body {{
-                width: 100%;
-                height: 100%;
+                width: 100vw;
+                height: 100vh;
                 background: #FFFFFF;
                 overflow: hidden;
                 font-family: "Segoe UI", Calibri, Arial, sans-serif;
             }}
             .stage {{
                 position: relative;
-                width: 100%;
-                height: 100%;
+                width: 100vw;
+                height: 100vh;
                 display: flex;
                 flex-direction: column;
                 align-items: center;
@@ -1398,8 +1422,8 @@ if not st.session_state.entro_erp:
             .waves {{
                 position: fixed;
                 inset: 0;
-                width: 100%;
-                height: 100%;
+                width: 100vw;
+                height: 100vh;
                 z-index: 0;
                 pointer-events: none;
             }}
@@ -1410,27 +1434,27 @@ if not st.session_state.entro_erp:
                 flex-direction: column;
                 align-items: center;
                 justify-content: center;
-                padding: 16px 24px;
+                transform: translateY(-42px);
+                padding: 0 24px;
             }}
             .logo-img {{
-                max-width: 520px;
-                width: 56vw;
-                max-height: 270px;
+                width: min(640px, 56vw);
+                max-height: 290px;
                 object-fit: contain;
                 display: block;
                 margin-bottom: 18px;
             }}
             .logo-fallback {{
-                font-size: 64px;
+                font-size: 72px;
                 font-weight: 800;
                 color: #0E6B34;
                 margin-bottom: 18px;
             }}
             .subtitle {{
                 color: #0E6B34;
-                font-size: clamp(26px, 3vw, 44px);
+                font-size: clamp(30px, 3.3vw, 48px);
                 font-weight: 700;
-                letter-spacing: -0.3px;
+                letter-spacing: -0.4px;
                 text-align: center;
             }}
         </style>
@@ -1464,15 +1488,13 @@ if not st.session_state.entro_erp:
         </body>
         </html>
         """,
-        height=520,
+        height=900,
         scrolling=False,
     )
 
-    _, col_btn, _ = st.columns([1.2, 2.6, 1.2])
-    with col_btn:
-        if st.button("Ingresar al ERP", type="primary", use_container_width=True, key="btn_ingresar_erp_portada"):
-            st.session_state.entro_erp = True
-            st.rerun()
+    if st.button("Ingresar al ERP", type="primary", key="btn_ingresar_erp_portada"):
+        st.session_state.entro_erp = True
+        st.rerun()
     st.stop()
 
 
