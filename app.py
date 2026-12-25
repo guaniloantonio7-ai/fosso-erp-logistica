@@ -1382,27 +1382,27 @@ if not st.session_state.entro_erp:
             z-index: 1 !important;
             pointer-events: none !important;
         }
-        /* Botón nativo centrado, compacto y bien separado del texto */
+        /* Botón nativo grande, centrado y bien separado del texto */
         div.stButton:has(> button[kind="primary"]) {
             position: fixed !important;
             left: 50% !important;
-            top: calc(50dvh + 98px) !important;
+            top: calc(50dvh + 132px) !important;
             transform: translateX(-50%) !important;
-            width: min(340px, 64vw) !important;
+            width: min(460px, 72vw) !important;
             z-index: 30 !important;
             margin: 0 !important;
         }
         div.stButton > button[kind="primary"] {
             width: 100% !important;
-            height: 48px !important;
+            height: 62px !important;
             background-color: #C43B47 !important;
             border: none !important;
-            border-radius: 8px !important;
+            border-radius: 10px !important;
             color: #FFFFFF !important;
-            font-size: 15px !important;
-            font-weight: 600 !important;
-            letter-spacing: 0.2px !important;
-            box-shadow: 0 8px 20px rgba(196, 59, 71, 0.22) !important;
+            font-size: 19px !important;
+            font-weight: 700 !important;
+            letter-spacing: 0.3px !important;
+            box-shadow: 0 10px 24px rgba(196, 59, 71, 0.25) !important;
             transition: background-color 0.15s ease, transform 0.15s ease !important;
         }
         div.stButton > button[kind="primary"]:hover {
@@ -1411,7 +1411,11 @@ if not st.session_state.entro_erp:
         }
         @media (max-height: 760px) {
             div.stButton:has(> button[kind="primary"]) {
-                top: calc(50dvh + 84px) !important;
+                top: calc(50dvh + 114px) !important;
+            }
+            div.stButton > button[kind="primary"] {
+                height: 54px !important;
+                font-size: 17px !important;
             }
         }
         </style>
@@ -1458,36 +1462,39 @@ if not st.session_state.entro_erp:
                 flex-direction: column;
                 align-items: center;
                 justify-content: center;
-                transform: translateY(-92px);
-                padding: 0 24px;
-                gap: 14px;
+                transform: translateY(-116px);
+                padding: 0 28px;
+                gap: 18px;
             }}
             .logo-img {{
-                width: min(520px, 52vw);
-                max-height: 220px;
+                width: min(720px, 66vw);
+                max-height: 310px;
                 object-fit: contain;
                 display: block;
             }}
             .logo-fallback {{
-                font-size: 72px;
+                font-size: 96px;
                 font-weight: 800;
                 color: #0E6B34;
             }}
             .subtitle {{
                 color: #0E6B34;
-                font-size: clamp(28px, 3vw, 46px);
+                font-size: clamp(38px, 4.4vw, 68px);
                 font-weight: 700;
-                letter-spacing: -0.4px;
-                line-height: 1.15;
+                letter-spacing: -0.6px;
+                line-height: 1.12;
                 text-align: center;
             }}
             @media (max-height: 760px) {{
                 .content {{
-                    transform: translateY(-76px);
-                    gap: 10px;
+                    transform: translateY(-96px);
+                    gap: 14px;
                 }}
                 .logo-img {{
-                    max-height: 175px;
+                    max-height: 235px;
+                }}
+                .subtitle {{
+                    font-size: clamp(32px, 3.8vw, 54px);
                 }}
             }}
         </style>
