@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import io
 import json
@@ -1315,48 +1316,155 @@ def _ir_a_modulo(nombre_modulo: str):
 
 
 if not st.session_state.entro_erp:
+    logo_b64 = ""
+    if LOGO_PATH and os.path.exists(LOGO_PATH):
+        try:
+            with open(LOGO_PATH, "rb") as f:
+                logo_b64 = base64.b64encode(f.read()).decode("utf-8")
+        except Exception:
+            logo_b64 = ""
+
+    logo_img_html = (
+        f'<img src="data:image/png;base64,{logo_b64}" class="fosso-ref-logo" alt="FOSSO">'
+        if logo_b64
+        else '<div class="fosso-ref-logo-fallback">FOSSO</div>'
+    )
+
     st.markdown(
-        """
+        f"""
         <style>
-        [data-testid="stSidebar"] {display: none;}
-        .block-container {padding-top: 0 !important; padding-bottom: 0 !important; max-width: 100% !important;}
-        .fosso-wave-bg {
-            position: fixed; left: 0; top: 0; width: 46vw; height: 100vh; z-index: 0; pointer-events: none;
-        }
-        .fosso-hero-wrap {
-            position: relative; z-index: 1; min-height: 92vh;
-            display: flex; flex-direction: column; align-items: center; justify-content: center;
-            padding: 24px 16px;
-        }
-        .fosso-erp-sub {
-            color: #146C36; font-size: clamp(22px, 3vw, 38px); font-weight: 700;
-            letter-spacing: -0.3px; margin: 14px 0 28px 0; text-align: center;
-        }
-        div.stButton > button[kind="primary"] {
-            background-color: #C43B47 !important; border: none !important; color: #FFFFFF !important;
-            font-weight: 600 !important; padding: 12px 28px !important; border-radius: 6px !important;
-        }
+        [data-testid="stSidebar"],
+        [data-testid="stHeader"],
+        [data-testid="stToolbar"],
+        [data-testid="stDecoration"],
+        #MainMenu,
+        footer {{
+            display: none !important;
+        }}
+        html, body, .stApp, .main, .block-container {{
+            overflow: hidden !important;
+            height: 100vh !important;
+            max-height: 100vh !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            background: #FFFFFF !important;
+        }}
+        .fosso-ref-stage {{
+            position: fixed;
+            inset: 0;
+            width: 100vw;
+            height: 100vh;
+            background: #FFFFFF;
+            z-index: 999;
+            overflow: hidden;
+        }}
+        .fosso-ref-waves {{
+            position: absolute;
+            left: 0;
+            top: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+        }}
+        .fosso-ref-center {{
+            position: relative;
+            z-index: 2;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            transform: translateY(-28px);
+            padding: 0 24px;
+        }}
+        .fosso-ref-logo {{
+            width: min(560px, 62vw);
+            max-height: 290px;
+            object-fit: contain;
+            display: block;
+            margin: 0 auto 14px auto;
+        }}
+        .fosso-ref-logo-fallback {{
+            font-size: clamp(44px, 6vw, 76px);
+            font-weight: 800;
+            color: #146C36;
+            letter-spacing: 2px;
+            margin-bottom: 14px;
+        }}
+        .fosso-ref-title {{
+            color: #0E6B34;
+            font-family: "Segoe UI", Calibri, Arial, sans-serif;
+            font-size: clamp(28px, 3.1vw, 46px);
+            font-weight: 700;
+            letter-spacing: -0.3px;
+            line-height: 1.15;
+            text-align: center;
+            margin: 0 0 34px 0;
+        }}
+        .fosso-ref-btn-spacer {{
+            height: 48px;
+            width: min(760px, 66vw);
+        }}
+        div.stButton:has(> button[kind="primary"]) {{
+            position: fixed !important;
+            left: 50% !important;
+            top: calc(50% + 178px) !important;
+            transform: translateX(-50%) !important;
+            width: min(760px, 66vw) !important;
+            z-index: 10000 !important;
+            margin: 0 !important;
+        }}
+        div.stButton > button[kind="primary"] {{
+            width: 100% !important;
+            height: 46px !important;
+            background-color: #C43B47 !important;
+            border: none !important;
+            border-radius: 6px !important;
+            color: #FFFFFF !important;
+            font-size: 16px !important;
+            font-weight: 600 !important;
+            box-shadow: none !important;
+        }}
+        div.stButton > button[kind="primary"]:hover {{
+            background-color: #AE313C !important;
+        }}
         </style>
-        <svg class="fosso-wave-bg" viewBox="0 0 600 900" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
-            <path d="M0,0 L420,0 C310,140 360,290 220,450 C90,600 170,760 0,900 Z" fill="#0F4D26" opacity="0.92"/>
-            <path d="M0,0 L310,0 C210,170 270,330 130,520 C35,650 110,790 0,900 Z" fill="#5EA81E" opacity="0.88"/>
-            <path d="M0,0 L170,0 C110,200 155,370 60,560 C10,665 40,800 0,900 Z" fill="#A6D456" opacity="0.72"/>
-        </svg>
+
+        <div class="fosso-ref-stage">
+            <svg class="fosso-ref-waves" viewBox="0 0 1600 900" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                    <linearGradient id="gDark" x1="0%" y1="0%" x2="100%" y2="100%">
+                        <stop offset="0%" stop-color="#073B1D"/>
+                        <stop offset="100%" stop-color="#147A3C"/>
+                    </linearGradient>
+                    <linearGradient id="gMid" x1="0%" y1="0%" x2="0%" y2="100%">
+                        <stop offset="0%" stop-color="#58A618"/>
+                        <stop offset="100%" stop-color="#8CCB2B"/>
+                    </linearGradient>
+                    <linearGradient id="gLight" x1="0%" y1="0%" x2="0%" y2="100%">
+                        <stop offset="0%" stop-color="#A6D94B"/>
+                        <stop offset="100%" stop-color="#DCEFB8"/>
+                    </linearGradient>
+                </defs>
+                <path d="M0,0 L615,0 C435,55 265,130 190,260 C115,390 225,640 85,900 L0,900 Z" fill="url(#gLight)"/>
+                <path d="M0,0 L465,0 C285,60 155,155 125,310 C95,465 180,680 45,900 L0,900 Z" fill="url(#gMid)"/>
+                <path d="M0,0 L345,0 C195,70 95,180 65,365 C40,520 95,715 0,900 Z" fill="url(#gDark)"/>
+            </svg>
+
+            <div class="fosso-ref-center">
+                {logo_img_html}
+                <div class="fosso-ref-title">Enterprise Resource Planning</div>
+                <div class="fosso-ref-btn-spacer"></div>
+            </div>
+        </div>
         """,
         unsafe_allow_html=True,
     )
-    _, col_cen, _ = st.columns([1, 2.2, 1])
-    with col_cen:
-        st.markdown("<div class='fosso-hero-wrap'>", unsafe_allow_html=True)
-        if LOGO_PATH:
-            st.image(LOGO_PATH, width=420)
-        else:
-            st.markdown("<h1 style='color:#1B6B3A; text-align:center;'>FOSSO</h1>", unsafe_allow_html=True)
-        st.markdown("<div class='fosso-erp-sub'>Enterprise Resource Planning</div>", unsafe_allow_html=True)
-        if st.button("Ingresar al ERP", type="primary", use_container_width=True, key="btn_ingresar_erp_portada"):
-            st.session_state.entro_erp = True
-            st.rerun()
-        st.markdown("</div>", unsafe_allow_html=True)
+
+    if st.button("Ingresar al ERP", type="primary", key="btn_ingresar_erp_portada"):
+        st.session_state.entro_erp = True
+        st.rerun()
     st.stop()
 
 
