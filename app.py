@@ -32,13 +32,81 @@ from db import (
     consultar_presupuestos as _consultar_presupuestos_bd,
     obtener_semanas_presupuestos as _obtener_semanas_bd,
     predecir_rubro_insumo,
-    cargar_cerrados_bd,
-    guardar_cerrado_bd,
-    eliminar_cerrado_bd,
-    cargar_cierres_desde_presupuestos_bd,
 )
 from ia_factura import analizar_factura_con_ia
 from exportadores import EXCEL_MIME
+
+
+def _fallback_cargar_cerrados_bd() -> dict:
+    return {}
+
+
+def _fallback_guardar_cerrado_bd(clave: str, paquete: dict) -> bool:
+    return False
+
+
+def _fallback_eliminar_cerrado_bd(clave: str) -> bool:
+    return False
+
+
+def _fallback_cargar_cierres_desde_presupuestos_bd(anio_def: str = "2026") -> dict:
+    regs = _consultar_presupuestos_bd("Todas", "Todos", "Todos", "Todos", "Todos") or []
+    paquetes = {}
+    for r in regs:
+        if not isinstance(r, dict):
+            continue
+        ins = str(r.get("insumo") or r.get("Insumo") or r.get("INSUMO") or "").strip()
+        if not ins:
+            continue
+        op = str(r.get("centro_costo") or r.get("OP") or "ACP").strip().upper() or "ACP"
+        sem = normalizar_semana(str(r.get("semana_abastece") or r.get("SEM") or "0").strip()) or "0"
+        anio = str(r.get("anio") or r.get("AÑO") or anio_def or "2026").strip() or "2026"
+        clave = f"{anio}|{op} {sem}"
+        cant = float(r.get("cantidad") or r.get("CANT") or 0.0)
+        prec = float(r.get("precio") or r.get("PRECIO") or 0.0)
+        desc = float(r.get("descuento") or r.get("DESCUENTO") or 0.0)
+        tot_raw = r.get("total") if r.get("total") is not None else r.get("TOTAL")
+        tot = float(tot_raw) if tot_raw is not None and str(tot_raw).strip() != "" else round((cant * prec) - desc, 2)
+        rub = str(r.get("rubro") or r.get("RUBRO") or "Insumos menores").strip() or "Insumos menores"
+        fila = {
+            "AÑO": anio,
+            "SEM": sem,
+            "OP": op,
+            "PROVEEDOR": str(r.get("proveedor") or r.get("PROVEEDOR") or "").strip(),
+            "RUBRO": rub,
+            "Insumo": ins,
+            "UM": str(r.get("unidad") or r.get("UM") or "und").strip() or "und",
+            "CANT": cant,
+            "PRECIO": prec,
+            "DESCUENTO": desc,
+            "TOTAL": tot,
+            "NÚMERO DE FACTURA": str(r.get("numero_factura") or r.get("NÚMERO DE FACTURA") or "").strip(),
+            "ESTADO PAGO": str(r.get("estado_pago") or r.get("ESTADO PAGO") or "Pendiente").strip(),
+            "MÉTODO PAGO": str(r.get("metodo_pago") or r.get("MÉTODO PAGO") or "").strip(),
+            "EERR": obtener_eerr(rub),
+            "OBSERVACIONES": str(r.get("documentos_respaldo") or r.get("OBSERVACIONES") or "").strip(),
+        }
+        if clave not in paquetes:
+            paquetes[clave] = {
+                "clave": f"{op} {sem}",
+                "anio": anio,
+                "op": op,
+                "sem": sem,
+                "fecha_cierre": str(r.get("fecha_pedido") or date.today()),
+                "filas": [],
+            }
+        paquetes[clave]["filas"].append(fila)
+    return paquetes
+
+
+cargar_cerrados_bd = getattr(_db_mod, "cargar_cerrados_bd", _fallback_cargar_cerrados_bd)
+guardar_cerrado_bd = getattr(_db_mod, "guardar_cerrado_bd", _fallback_guardar_cerrado_bd)
+eliminar_cerrado_bd = getattr(_db_mod, "eliminar_cerrado_bd", _fallback_eliminar_cerrado_bd)
+cargar_cierres_desde_presupuestos_bd = getattr(
+    _db_mod,
+    "cargar_cierres_desde_presupuestos_bd",
+    _fallback_cargar_cierres_desde_presupuestos_bd,
+)
 
 METODOS_PAGO_FOSSO = [
     "tarjeta Sr Milagros",
@@ -524,7 +592,6 @@ def _cargar_cerrados_persistentes() -> dict[str, dict]:
     disco_cerrados = _cargar_cerrados_disco()
     bd_presupuestos = _migrar_cerrados_con_anio(cargar_cierres_desde_presupuestos_bd("2026") or {})
 
-    # Orden de prioridad: presupuestos en BD -> disco local -> cierres explícitos en BD
     fusion = {**bd_presupuestos, **disco_cerrados, **bd_cerrados}
 
     if disco_cerrados and not bd_cerrados:
