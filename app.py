@@ -13,40 +13,61 @@ from openpyxl.utils import get_column_letter
 import streamlit as st
 
 import db as _db_mod
-from db import (
-    RUBROS_OFICIALES,
-    PROVEEDORES_MAESTROS,
-    CENTROS_COSTO,
-    ESTADOS_PAGO,
-    normalizar_semana,
-    obtener_eerr,
-    obtener_rubros_actuales,
-    registrar_nuevo_rubro,
-    obtener_proveedores_verduras,
-    obtener_memoria_predictiva,
-    obtener_catalogo as _obtener_catalogo_bd,
-    obtener_proveedores_pedidos as _obtener_proveedores_bd,
-    registrar_proveedor_en_sesion,
-    guardar_orden_pedido,
-    guardar_presupuesto_filas,
-    consultar_presupuestos as _consultar_presupuestos_bd,
-    obtener_semanas_presupuestos as _obtener_semanas_bd,
-    predecir_rubro_insumo,
-)
 from ia_factura import analizar_factura_con_ia
 from exportadores import EXCEL_MIME
 
 
-def _fallback_cargar_cerrados_bd() -> dict:
+def _db_get(name: str, default=None):
+    return getattr(_db_mod, name, default)
+
+
+def _fallback_normalizar_semana(val) -> str:
+    txt = "".join(ch for ch in str(val or "") if ch.isdigit())
+    return txt.lstrip("0") or ("0" if txt else "")
+
+
+def _fallback_obtener_eerr(rubro: str) -> str:
+    return ""
+
+
+def _fallback_lista_vacia() -> list:
+    return []
+
+
+def _fallback_dict_vacio(*args, **kwargs) -> dict:
     return {}
 
 
-def _fallback_guardar_cerrado_bd(clave: str, paquete: dict) -> bool:
+def _fallback_bool_false(*args, **kwargs) -> bool:
     return False
 
 
-def _fallback_eliminar_cerrado_bd(clave: str) -> bool:
-    return False
+def _fallback_predecir_rubro(insumo: str = "", proveedor: str = ""):
+    return ("Insumos menores", "Sin regla previa", 0.0)
+
+
+RUBROS_OFICIALES = _db_get("RUBROS_OFICIALES", [
+    "Abarrotes", "Carnes", "Verduras", "Frutas", "Lácteos",
+    "Bebidas", "Limpieza", "Insumos menores",
+])
+PROVEEDORES_MAESTROS = _db_get("PROVEEDORES_MAESTROS", [])
+CENTROS_COSTO = _db_get("CENTROS_COSTO", ["ACP"])
+ESTADOS_PAGO = _db_get("ESTADOS_PAGO", ["Pendiente", "Cancelado"])
+
+normalizar_semana = _db_get("normalizar_semana", _fallback_normalizar_semana)
+obtener_eerr = _db_get("obtener_eerr", _fallback_obtener_eerr)
+obtener_rubros_actuales = _db_get("obtener_rubros_actuales", lambda: list(RUBROS_OFICIALES))
+registrar_nuevo_rubro = _db_get("registrar_nuevo_rubro", lambda *a, **kw: None)
+obtener_proveedores_verduras = _db_get("obtener_proveedores_verduras", _fallback_lista_vacia)
+obtener_memoria_predictiva = _db_get("obtener_memoria_predictiva", _fallback_dict_vacio)
+_obtener_catalogo_bd = _db_get("obtener_catalogo", _fallback_lista_vacia)
+_obtener_proveedores_bd = _db_get("obtener_proveedores_pedidos", _fallback_lista_vacia)
+registrar_proveedor_en_sesion = _db_get("registrar_proveedor_en_sesion", lambda nombre, *a, **kw: str(nombre or "").strip())
+guardar_orden_pedido = _db_get("guardar_orden_pedido", lambda *a, **kw: "ORD-LOCAL")
+guardar_presupuesto_filas = _db_get("guardar_presupuesto_filas", lambda *a, **kw: False)
+_consultar_presupuestos_bd = _db_get("consultar_presupuestos", _fallback_lista_vacia)
+_obtener_semanas_bd = _db_get("obtener_semanas_presupuestos", _fallback_lista_vacia)
+predecir_rubro_insumo = _db_get("predecir_rubro_insumo", _fallback_predecir_rubro)
 
 
 def _fallback_cargar_cierres_desde_presupuestos_bd(anio_def: str = "2026") -> dict:
@@ -99,11 +120,10 @@ def _fallback_cargar_cierres_desde_presupuestos_bd(anio_def: str = "2026") -> di
     return paquetes
 
 
-cargar_cerrados_bd = getattr(_db_mod, "cargar_cerrados_bd", _fallback_cargar_cerrados_bd)
-guardar_cerrado_bd = getattr(_db_mod, "guardar_cerrado_bd", _fallback_guardar_cerrado_bd)
-eliminar_cerrado_bd = getattr(_db_mod, "eliminar_cerrado_bd", _fallback_eliminar_cerrado_bd)
-cargar_cierres_desde_presupuestos_bd = getattr(
-    _db_mod,
+cargar_cerrados_bd = _db_get("cargar_cerrados_bd", _fallback_dict_vacio)
+guardar_cerrado_bd = _db_get("guardar_cerrado_bd", _fallback_bool_false)
+eliminar_cerrado_bd = _db_get("eliminar_cerrado_bd", _fallback_bool_false)
+cargar_cierres_desde_presupuestos_bd = _db_get(
     "cargar_cierres_desde_presupuestos_bd",
     _fallback_cargar_cierres_desde_presupuestos_bd,
 )
@@ -587,7 +607,6 @@ def _cargar_cerrados_disco() -> dict[str, dict]:
 
 
 def _cargar_cerrados_persistentes() -> dict[str, dict]:
-    """Carga cierres desde BD, fusiona con disco local y trae semanas guardadas en BD."""
     bd_cerrados = _migrar_cerrados_con_anio(cargar_cerrados_bd() or {})
     disco_cerrados = _cargar_cerrados_disco()
     bd_presupuestos = _migrar_cerrados_con_anio(cargar_cierres_desde_presupuestos_bd("2026") or {})
