@@ -1370,15 +1370,15 @@ if not st.session_state.entro_erp:
         div.stButton:has(> button[kind="primary"]) {
             position: fixed !important;
             left: 50% !important;
-            top: calc(50% + 185px) !important;
+            top: calc(50% + 148px) !important;
             transform: translateX(-50%) !important;
-            width: min(820px, 68vw) !important;
+            width: min(840px, 70vw) !important;
             z-index: 20 !important;
             margin: 0 !important;
         }
         div.stButton > button[kind="primary"] {
             width: 100% !important;
-            height: 44px !important;
+            height: 46px !important;
             background-color: #C43B47 !important;
             border: none !important;
             border-radius: 6px !important;
@@ -1389,6 +1389,11 @@ if not st.session_state.entro_erp:
         }
         div.stButton > button[kind="primary"]:hover {
             background-color: #AE313C !important;
+        }
+        @media (max-height: 760px) {
+            div.stButton:has(> button[kind="primary"]) {
+                top: calc(50% + 126px) !important;
+            }
         }
         </style>
         """,
@@ -1414,7 +1419,6 @@ if not st.session_state.entro_erp:
                 width: 100vw;
                 height: 100vh;
                 display: flex;
-                flex-direction: column;
                 align-items: center;
                 justify-content: center;
                 background: #FFFFFF;
@@ -1434,34 +1438,36 @@ if not st.session_state.entro_erp:
                 flex-direction: column;
                 align-items: center;
                 justify-content: center;
-                transform: translateY(-42px);
+                transform: translateY(-34px);
                 padding: 0 24px;
             }}
             .logo-img {{
-                width: min(640px, 56vw);
-                max-height: 290px;
+                width: min(760px, 64vw);
+                max-height: 330px;
                 object-fit: contain;
                 display: block;
-                margin-bottom: 18px;
+                margin-bottom: 6px;
             }}
             .logo-fallback {{
-                font-size: 72px;
+                font-size: 76px;
                 font-weight: 800;
                 color: #0E6B34;
-                margin-bottom: 18px;
+                margin-bottom: 6px;
             }}
             .subtitle {{
                 color: #0E6B34;
-                font-size: clamp(30px, 3.3vw, 48px);
+                font-size: clamp(32px, 3.5vw, 52px);
                 font-weight: 700;
                 letter-spacing: -0.4px;
+                line-height: 1.1;
                 text-align: center;
+                margin-bottom: 12px;
             }}
         </style>
         </head>
         <body>
             <div class="stage">
-                <svg class="waves" viewBox="0 0 1600 900" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+                <svg class="waves" viewBox="0 0 1600 1000" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
                     <defs>
                         <linearGradient id="gDark" x1="0%" y1="0%" x2="100%" y2="100%">
                             <stop offset="0%" stop-color="#073B1D"/>
@@ -1476,9 +1482,9 @@ if not st.session_state.entro_erp:
                             <stop offset="100%" stop-color="#DCEFB8"/>
                         </linearGradient>
                     </defs>
-                    <path d="M0,0 L615,0 C435,55 265,130 190,260 C115,390 225,640 85,900 L0,900 Z" fill="url(#gLight)"/>
-                    <path d="M0,0 L465,0 C285,60 155,155 125,310 C95,465 180,680 45,900 L0,900 Z" fill="url(#gMid)"/>
-                    <path d="M0,0 L345,0 C195,70 95,180 65,365 C40,520 95,715 0,900 Z" fill="url(#gDark)"/>
+                    <path d="M0,0 L560,0 C360,40 215,130 155,280 C95,435 190,715 75,1000 L0,1000 Z" fill="url(#gLight)"/>
+                    <path d="M0,0 L425,0 C245,55 130,160 100,335 C70,515 140,750 40,1000 L0,1000 Z" fill="url(#gMid)"/>
+                    <path d="M0,0 L315,0 C175,70 78,195 52,400 C30,575 72,785 0,1000 Z" fill="url(#gDark)"/>
                 </svg>
                 <div class="content">
                     {logo_html}
@@ -1488,7 +1494,7 @@ if not st.session_state.entro_erp:
         </body>
         </html>
         """,
-        height=900,
+        height=1000,
         scrolling=False,
     )
 
