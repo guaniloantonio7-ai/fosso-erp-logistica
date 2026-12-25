@@ -32,6 +32,10 @@ from db import (
     consultar_presupuestos as _consultar_presupuestos_bd,
     obtener_semanas_presupuestos as _obtener_semanas_bd,
     predecir_rubro_insumo,
+    cargar_cerrados_bd,
+    guardar_cerrado_bd,
+    eliminar_cerrado_bd,
+    cargar_cierres_desde_presupuestos_bd,
 )
 from ia_factura import analizar_factura_con_ia
 from exportadores import EXCEL_MIME
@@ -492,11 +496,12 @@ def _borrar_borrador_presupuesto_disco() -> None:
 
 
 def _guardar_cerrados_disco(cerrados: dict[str, dict]) -> None:
+    migrados = _migrar_cerrados_con_anio(cerrados)
     try:
         os.makedirs(CARPETA_CERRADOS_LOCAL, exist_ok=True)
         tmp = f"{RUTA_CERRADOS_PRES}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(_migrar_cerrados_con_anio(cerrados), f, ensure_ascii=False, default=str)
+            json.dump(migrados, f, ensure_ascii=False, default=str)
         os.replace(tmp, RUTA_CERRADOS_PRES)
     except Exception:
         pass
@@ -513,10 +518,37 @@ def _cargar_cerrados_disco() -> dict[str, dict]:
         return {}
 
 
+def _cargar_cerrados_persistentes() -> dict[str, dict]:
+    """Carga cierres desde BD, fusiona con disco local y trae semanas guardadas en BD."""
+    bd_cerrados = _migrar_cerrados_con_anio(cargar_cerrados_bd() or {})
+    disco_cerrados = _cargar_cerrados_disco()
+    bd_presupuestos = _migrar_cerrados_con_anio(cargar_cierres_desde_presupuestos_bd("2026") or {})
+
+    # Orden de prioridad: presupuestos en BD -> disco local -> cierres explícitos en BD
+    fusion = {**bd_presupuestos, **disco_cerrados, **bd_cerrados}
+
+    if disco_cerrados and not bd_cerrados:
+        for k, v in disco_cerrados.items():
+            guardar_cerrado_bd(k, v)
+    if bd_cerrados and bd_cerrados != disco_cerrados:
+        _guardar_cerrados_disco(fusion)
+    return fusion
+
+
+def _persistir_cerrado_permanente(clave: str, paquete: dict) -> None:
+    cerrados = _migrar_cerrados_con_anio(st.session_state.setdefault("presupuestos_cerrados", {}))
+    cerrados[clave] = paquete
+    st.session_state["presupuestos_cerrados"] = cerrados
+    guardar_cerrado_bd(clave, paquete)
+    _guardar_cerrados_disco(cerrados)
+
+
 def _eliminar_cerrado_por_clave(clave: str) -> None:
-    cerrados = st.session_state.setdefault("presupuestos_cerrados", {})
+    cerrados = _migrar_cerrados_con_anio(st.session_state.setdefault("presupuestos_cerrados", {}))
     if clave in cerrados:
         del cerrados[clave]
+        st.session_state["presupuestos_cerrados"] = cerrados
+        eliminar_cerrado_bd(clave)
         _guardar_cerrados_disco(cerrados)
 
 
@@ -582,7 +614,7 @@ def _parsear_excel_orden_pedido(df_raw: pd.DataFrame, prov_defecto: str = "") ->
             prov = _normalizar_nombre_proveedor(vals_str[0] if len(vals_str) > 0 else "") or _normalizar_nombre_proveedor(prov_defecto)
             ins = vals_str[1] if len(vals_str) > 1 else ""
             und = (vals_str[2] if len(vals_str) > 2 and vals_str[2] else "") or "und"
-            cant = _parsear_cantidad_coma_excel(raw_vals[3] if len(raw_vals) > 3 else 0.0, 2)
+            cant = _parsear_cantidad_coma_excel(raw_vals[3] if len(vals_str) > 3 else 0.0, 2)
             obs = vals_str[4] if len(vals_str) > 4 else ""
 
         if not ins or ins.lower() in {"nan", "none", "total", "subtotal"}:
@@ -628,9 +660,9 @@ def _parsear_excel_migracion_fosso(df_raw: pd.DataFrame, def_sem="0", def_op="AC
             rub = "Insumos menores"
 
         um = (vals_str[3] if len(vals_str) > 3 and vals_str[3].lower() != "nan" else "") or "und"
-        cant = _parsear_cantidad_coma_excel(raw_vals[4] if len(raw_vals) > 4 else 0, 2)
-        prec = _parsear_cantidad_coma_excel(raw_vals[5] if len(raw_vals) > 5 else 0, 2)
-        total_raw = raw_vals[6] if len(raw_vals) > 6 else None
+        cant = _parsear_cantidad_coma_excel(raw_vals[4] if len(vals_str) > 4 else 0, 2)
+        prec = _parsear_cantidad_coma_excel(raw_vals[5] if len(vals_str) > 5 else 0, 2)
+        total_raw = raw_vals[6] if len(vals_str) > 6 else None
         fac, obs = _separar_factura_y_observacion(vals_str[7] if len(vals_str) > 7 else "")
         total_con_igv = (
             _parsear_cantidad_coma_excel(total_raw, 2)
@@ -1151,6 +1183,8 @@ def limpiar_caches_bd():
     get_presupuestos_cached.clear()
 
 
+MODULOS = ["Orden de pedido", "Presupuestos", "Cerrar presupuestos"]
+
 st.session_state.setdefault("entro_erp", False)
 st.session_state.setdefault("modulo_activo", "Orden de pedido")
 st.session_state.setdefault("nav_modulo_radio", "Orden de pedido")
@@ -1166,7 +1200,7 @@ st.session_state.setdefault("items_presupuesto", [])
 st.session_state.setdefault("cola_nuevos_presupuesto", [])
 st.session_state.setdefault("filas_calc_pres_actual", [])
 st.session_state.setdefault("historial_panel_vista_previa", [])
-st.session_state.setdefault("presupuestos_cerrados", _cargar_cerrados_disco())
+st.session_state.setdefault("presupuestos_cerrados", _cargar_cerrados_persistentes())
 st.session_state.setdefault("archivo_evidencias_erp", [])
 st.session_state.setdefault("evidencias_sesion_cache", {k: [] for k, _ in TIPOS_EVIDENCIA})
 st.session_state.setdefault("observaciones_presupuesto", "")
@@ -1182,8 +1216,6 @@ if not st.session_state.items_presupuesto:
     if borrador_prev and borrador_prev.get("filas"):
         st.session_state.items_presupuesto = borrador_prev["filas"]
 
-MODULOS = ["Orden de pedido", "Presupuestos", "Panel de Vista previa"]
-
 if st.session_state.get("_ir_modulo_pendiente") in MODULOS:
     destino = st.session_state["_ir_modulo_pendiente"]
     st.session_state["modulo_activo"] = destino
@@ -1197,15 +1229,48 @@ def _ir_a_modulo(nombre_modulo: str):
 
 
 if not st.session_state.entro_erp:
-    col_izq, col_cen, col_der = st.columns([1, 1.5, 1])
+    st.markdown(
+        """
+        <style>
+        [data-testid="stSidebar"] {display: none;}
+        .block-container {padding-top: 0 !important; padding-bottom: 0 !important; max-width: 100% !important;}
+        .fosso-wave-bg {
+            position: fixed; left: 0; top: 0; width: 46vw; height: 100vh; z-index: 0; pointer-events: none;
+        }
+        .fosso-hero-wrap {
+            position: relative; z-index: 1; min-height: 92vh;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            padding: 24px 16px;
+        }
+        .fosso-erp-sub {
+            color: #146C36; font-size: clamp(22px, 3vw, 38px); font-weight: 700;
+            letter-spacing: -0.3px; margin: 14px 0 28px 0; text-align: center;
+        }
+        div.stButton > button[kind="primary"] {
+            background-color: #C43B47 !important; border: none !important; color: #FFFFFF !important;
+            font-weight: 600 !important; padding: 12px 28px !important; border-radius: 6px !important;
+        }
+        </style>
+        <svg class="fosso-wave-bg" viewBox="0 0 600 900" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M0,0 L420,0 C310,140 360,290 220,450 C90,600 170,760 0,900 Z" fill="#0F4D26" opacity="0.92"/>
+            <path d="M0,0 L310,0 C210,170 270,330 130,520 C35,650 110,790 0,900 Z" fill="#5EA81E" opacity="0.88"/>
+            <path d="M0,0 L170,0 C110,200 155,370 60,560 C10,665 40,800 0,900 Z" fill="#A6D456" opacity="0.72"/>
+        </svg>
+        """,
+        unsafe_allow_html=True,
+    )
+    _, col_cen, _ = st.columns([1, 2.2, 1])
     with col_cen:
-        st.markdown("<br>", unsafe_allow_html=True)
+        st.markdown("<div class='fosso-hero-wrap'>", unsafe_allow_html=True)
         if LOGO_PATH:
-            st.image(LOGO_PATH, use_container_width=True)
-        st.markdown("<h1 style='text-align:center; color:#1B6B3A;'>FOSSO - ERP (Logística)</h1>", unsafe_allow_html=True)
-        if st.button("Ingresar al ERP", type="primary", use_container_width=True):
+            st.image(LOGO_PATH, width=420)
+        else:
+            st.markdown("<h1 style='color:#1B6B3A; text-align:center;'>FOSSO</h1>", unsafe_allow_html=True)
+        st.markdown("<div class='fosso-erp-sub'>Enterprise Resource Planning</div>", unsafe_allow_html=True)
+        if st.button("Ingresar al ERP", type="primary", use_container_width=True, key="btn_ingresar_erp_portada"):
             st.session_state.entro_erp = True
             st.rerun()
+        st.markdown("</div>", unsafe_allow_html=True)
     st.stop()
 
 
@@ -1232,6 +1297,7 @@ with st.sidebar:
             st.info("El sistema usa únicamente los 23 rubros oficiales.")
     if st.button("Refrescar datos", use_container_width=True):
         limpiar_caches_bd()
+        st.session_state["presupuestos_cerrados"] = _cargar_cerrados_persistentes()
         st.rerun()
 
 modulo = st.session_state.modulo_activo
@@ -1347,40 +1413,18 @@ if modulo == "Orden de pedido":
         sem_dl = semana_abastece or "0"
         anio_dl = str(fecha_pedido.year if fecha_pedido else 2026)
         xlsx_ord = _orden_desde_presupuesto_excel(
-            items_calc_ord,
-            centro_costo,
-            sem_dl,
-            fecha_ped=fecha_pedido,
-            obs_gral=observaciones,
-            anio=anio_dl,
-            logo_path=LOGO_PATH,
+            items_calc_ord, centro_costo, sem_dl, fecha_ped=fecha_pedido, obs_gral=observaciones, anio=anio_dl, logo_path=LOGO_PATH,
         )
         st.session_state["orden_xlsx_descarga"] = {
-            "bytes": xlsx_ord,
-            "nombre": f"OrdenPedido_{anio_dl}_{centro_costo}_Sem{sem_dl}.xlsx",
+            "bytes": xlsx_ord, "nombre": f"OrdenPedido_{anio_dl}_{centro_costo}_Sem{sem_dl}.xlsx",
         }
 
     ord_dl = st.session_state.get("orden_xlsx_descarga")
     if ord_dl:
-        st.download_button(
-            f"Descargar {ord_dl['nombre']}",
-            data=ord_dl["bytes"],
-            file_name=ord_dl["nombre"],
-            mime=EXCEL_MIME,
-            use_container_width=True,
-        )
+        st.download_button(f"Descargar {ord_dl['nombre']}", data=ord_dl["bytes"], file_name=ord_dl["nombre"], mime=EXCEL_MIME, use_container_width=True)
 
     if st.button("Guardar orden de pedido (y enlazar a Presupuesto)"):
-        items_save = [
-            {
-                "proveedor": x["PROVEEDOR"],
-                "insumo": x["INSUMO"],
-                "unidad": x["UNIDAD"],
-                "cantidad": x["CANTIDAD"],
-                "observaciones": x["OBSERVACIONES"],
-            }
-            for x in items_calc_ord
-        ]
+        items_save = [{"proveedor": x["PROVEEDOR"], "insumo": x["INSUMO"], "unidad": x["UNIDAD"], "cantidad": x["CANTIDAD"], "observaciones": x["OBSERVACIONES"]} for x in items_calc_ord]
         if not semana_abastece or not items_save:
             st.error("Ingresa SEM y al menos un insumo.")
         else:
@@ -1520,10 +1564,7 @@ elif modulo == "Presupuestos":
             df_pres_base = _preparar_df_con_check_eliminar(pd.DataFrame(filas_norm))
             rubros_ed_pres = _catalogo_rubros_combinado(rubros_actuales, df_pres_base)
             df_pres_edit = st.data_editor(
-                df_pres_base,
-                num_rows="dynamic",
-                use_container_width=True,
-                hide_index=True,
+                df_pres_base, num_rows="dynamic", use_container_width=True, hide_index=True,
                 column_config={
                     "Eliminar": st.column_config.CheckboxColumn("Eliminar", default=False),
                     "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_ed_pres, required=True),
@@ -1604,14 +1645,9 @@ elif modulo == "Presupuestos":
             ev_vouch = st.file_uploader("Voucher", type=tipos_up, accept_multiple_files=True, key="ev_voucher")
 
         mapa_ev = {"factura": ev_fac, "boleta": ev_bol, "detraccion": ev_det, "guia": ev_guia, "cotizacion": ev_cot, "voucher": ev_vouch}
-        ev_upload_actual = {
-            k: [{"nombre": u.name, "sha256": _hash_bytes(u.getvalue()), "bytes": u.getvalue()} for u in (v or [])]
-            for k, v in mapa_ev.items()
-        }
+        ev_upload_actual = {k: [{"nombre": u.name, "sha256": _hash_bytes(u.getvalue()), "bytes": u.getvalue()} for u in (v or [])] for k, v in mapa_ev.items()}
         if any(ev_upload_actual.values()):
-            st.session_state["evidencias_sesion_cache"] = _fusionar_evidencias_dicts(
-                st.session_state.get("evidencias_sesion_cache") or {}, ev_upload_actual
-            )
+            st.session_state["evidencias_sesion_cache"] = _fusionar_evidencias_dicts(st.session_state.get("evidencias_sesion_cache") or {}, ev_upload_actual)
             evidencias_dict = st.session_state["evidencias_sesion_cache"]
         else:
             evidencias_dict = {k: [] for k, _ in TIPOS_EVIDENCIA}
@@ -1639,11 +1675,7 @@ elif modulo == "Presupuestos":
                 excel_pres_bytes = _exportar_presupuesto_excel_formato_imagen2(df_exp_fosso, LOGO_PATH, filtro_sem=sem_ord_dl, filtro_op=op_ord_dl, filtro_prov=proveedor_p or "Todos", filtro_anio=anio_ord_dl)
                 orden_xlsx_bytes = _orden_desde_presupuesto_excel(filas_calc, op_ord_dl, sem_ord_dl, fecha_ped=fecha_pedido_p, obs_gral=obs_pres.strip(), anio=anio_ord_dl, logo_path=LOGO_PATH)
                 zip_bytes = _comprimir_evidencias_zip(evidencias_dict, excel_bytes=excel_pres_bytes, nombre_excel=f"Reporte_Presupuesto_{anio_ord_dl}_{op_ord_dl}_Sem{sem_ord_dl}.xlsx")
-                st.session_state["paquete_descargas_pres"] = {
-                    "anio": anio_ord_dl, "op": op_ord_dl, "sem": sem_ord_dl,
-                    "orden_xlsx": orden_xlsx_bytes, "excel_pres": excel_pres_bytes, "zip": zip_bytes,
-                    "n_evidencias": total_ev_adj,
-                }
+                st.session_state["paquete_descargas_pres"] = {"anio": anio_ord_dl, "op": op_ord_dl, "sem": sem_ord_dl, "orden_xlsx": orden_xlsx_bytes, "excel_pres": excel_pres_bytes, "zip": zip_bytes, "n_evidencias": total_ev_adj}
 
             paq_dl = st.session_state.get("paquete_descargas_pres")
             if paq_dl:
@@ -1652,7 +1684,7 @@ elif modulo == "Presupuestos":
                 d2.download_button("Descargar Presupuesto (.xlsx)", data=paq_dl["excel_pres"], file_name=f"Reporte_Presupuesto_{paq_dl['anio']}_{paq_dl['op']}_Sem{paq_dl['sem']}.xlsx", mime=EXCEL_MIME, use_container_width=True)
                 d3.download_button(f"Descargar Excel + Evidencias ({paq_dl.get('n_evidencias', 0)}) (.zip)", data=paq_dl["zip"], file_name=f"Presupuesto_Evidencias_{paq_dl['anio']}_{paq_dl['op']}_Sem{paq_dl['sem']}.zip", mime="application/zip", use_container_width=True)
 
-            if st.button("Enviar a Panel de Vista previa", type="primary", use_container_width=True):
+            if st.button("Enviar a Cerrar presupuestos", type="primary", use_container_width=True):
                 anio_lote = str(filas_calc[0].get("AÑO") or anio_pres_def or "2026").strip()
                 sem_lote = normalizar_semana(filas_calc[0].get("SEM")) or (semana_pres or "0")
                 op_lote = _normalizar_op_valor(filas_calc[0].get("OP"), centro_costo_p)
@@ -1666,8 +1698,8 @@ elif modulo == "Presupuestos":
                     del st.session_state[EDITOR_PANEL_KEY]
                 _limpiar_evidencias_sesion()
                 st.session_state["historial_panel_vista_previa"] = [{"lote": lote_nombre, "anio": anio_lote, "fecha": str(date.today()), "sem": sem_lote, "op": op_lote, "filas": df_envio.to_dict("records")}]
-                st.session_state.mensaje_sap = f"Enviado a Panel de Vista previa: {lote_nombre}"
-                _ir_a_modulo("Panel de Vista previa")
+                st.session_state.mensaje_sap = f"Enviado a Cerrar presupuestos: {lote_nombre}"
+                _ir_a_modulo("Cerrar presupuestos")
                 st.rerun()
 
     with tab_pres_guardados:
@@ -1680,8 +1712,8 @@ elif modulo == "Presupuestos":
         st.dataframe(pd.DataFrame(regs_guardados), use_container_width=True, hide_index=True)
 
 
-elif modulo == "Panel de Vista previa":
-    cerrados_dict = _migrar_cerrados_con_anio(st.session_state.setdefault("presupuestos_cerrados", {}))
+elif modulo == "Cerrar presupuestos":
+    cerrados_dict = _cargar_cerrados_persistentes()
     st.session_state["presupuestos_cerrados"] = cerrados_dict
     anios_opts = sorted(set(ANIOS_BASE + [str(v.get("anio") or "2026") for v in cerrados_dict.values()]))
     anio_sel = st.selectbox("Año cierre", anios_opts, index=anios_opts.index("2026") if "2026" in anios_opts else 0, key="vp_anio_sel")
@@ -1736,12 +1768,8 @@ elif modulo == "Panel de Vista previa":
             @st.fragment
             def _render_panel_activo_fragment():
                 df_panel_entrada = _preparar_df_con_check_eliminar(df_filt)
-
                 df_panel_edit = st.data_editor(
-                    df_panel_entrada,
-                    num_rows="dynamic",
-                    use_container_width=True,
-                    hide_index=True,
+                    df_panel_entrada, num_rows="dynamic", use_container_width=True, hide_index=True,
                     column_config={
                         "Eliminar": st.column_config.CheckboxColumn("Eliminar", default=False),
                         "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_catalogo_panel, required=True),
@@ -1764,15 +1792,6 @@ elif modulo == "Panel de Vista previa":
                 m2.metric("Costo sin IGV", _fmt_soles(sin_igv_panel))
                 m3.metric("IGV estimado", _fmt_soles(round(tot_panel - sin_igv_panel, 2)))
                 m4.metric("Total con IGV", _fmt_soles(tot_panel))
-
-                if not df_panel_activas.empty and "RUBRO" in df_panel_activas.columns and "TOTAL" in df_panel_activas.columns:
-                    res_rub = (
-                        df_panel_activas.assign(_T=pd.to_numeric(df_panel_activas["TOTAL"], errors="coerce").fillna(0.0))
-                        .groupby("RUBRO", as_index=False)["_T"].sum()
-                        .sort_values("_T", ascending=False)
-                    )
-                    res_rub["TOTAL"] = res_rub["_T"].map(_fmt_soles)
-                    st.dataframe(res_rub[["RUBRO", "TOTAL"]], use_container_width=True, hide_index=True)
 
                 c_del, c_sync, c_exp, c_save, c_cerrar = st.columns([1.2, 1.1, 1.3, 1.2, 1.2])
                 if c_del.button(f"Eliminar marcadas ({n_marcadas})", disabled=(n_marcadas == 0), use_container_width=True, key="btn_del_marcadas_panel"):
@@ -1806,18 +1825,23 @@ elif modulo == "Panel de Vista previa":
                         limpiar_caches_bd()
                         st.success(f"Guardadas {len(filas_rep)} filas en BD.")
                 if c_cerrar.button("Cerrar presupuesto", type="primary", use_container_width=True):
-                    cerrados_local = _migrar_cerrados_con_anio(st.session_state.setdefault("presupuestos_cerrados", {}))
                     df_cierre = df_panel_activas.drop(columns=["Eliminar"], errors="ignore").copy()
                     df_cierre["OP"] = df_cierre["OP"].apply(lambda x: _normalizar_op_valor(x, "ACP"))
                     df_cierre["SEM"] = df_cierre["SEM"].apply(lambda x: normalizar_semana(x) or "0")
                     for (op_g, sem_g), grp in df_cierre.groupby(["OP", "SEM"]):
                         clave_c = _clave_cerrado_anio(anio_sel, op_g, sem_g)
-                        cerrados_local[clave_c] = {"clave": f"{op_g} {sem_g}", "anio": str(anio_sel), "op": op_g, "sem": sem_g, "fecha_cierre": str(date.today()), "filas": grp.to_dict("records")}
+                        paquete_c = {
+                            "clave": f"{op_g} {sem_g}",
+                            "anio": str(anio_sel),
+                            "op": op_g,
+                            "sem": sem_g,
+                            "fecha_cierre": str(date.today()),
+                            "filas": grp.to_dict("records"),
+                        }
+                        _persistir_cerrado_permanente(clave_c, paquete_c)
                         filas_bd_grp = _df_a_filas_bd(grp, op_def=op_g, sem_def=sem_g, anio_def=str(anio_sel))
                         if filas_bd_grp:
                             guardar_presupuesto_filas(filas_bd_grp, anio_def=str(anio_sel))
-                    _guardar_cerrados_disco(cerrados_local)
-                    st.session_state["presupuestos_cerrados"] = cerrados_local
                     limpiar_caches_bd()
                     st.session_state.panel_importado_df = None
                     st.session_state.items_presupuesto = []
@@ -1842,15 +1866,8 @@ elif modulo == "Panel de Vista previa":
             else:
                 slug_c = _slug_clave(clave_sel)
                 rubros_cat_cierre = _catalogo_rubros_combinado(rubros_actuales, df_c_base)
-                estados_en_cierre = (
-                    [e.strip() for e in df_c_base.get("ESTADO PAGO", pd.Series(dtype=str)).dropna().astype(str).tolist() if e.strip()]
-                    if "ESTADO PAGO" in df_c_base.columns
-                    else []
-                )
-                est_c_opts = ["Todos"] + sorted(
-                    list(dict.fromkeys(list(ESTADOS_PAGO or ["Pendiente", "Cancelado"]) + estados_en_cierre)),
-                    key=lambda x: x.lower(),
-                )
+                estados_en_cierre = [e.strip() for e in df_c_base.get("ESTADO PAGO", pd.Series(dtype=str)).dropna().astype(str).tolist() if e.strip()] if "ESTADO PAGO" in df_c_base.columns else []
+                est_c_opts = ["Todos"] + sorted(list(dict.fromkeys(list(ESTADOS_PAGO or ["Pendiente", "Cancelado"]) + estados_en_cierre)), key=lambda x: x.lower())
 
                 cf1, cf2, cf3, cf4 = st.columns([1.5, 1.6, 1.3, 1.8])
                 provs_c = ["Todos"] + sorted([p for p in df_c_base.get("PROVEEDOR", pd.Series(dtype=str)).dropna().astype(str).unique().tolist() if p])
@@ -1877,10 +1894,7 @@ elif modulo == "Panel de Vista previa":
                 def _render_cierre_fragment():
                     df_c_entrada = _preparar_df_con_check_eliminar(df_c_filt)
                     df_c_edit = st.data_editor(
-                        df_c_entrada,
-                        num_rows="dynamic",
-                        use_container_width=True,
-                        hide_index=True,
+                        df_c_entrada, num_rows="dynamic", use_container_width=True, hide_index=True,
                         column_config={
                             "Eliminar": st.column_config.CheckboxColumn("Eliminar", default=False),
                             "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_cat_cierre, required=True),
@@ -1905,55 +1919,23 @@ elif modulo == "Panel de Vista previa":
                     cdel_btn, csave_btn = st.columns([1.2, 1.8])
                     if cdel_btn.button(f"Eliminar marcadas ({n_marc_c})", disabled=(n_marc_c == 0), use_container_width=True, key=f"btn_del_cierre_{slug_c}"):
                         df_sin_elim_c = df_c_activas.drop(columns=["Eliminar"], errors="ignore")
-                        if cf_prov == "Todos" and cf_rub == "Todos" and cf_est == "Todos" and not cf_txt:
-                            df_c_final = df_sin_elim_c
-                        else:
-                            mask_orig = pd.Series(True, index=df_c_base.index)
-                            if cf_prov != "Todos" and "PROVEEDOR" in df_c_base.columns:
-                                mask_orig &= df_c_base["PROVEEDOR"].astype(str) == cf_prov
-                            if cf_rub != "Todos" and "RUBRO" in df_c_base.columns:
-                                mask_orig &= df_c_base["RUBRO"].astype(str) == cf_rub
-                            if cf_est != "Todos" and "ESTADO PAGO" in df_c_base.columns:
-                                mask_orig &= df_c_base["ESTADO PAGO"].astype(str) == cf_est
-                            if cf_txt:
-                                mask_orig &= (
-                                    df_c_base.get("Insumo", pd.Series("", index=df_c_base.index)).astype(str).str.lower().str.contains(cf_txt, na=False)
-                                    | df_c_base.get("NÚMERO DE FACTURA", pd.Series("", index=df_c_base.index)).astype(str).str.lower().str.contains(cf_txt, na=False)
-                                )
-                            df_c_final = pd.concat([df_c_base[~mask_orig], df_sin_elim_c], ignore_index=True)
-
-                        cerrados_dict[clave_sel]["filas"] = df_c_final.to_dict("records")
-                        _guardar_cerrados_disco(cerrados_dict)
+                        paquete_upd = dict(paq_c)
+                        paquete_upd["filas"] = df_sin_elim_c.to_dict("records")
+                        _persistir_cerrado_permanente(clave_sel, paquete_upd)
                         if f"editor_cierre_{slug_c}" in st.session_state:
                             del st.session_state[f"editor_cierre_{slug_c}"]
                         st.rerun(scope="fragment")
 
                     if csave_btn.button("Guardar cambios en cierre", type="primary", use_container_width=True, key=f"btn_save_cierre_{slug_c}"):
                         df_sin_elim_c = df_c_activas.drop(columns=["Eliminar"], errors="ignore")
-                        if cf_prov == "Todos" and cf_rub == "Todos" and cf_est == "Todos" and not cf_txt:
-                            df_c_final = df_sin_elim_c
-                        else:
-                            mask_orig = pd.Series(True, index=df_c_base.index)
-                            if cf_prov != "Todos" and "PROVEEDOR" in df_c_base.columns:
-                                mask_orig &= df_c_base["PROVEEDOR"].astype(str) == cf_prov
-                            if cf_rub != "Todos" and "RUBRO" in df_c_base.columns:
-                                mask_orig &= df_c_base["RUBRO"].astype(str) == cf_rub
-                            if cf_est != "Todos" and "ESTADO PAGO" in df_c_base.columns:
-                                mask_orig &= df_c_base["ESTADO PAGO"].astype(str) == cf_est
-                            if cf_txt:
-                                mask_orig &= (
-                                    df_c_base.get("Insumo", pd.Series("", index=df_c_base.index)).astype(str).str.lower().str.contains(cf_txt, na=False)
-                                    | df_c_base.get("NÚMERO DE FACTURA", pd.Series("", index=df_c_base.index)).astype(str).str.lower().str.contains(cf_txt, na=False)
-                                )
-                            df_c_final = pd.concat([df_c_base[~mask_orig], df_sin_elim_c], ignore_index=True)
-
-                        cerrados_dict[clave_sel]["filas"] = df_c_final.to_dict("records")
-                        _guardar_cerrados_disco(cerrados_dict)
-                        filas_bd_c = _df_a_filas_bd(df_c_final, op_def=paq_c.get("op", "ACP"), sem_def=paq_c.get("sem", "0"), anio_def=str(anio_sel))
+                        paquete_upd = dict(paq_c)
+                        paquete_upd["filas"] = df_sin_elim_c.to_dict("records")
+                        _persistir_cerrado_permanente(clave_sel, paquete_upd)
+                        filas_bd_c = _df_a_filas_bd(df_sin_elim_c, op_def=paq_c.get("op", "ACP"), sem_def=paq_c.get("sem", "0"), anio_def=str(anio_sel))
                         if filas_bd_c:
                             guardar_presupuesto_filas(filas_bd_c, anio_def=str(anio_sel))
                             limpiar_caches_bd()
-                        st.success("Cambios guardados en el cierre archivado.")
+                        st.success("Cambios guardados de forma permanente en el cierre.")
                         st.rerun(scope="fragment")
 
                     zip_c = _obtener_zip_cierre(str(anio_sel), paq_c.get("op", "ACP"), paq_c.get("sem", "0"))
@@ -1971,12 +1953,3 @@ elif modulo == "Panel de Vista previa":
                         st.rerun()
 
                 _render_cierre_fragment()
-
-                zip_c_exp = _obtener_zip_cierre(str(anio_sel), paq_c.get("op", "ACP"), paq_c.get("sem", "0"))
-                with st.expander("Adjuntar evidencias adicionales a este cierre"):
-                    ev_extra = st.file_uploader("Subir archivos", type=["pdf", "png", "jpg", "jpeg", "xlsx", "xls"], accept_multiple_files=True, key=f"ev_post_{slug_c}")
-                    if ev_extra and st.button("Guardar evidencias en cierre", key=f"btn_ev_post_{slug_c}"):
-                        d_extra = {"factura": [{"nombre": u.name, "sha256": _hash_bytes(u.getvalue()), "bytes": u.getvalue()} for u in ev_extra]}
-                        _archivar_evidencias_en_memoria_erp(paq_c.get("sem", "0"), paq_c.get("op", "ACP"), "", "", d_extra, anio=str(anio_sel), evidencias_previas_zip=zip_c_exp)
-                        st.success("Evidencias archivadas en el cierre.")
-                        st.rerun()
