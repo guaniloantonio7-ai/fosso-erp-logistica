@@ -5,7 +5,6 @@ import io
 import json
 import os
 import re
-import zipfile
 from datetime import date
 import pandas as pd
 import openpyxl
@@ -181,11 +180,8 @@ TIPOS_EVIDENCIA = [
 EDITOR_PEDIDO_KEY = "editor_pedido_fijo"
 EDITOR_PRES_KEY = "editor_presupuesto_fluido"
 EDITOR_PANEL_KEY = "editor_panel_fusionado"
-CARPETA_EVIDENCIAS_LOCAL = "evidencias_erp"
 CARPETA_BORRADORES_LOCAL = "borradores_erp"
 RUTA_BORRADOR_PRES = os.path.join(CARPETA_BORRADORES_LOCAL, "borrador_presupuesto.json")
-CARPETA_CERRADOS_LOCAL = "cerrados_erp"
-RUTA_CERRADOS_PRES = os.path.join(CARPETA_CERRADOS_LOCAL, "presupuestos_cerrados.json")
 COLS_ORDEN_DESDE_PRES = ["PROVEEDOR", "INSUMO", "UNIDAD", "CANTIDAD", "OBSERVACIONES"]
 RUBROS_EXONERADOS_IGV = {"verduras", "frutas", "tuberculos", "tubérculos"}
 ANIOS_BASE = ["2025", "2026", "2027", "2028"]
@@ -369,47 +365,6 @@ def _construir_resumen_evidencias(evidencias_dict: dict) -> str:
     return " | ".join(partes) if partes else "Sin evidencias adjuntas"
 
 
-def _extraer_archivos_desde_zip(zip_bytes: bytes) -> dict[str, list[dict]]:
-    resultado = {k: [] for k, _ in TIPOS_EVIDENCIA}
-    if not zip_bytes:
-        return resultado
-    mapa_carpeta = {etiqueta.replace("/", "_").replace(" ", "_").lower(): clave for clave, etiqueta in TIPOS_EVIDENCIA}
-    try:
-        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
-            for info in zf.infolist():
-                if info.is_dir():
-                    continue
-                partes = info.filename.split("/")
-                if len(partes) >= 3 and partes[0] == "evidencias":
-                    clave = mapa_carpeta.get(partes[1].lower(), "factura")
-                    raw = zf.read(info.filename)
-                    resultado[clave].append({"nombre": os.path.basename(info.filename), "sha256": _hash_bytes(raw), "bytes": raw})
-    except Exception:
-        pass
-    return resultado
-
-
-def _comprimir_evidencias_zip(evidencias_dict: dict, excel_bytes: bytes | None = None, nombre_excel: str = "Presupuesto.xlsx") -> bytes:
-    buf = io.BytesIO()
-    vistos = set()
-    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        if excel_bytes:
-            zf.writestr(nombre_excel, excel_bytes)
-        for clave, etiqueta in TIPOS_EVIDENCIA:
-            carpeta = etiqueta.replace("/", "_").replace(" ", "_")
-            for arch in evidencias_dict.get(clave) or []:
-                raw = arch.get("bytes")
-                if not raw:
-                    continue
-                h = arch.get("sha256") or _hash_bytes(raw)
-                if h in vistos:
-                    continue
-                vistos.add(h)
-                nombre_seguro = os.path.basename(arch.get("nombre") or f"{clave}_adjunto")
-                zf.writestr(f"evidencias/{carpeta}/{nombre_seguro}", raw)
-    return buf.getvalue()
-
-
 def _fusionar_evidencias_dicts(*dicts: dict) -> dict[str, list[dict]]:
     out = {k: [] for k, _ in TIPOS_EVIDENCIA}
     vistos_por_clave = {k: set() for k, _ in TIPOS_EVIDENCIA}
@@ -429,83 +384,34 @@ def _fusionar_evidencias_dicts(*dicts: dict) -> dict[str, list[dict]]:
     return out
 
 
-def _archivar_evidencias_en_memoria_erp(
-    semana: str,
-    centro_costo: str,
+def _registrar_evidencias_meta_en_sesion(
+    anio: str,
+    op: str,
+    sem: str,
     proveedor: str,
     numero_factura: str,
     evidencias_dict: dict,
     observaciones: str = "",
-    anio: str = "2026",
-    evidencias_previas_zip: bytes | None = None,
-) -> dict | None:
-    prev = _extraer_archivos_desde_zip(evidencias_previas_zip) if evidencias_previas_zip else {}
-    ev_combinada = _fusionar_evidencias_dicts(prev, evidencias_dict)
-    total_archivos = sum(len(v) for v in ev_combinada.values())
-    bytes_originales = sum(len(a["bytes"]) for v in ev_combinada.values() for a in v)
-    if total_archivos == 0:
-        return None
-
-    zip_bytes = _comprimir_evidencias_zip(ev_combinada)
-    zip_hash = _hash_bytes(zip_bytes)
-    anio_limpio = str(anio or "2026").strip()
-    sem_limpio = normalizar_semana(semana) or "0"
-    op_limpio = _normalizar_op_valor(centro_costo, "ACP")
-
-    ruta_local = None
-    try:
-        os.makedirs(CARPETA_EVIDENCIAS_LOCAL, exist_ok=True)
-        nombre_archivo = f"{anio_limpio}_SEM{sem_limpio}_{op_limpio}_{zip_hash}.zip"
-        ruta_cand = os.path.join(CARPETA_EVIDENCIAS_LOCAL, nombre_archivo)
-        with open(ruta_cand, "wb") as f:
-            f.write(zip_bytes)
-        ruta_local = ruta_cand
-    except Exception:
-        ruta_local = None
-
-    registro = {
-        "id_paquete": zip_hash,
-        "anio": anio_limpio,
-        "semana": sem_limpio,
-        "centro_costo": op_limpio,
+) -> dict:
+    total_archivos = sum(len(v) for v in (evidencias_dict or {}).values())
+    meta = {
+        "anio": str(anio or "2026").strip(),
+        "op": _normalizar_op_valor(op, "ACP"),
+        "sem": normalizar_semana(sem) or "0",
         "proveedor": _normalizar_nombre_proveedor(proveedor) or "VARIOS",
         "numero_factura": numero_factura or "",
-        "fecha_archivo": str(date.today()),
+        "fecha_registro": str(date.today()),
         "observaciones": observaciones or "",
-        "resumen": _construir_resumen_evidencias(ev_combinada),
+        "resumen": _construir_resumen_evidencias(evidencias_dict or {}),
         "cantidad_archivos": total_archivos,
-        "kb_originales": round(bytes_originales / 1024, 1),
-        "kb_comprimidos": round(len(zip_bytes) / 1024, 1),
-        "zip_bytes": zip_bytes,
-        "ruta_local": ruta_local,
+        "archivos": [
+            {"tipo": k, "nombre": a.get("nombre", ""), "sha256": a.get("sha256", "")}
+            for k, _ in TIPOS_EVIDENCIA
+            for a in (evidencias_dict or {}).get(k) or []
+        ],
     }
-
-    archivo_erp = st.session_state.setdefault("archivo_evidencias_erp", [])
-    archivo_erp = [
-        x for x in archivo_erp
-        if not (
-            str(x.get("anio") or "2026") == anio_limpio
-            and str(x.get("centro_costo") or "") == op_limpio
-            and str(x.get("semana") or "") == sem_limpio
-        )
-    ]
-    archivo_erp.append(registro)
-    st.session_state["archivo_evidencias_erp"] = archivo_erp
-    return registro
-
-
-def _obtener_zip_cierre(anio: str, op: str, sem: str) -> bytes | None:
-    anio_l = str(anio or "2026").strip()
-    op_l = _normalizar_op_valor(op, "ACP")
-    sem_l = normalizar_semana(sem) or "0"
-    for p in reversed(st.session_state.get("archivo_evidencias_erp") or []):
-        if (
-            str(p.get("anio") or "2026") == anio_l
-            and _normalizar_op_valor(p.get("centro_costo"), "ACP") == op_l
-            and (normalizar_semana(p.get("semana")) or "0") == sem_l
-        ):
-            return p.get("zip_bytes")
-    return None
+    st.session_state["ultima_evidencia_meta"] = meta
+    return meta
 
 
 def _slug_clave(clave: str) -> str:
@@ -532,7 +438,6 @@ def _migrar_cerrados_con_anio(cerrados: dict[str, dict]) -> dict[str, dict]:
         item["op"] = op
         item["sem"] = sem
         item["clave"] = f"{op} {sem}"
-        item.setdefault("evidencia_ids", [])
         item.setdefault("evidencias_resumen", "")
         out[clave_nueva] = item
     return out
@@ -586,50 +491,76 @@ def _borrar_borrador_presupuesto_disco() -> None:
         pass
 
 
-def _guardar_cerrados_disco(cerrados: dict[str, dict]) -> None:
-    migrados = _migrar_cerrados_con_anio(cerrados)
-    try:
-        os.makedirs(CARPETA_CERRADOS_LOCAL, exist_ok=True)
-        tmp = f"{RUTA_CERRADOS_PRES}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(migrados, f, ensure_ascii=False, default=str)
-        os.replace(tmp, RUTA_CERRADOS_PRES)
-    except Exception:
-        pass
-
-
-def _cargar_cerrados_disco() -> dict[str, dict]:
-    if not os.path.exists(RUTA_CERRADOS_PRES):
-        return {}
-    try:
-        with open(RUTA_CERRADOS_PRES, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return _migrar_cerrados_con_anio(data) if isinstance(data, dict) else {}
-    except Exception:
-        return {}
-
-
-def _cargar_cerrados_persistentes() -> dict[str, dict]:
+def _cargar_cerrados_permanentes() -> dict[str, dict]:
+    """Lee únicamente desde la BD persistente (Supabase/PostgreSQL vía db.py)."""
     bd_cerrados = _migrar_cerrados_con_anio(cargar_cerrados_bd() or {})
-    disco_cerrados = _cargar_cerrados_disco()
     bd_presupuestos = _migrar_cerrados_con_anio(cargar_cierres_desde_presupuestos_bd("2026") or {})
-
-    fusion = {**bd_presupuestos, **disco_cerrados, **bd_cerrados}
-
-    if disco_cerrados and not bd_cerrados:
-        for k, v in disco_cerrados.items():
-            guardar_cerrado_bd(k, v)
-    if bd_cerrados and bd_cerrados != disco_cerrados:
-        _guardar_cerrados_disco(fusion)
-    return fusion
+    return {**bd_presupuestos, **bd_cerrados}
 
 
-def _persistir_cerrado_permanente(clave: str, paquete: dict) -> None:
-    cerrados = _migrar_cerrados_con_anio(st.session_state.setdefault("presupuestos_cerrados", {}))
-    cerrados[clave] = paquete
-    st.session_state["presupuestos_cerrados"] = cerrados
-    guardar_cerrado_bd(clave, paquete)
-    _guardar_cerrados_disco(cerrados)
+def _guardar_cerrado_en_bd_seguro(clave: str, paquete: dict) -> tuple[bool, str]:
+    """Intenta guardar el cierre en BD verificando firma si es necesario."""
+    if not callable(guardar_cerrado_bd):
+        return False, "guardar_cerrado_bd no está disponible en db.py."
+    try:
+        sig = inspect.signature(guardar_cerrado_bd)
+        params = [p for p in sig.parameters.values() if p.kind != inspect.Parameter.VAR_KEYWORD]
+        if len(params) >= 2:
+            res = guardar_cerrado_bd(clave, paquete)
+        else:
+            res = guardar_cerrado_bd(paquete)
+        if res is False:
+            return False, "La BD rechazó el guardado del cierre."
+        return True, ""
+    except TypeError:
+        try:
+            res = guardar_cerrado_bd(paquete)
+            if res is False:
+                return False, "La BD rechazó el guardado del cierre."
+            return True, ""
+        except Exception as e:
+            return False, str(e)
+    except Exception as e:
+        return False, str(e)
+
+
+def _persistir_cerrado_permanente(clave: str, paquete: dict) -> tuple[bool, str]:
+    ok_cierre, err_cierre = _guardar_cerrado_en_bd_seguro(clave, paquete)
+    filas = paquete.get("filas") or []
+    anio_def = str(paquete.get("anio") or "2026")
+    filas_bd = _df_a_filas_bd(
+        pd.DataFrame(filas),
+        op_def=paquete.get("op", "ACP"),
+        sem_def=paquete.get("sem", "0"),
+        anio_def=anio_def,
+    )
+    ok_filas = True
+    err_filas = ""
+    if filas_bd and callable(guardar_presupuesto_filas):
+        try:
+            res_f = guardar_presupuesto_filas(filas_bd, anio_def=anio_def)
+            if res_f is False:
+                ok_filas = False
+                err_filas = "No se pudieron guardar las filas del presupuesto en BD."
+        except TypeError:
+            try:
+                res_f = guardar_presupuesto_filas(filas_bd)
+                if res_f is False:
+                    ok_filas = False
+                    err_filas = "No se pudieron guardar las filas del presupuesto en BD."
+            except Exception as e:
+                ok_filas = False
+                err_filas = str(e)
+        except Exception as e:
+            ok_filas = False
+            err_filas = str(e)
+
+    if ok_cierre or ok_filas:
+        cerrados = _migrar_cerrados_con_anio(st.session_state.setdefault("presupuestos_cerrados", {}))
+        cerrados[clave] = paquete
+        st.session_state["presupuestos_cerrados"] = cerrados
+        return True, ""
+    return False, err_cierre or err_filas or "Error desconocido al guardar en BD."
 
 
 def _eliminar_cerrado_por_clave(clave: str) -> None:
@@ -637,8 +568,10 @@ def _eliminar_cerrado_por_clave(clave: str) -> None:
     if clave in cerrados:
         del cerrados[clave]
         st.session_state["presupuestos_cerrados"] = cerrados
+    try:
         eliminar_cerrado_bd(clave)
-        _guardar_cerrados_disco(cerrados)
+    except Exception:
+        pass
 
 
 def _deduplicar_df_panel(df: pd.DataFrame) -> pd.DataFrame:
@@ -1322,8 +1255,7 @@ st.session_state.setdefault("items_presupuesto", [])
 st.session_state.setdefault("cola_nuevos_presupuesto", [])
 st.session_state.setdefault("filas_calc_pres_actual", [])
 st.session_state.setdefault("historial_panel_vista_previa", [])
-st.session_state.setdefault("presupuestos_cerrados", _cargar_cerrados_persistentes())
-st.session_state.setdefault("archivo_evidencias_erp", [])
+st.session_state.setdefault("presupuestos_cerrados", _cargar_cerrados_permanentes())
 st.session_state.setdefault("evidencias_sesion_cache", {k: [] for k, _ in TIPOS_EVIDENCIA})
 st.session_state.setdefault("observaciones_presupuesto", "")
 st.session_state.setdefault("panel_importado_df", None)
@@ -1594,7 +1526,7 @@ with st.sidebar:
             st.info("El sistema usa únicamente los 23 rubros oficiales.")
     if st.button("Refrescar datos", use_container_width=True):
         limpiar_caches_bd()
-        st.session_state["presupuestos_cerrados"] = _cargar_cerrados_persistentes()
+        st.session_state["presupuestos_cerrados"] = _cargar_cerrados_permanentes()
         st.rerun()
 
 modulo = st.session_state.modulo_activo
@@ -1741,7 +1673,7 @@ elif modulo == "Presupuestos":
         borrador_info = _cargar_borrador_presupuesto_disco()
         if borrador_info and borrador_info.get("filas"):
             b_col1, b_col2 = st.columns([4.2, 1.2])
-            b_col1.caption(f"Autoguardado activo en disco: {len(borrador_info['filas'])} fila(s) · último respaldo {borrador_info.get('actualizado', '')}.")
+            b_col1.caption(f"Borrador temporal en sesión/disco: {len(borrador_info['filas'])} fila(s) · último respaldo {borrador_info.get('actualizado', '')}.")
             if b_col2.button("Descartar borrador", use_container_width=True, key="btn_descartar_borrador_pres"):
                 _borrar_borrador_presupuesto_disco()
                 st.session_state.items_presupuesto = []
@@ -1781,7 +1713,8 @@ elif modulo == "Presupuestos":
                             st.session_state.proveedores_creados_sesion.append(pn)
                     st.session_state.items_presupuesto = filas_imp
                     st.session_state.cola_nuevos_presupuesto = []
-                    st.session_state.pop("paquete_descargas_pres", None)
+                    st.session_state.pop("orden_pres_xlsx_descarga", None)
+                    st.session_state.pop("reporte_pres_xlsx_descarga", None)
                     if EDITOR_PRES_KEY in st.session_state:
                         del st.session_state[EDITOR_PRES_KEY]
                     if len(filas_imp) <= 500:
@@ -1849,7 +1782,8 @@ elif modulo == "Presupuestos":
                 st.session_state.cola_nuevos_presupuesto = []
                 st.session_state.aviso_importacion_pres = ""
                 st.session_state["filas_calc_pres_actual"] = []
-                st.session_state.pop("paquete_descargas_pres", None)
+                st.session_state.pop("orden_pres_xlsx_descarga", None)
+                st.session_state.pop("reporte_pres_xlsx_descarga", None)
                 _limpiar_evidencias_sesion()
                 if EDITOR_PRES_KEY in st.session_state:
                     del st.session_state[EDITOR_PRES_KEY]
@@ -1887,7 +1821,8 @@ elif modulo == "Presupuestos":
                     _guardar_borrador_presupuesto_disco(nuevas_filas, {"anio": anio_pres_def, "sem": semana_pres or "0", "op": centro_costo_p})
                 else:
                     _borrar_borrador_presupuesto_disco()
-                st.session_state.pop("paquete_descargas_pres", None)
+                st.session_state.pop("orden_pres_xlsx_descarga", None)
+                st.session_state.pop("reporte_pres_xlsx_descarga", None)
                 if EDITOR_PRES_KEY in st.session_state:
                     del st.session_state[EDITOR_PRES_KEY]
                 st.rerun()
@@ -1928,7 +1863,7 @@ elif modulo == "Presupuestos":
         filas_calc = st.session_state.get("filas_calc_pres_actual") or []
 
         st.divider()
-        st.subheader("5. Documentación de pedido")
+        st.subheader("5. Documentación de pedido (registrada en el ERP)")
         e1, e2, e3 = st.columns(3)
         tipos_up = ["pdf", "png", "jpg", "jpeg", "xlsx", "xls"]
         with e1:
@@ -1967,28 +1902,31 @@ elif modulo == "Presupuestos":
             sem_ord_dl = normalizar_semana(filas_calc[0].get("SEM")) or (semana_pres or "0")
             op_ord_dl = _normalizar_op_valor(filas_calc[0].get("OP"), centro_costo_p)
 
-            if st.button("Generar archivos para descargar (Orden / Excel / ZIP)", use_container_width=True):
+            col_dl1, col_dl2 = st.columns(2)
+            if col_dl1.button("Generar Orden (.xlsx)", use_container_width=True):
+                orden_xlsx_bytes = _orden_desde_presupuesto_excel(filas_calc, op_ord_dl, sem_ord_dl, fecha_ped=fecha_pedido_p, obs_gral=obs_pres.strip(), anio=anio_ord_dl, logo_path=LOGO_PATH)
+                st.session_state["orden_pres_xlsx_descarga"] = {"bytes": orden_xlsx_bytes, "nombre": f"OrdenPedido_{anio_ord_dl}_{op_ord_dl}_Sem{sem_ord_dl}.xlsx"}
+            if col_dl2.button("Generar Presupuesto (.xlsx)", use_container_width=True):
                 df_exp_fosso = _filas_presupuesto_a_df_panel(filas_calc, lote_id=f"{anio_ord_dl} {op_ord_dl} {sem_ord_dl}", anio_def=anio_ord_dl, evidencias_resumen=resumen_ev_actual)
                 excel_pres_bytes = _exportar_presupuesto_excel_formato_imagen2(df_exp_fosso, LOGO_PATH, filtro_sem=sem_ord_dl, filtro_op=op_ord_dl, filtro_prov=proveedor_p or "Todos", filtro_anio=anio_ord_dl)
-                orden_xlsx_bytes = _orden_desde_presupuesto_excel(filas_calc, op_ord_dl, sem_ord_dl, fecha_ped=fecha_pedido_p, obs_gral=obs_pres.strip(), anio=anio_ord_dl, logo_path=LOGO_PATH)
-                zip_bytes = _comprimir_evidencias_zip(evidencias_dict, excel_bytes=excel_pres_bytes, nombre_excel=f"Reporte_Presupuesto_{anio_ord_dl}_{op_ord_dl}_Sem{sem_ord_dl}.xlsx")
-                st.session_state["paquete_descargas_pres"] = {"anio": anio_ord_dl, "op": op_ord_dl, "sem": sem_ord_dl, "orden_xlsx": orden_xlsx_bytes, "excel_pres": excel_pres_bytes, "zip": zip_bytes, "n_evidencias": total_ev_adj}
+                st.session_state["reporte_pres_xlsx_descarga"] = {"bytes": excel_pres_bytes, "nombre": f"Reporte_Presupuesto_{anio_ord_dl}_{op_ord_dl}_Sem{sem_ord_dl}.xlsx"}
 
-            paq_dl = st.session_state.get("paquete_descargas_pres")
-            if paq_dl:
-                d1, d2, d3 = st.columns(3)
-                d1.download_button("Descargar Orden (.xlsx)", data=paq_dl["orden_xlsx"], file_name=f"OrdenPedido_{paq_dl['anio']}_{paq_dl['op']}_Sem{paq_dl['sem']}.xlsx", mime=EXCEL_MIME, use_container_width=True)
-                d2.download_button("Descargar Presupuesto (.xlsx)", data=paq_dl["excel_pres"], file_name=f"Reporte_Presupuesto_{paq_dl['anio']}_{paq_dl['op']}_Sem{paq_dl['sem']}.xlsx", mime=EXCEL_MIME, use_container_width=True)
-                d3.download_button(f"Descargar Excel + Evidencias ({paq_dl.get('n_evidencias', 0)}) (.zip)", data=paq_dl["zip"], file_name=f"Presupuesto_Evidencias_{paq_dl['anio']}_{paq_dl['op']}_Sem{paq_dl['sem']}.zip", mime="application/zip", use_container_width=True)
+            ord_p_dl = st.session_state.get("orden_pres_xlsx_descarga")
+            rep_p_dl = st.session_state.get("reporte_pres_xlsx_descarga")
+            if ord_p_dl or rep_p_dl:
+                d1, d2 = st.columns(2)
+                if ord_p_dl:
+                    d1.download_button(f"Descargar {ord_p_dl['nombre']}", data=ord_p_dl["bytes"], file_name=ord_p_dl["nombre"], mime=EXCEL_MIME, use_container_width=True)
+                if rep_p_dl:
+                    d2.download_button(f"Descargar {rep_p_dl['nombre']}", data=rep_p_dl["bytes"], file_name=rep_p_dl["nombre"], mime=EXCEL_MIME, use_container_width=True)
 
             if st.button("Enviar a Cerrar presupuestos", type="primary", use_container_width=True):
                 anio_lote = str(filas_calc[0].get("AÑO") or anio_pres_def or "2026").strip()
                 sem_lote = normalizar_semana(filas_calc[0].get("SEM")) or (semana_pres or "0")
                 op_lote = _normalizar_op_valor(filas_calc[0].get("OP"), centro_costo_p)
                 lote_nombre = f"{anio_lote} · {op_lote} {sem_lote}"
-                zip_prev = _obtener_zip_cierre(anio_lote, op_lote, sem_lote)
-                paquete_ev = _archivar_evidencias_en_memoria_erp(sem_lote, op_lote, proveedor_p, numero_factura, evidencias_dict, obs_pres.strip(), anio=anio_lote, evidencias_previas_zip=zip_prev)
-                resumen_ev_panel = paquete_ev["resumen"] if paquete_ev else "Sin evidencias adjuntas"
+                meta_ev = _registrar_evidencias_meta_en_sesion(anio_lote, op_lote, sem_lote, proveedor_p, numero_factura, evidencias_dict, obs_pres.strip())
+                resumen_ev_panel = meta_ev["resumen"] if meta_ev["cantidad_archivos"] > 0 else "Sin evidencias adjuntas"
                 df_envio = _deduplicar_df_panel(_filas_presupuesto_a_df_panel(filas_calc, lote_id=lote_nombre, anio_def=anio_lote, evidencias_resumen=resumen_ev_panel))
                 st.session_state.panel_importado_df = df_envio
                 if EDITOR_PANEL_KEY in st.session_state:
@@ -2010,7 +1948,7 @@ elif modulo == "Presupuestos":
 
 
 elif modulo == "Cerrar presupuestos":
-    cerrados_dict = _cargar_cerrados_persistentes()
+    cerrados_dict = _cargar_cerrados_permanentes()
     st.session_state["presupuestos_cerrados"] = cerrados_dict
     anios_opts = sorted(set(ANIOS_BASE + [str(v.get("anio") or "2026") for v in cerrados_dict.values()]))
     anio_sel = st.selectbox("Año cierre", anios_opts, index=anios_opts.index("2026") if "2026" in anios_opts else 0, key="vp_anio_sel")
@@ -2125,27 +2063,41 @@ elif modulo == "Cerrar presupuestos":
                     df_cierre = df_panel_activas.drop(columns=["Eliminar"], errors="ignore").copy()
                     df_cierre["OP"] = df_cierre["OP"].apply(lambda x: _normalizar_op_valor(x, "ACP"))
                     df_cierre["SEM"] = df_cierre["SEM"].apply(lambda x: normalizar_semana(x) or "0")
+                    errores_cierre = []
+                    meta_ev_prev = st.session_state.get("ultima_evidencia_meta") or {}
                     for (op_g, sem_g), grp in df_cierre.groupby(["OP", "SEM"]):
                         clave_c = _clave_cerrado_anio(anio_sel, op_g, sem_g)
+                        resumen_ev = (
+                            meta_ev_prev.get("resumen", "")
+                            if (
+                                str(meta_ev_prev.get("anio") or "") == str(anio_sel)
+                                and str(meta_ev_prev.get("op") or "") == str(op_g)
+                                and str(meta_ev_prev.get("sem") or "") == str(sem_g)
+                            )
+                            else ""
+                        )
                         paquete_c = {
                             "clave": f"{op_g} {sem_g}",
                             "anio": str(anio_sel),
                             "op": op_g,
                             "sem": sem_g,
                             "fecha_cierre": str(date.today()),
+                            "evidencias_resumen": resumen_ev,
                             "filas": grp.to_dict("records"),
                         }
-                        _persistir_cerrado_permanente(clave_c, paquete_c)
-                        filas_bd_grp = _df_a_filas_bd(grp, op_def=op_g, sem_def=sem_g, anio_def=str(anio_sel))
-                        if filas_bd_grp:
-                            guardar_presupuesto_filas(filas_bd_grp, anio_def=str(anio_sel))
-                    limpiar_caches_bd()
-                    st.session_state.panel_importado_df = None
-                    st.session_state.items_presupuesto = []
-                    st.session_state["filas_calc_pres_actual"] = []
-                    _limpiar_evidencias_sesion()
-                    _borrar_borrador_presupuesto_disco()
-                    st.rerun()
+                        ok_p, err_p = _persistir_cerrado_permanente(clave_c, paquete_c)
+                        if not ok_p:
+                            errores_cierre.append(f"{clave_c}: {err_p}")
+                    if errores_cierre:
+                        st.error("No se pudo guardar en BD permanente: " + " | ".join(errores_cierre))
+                    else:
+                        limpiar_caches_bd()
+                        st.session_state.panel_importado_df = None
+                        st.session_state.items_presupuesto = []
+                        st.session_state["filas_calc_pres_actual"] = []
+                        _limpiar_evidencias_sesion()
+                        _borrar_borrador_presupuesto_disco()
+                        st.rerun()
 
             _render_panel_activo_fragment()
 
@@ -2157,6 +2109,8 @@ elif modulo == "Cerrar presupuestos":
             claves_arch = sorted(cerrados_anio.keys())
             clave_sel = st.selectbox("Semana cerrada", claves_arch, key=f"arch_sel_{anio_sel}")
             paq_c = cerrados_anio[clave_sel]
+            if paq_c.get("evidencias_resumen"):
+                st.caption(f"Evidencias registradas: {paq_c['evidencias_resumen']}")
             df_c_base = pd.DataFrame(paq_c.get("filas") or [])
             if df_c_base.empty:
                 st.info("Este cierre no tiene filas.")
@@ -2218,34 +2172,34 @@ elif modulo == "Cerrar presupuestos":
                         df_sin_elim_c = df_c_activas.drop(columns=["Eliminar"], errors="ignore")
                         paquete_upd = dict(paq_c)
                         paquete_upd["filas"] = df_sin_elim_c.to_dict("records")
-                        _persistir_cerrado_permanente(clave_sel, paquete_upd)
-                        if f"editor_cierre_{slug_c}" in st.session_state:
-                            del st.session_state[f"editor_cierre_{slug_c}"]
-                        st.rerun(scope="fragment")
+                        ok_u, err_u = _persistir_cerrado_permanente(clave_sel, paquete_upd)
+                        if not ok_u:
+                            st.error(f"No se pudo actualizar el cierre en BD: {err_u}")
+                        else:
+                            if f"editor_cierre_{slug_c}" in st.session_state:
+                                del st.session_state[f"editor_cierre_{slug_c}"]
+                            st.rerun(scope="fragment")
 
                     if csave_btn.button("Guardar cambios en cierre", type="primary", use_container_width=True, key=f"btn_save_cierre_{slug_c}"):
                         df_sin_elim_c = df_c_activas.drop(columns=["Eliminar"], errors="ignore")
                         paquete_upd = dict(paq_c)
                         paquete_upd["filas"] = df_sin_elim_c.to_dict("records")
-                        _persistir_cerrado_permanente(clave_sel, paquete_upd)
-                        filas_bd_c = _df_a_filas_bd(df_sin_elim_c, op_def=paq_c.get("op", "ACP"), sem_def=paq_c.get("sem", "0"), anio_def=str(anio_sel))
-                        if filas_bd_c:
-                            guardar_presupuesto_filas(filas_bd_c, anio_def=str(anio_sel))
+                        ok_u, err_u = _persistir_cerrado_permanente(clave_sel, paquete_upd)
+                        if not ok_u:
+                            st.error(f"No se pudo guardar en BD: {err_u}")
+                        else:
                             limpiar_caches_bd()
-                        st.success("Cambios guardados de forma permanente en el cierre.")
-                        st.rerun(scope="fragment")
+                            st.success("Cambios guardados de forma permanente en la BD.")
+                            st.rerun(scope="fragment")
 
-                    zip_c = _obtener_zip_cierre(str(anio_sel), paq_c.get("op", "ACP"), paq_c.get("sem", "0"))
                     excel_c = _excel_cerrado_cached(
                         _firma_df_export(df_c_activas, f"{clave_sel}|{cf_prov}|{cf_rub}|{cf_est}"),
                         df_c_activas.drop(columns=["Eliminar"], errors="ignore").to_json(orient="records", force_ascii=False),
                         LOGO_PATH, paq_c.get("sem", "0"), paq_c.get("op", "ACP"), cf_prov, cf_rub, str(anio_sel),
                     )
-                    ca1, ca2, ca3 = st.columns(3)
+                    ca1, ca2 = st.columns(2)
                     ca1.download_button("Descargar Excel cierre (.xlsx)", data=excel_c, file_name=f"Cierre_{anio_sel}_{paq_c.get('op')}_Sem{paq_c.get('sem')}.xlsx", mime=EXCEL_MIME, use_container_width=True)
-                    if zip_c:
-                        ca2.download_button("Descargar evidencias (.zip)", data=zip_c, file_name=f"Evidencias_{anio_sel}_{paq_c.get('op')}_Sem{paq_c.get('sem')}.zip", mime="application/zip", use_container_width=True)
-                    if ca3.button("Eliminar semana cerrada", key=f"del_c_{slug_c}", use_container_width=True):
+                    if ca2.button("Eliminar semana cerrada", key=f"del_c_{slug_c}", use_container_width=True):
                         _eliminar_cerrado_por_clave(clave_sel)
                         st.rerun()
 
