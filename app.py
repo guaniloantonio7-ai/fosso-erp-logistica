@@ -1344,33 +1344,46 @@ if not st.session_state.entro_erp:
         [data-testid="stHeader"],
         [data-testid="stToolbar"],
         [data-testid="stDecoration"],
+        [data-testid="stStatusWidget"],
         #MainMenu,
         footer {
             display: none !important;
         }
-        html, body, .stApp, .main, .block-container {
+        html, body, #root, .stApp, [data-testid="stAppViewContainer"], .main, .block-container {
             padding: 0 !important;
             margin: 0 !important;
             max-width: 100% !important;
             width: 100vw !important;
-            height: 100vh !important;
+            height: 100dvh !important;
+            min-height: 100dvh !important;
             overflow: hidden !important;
             background: #FFFFFF !important;
         }
-        iframe[title="streamlit_components.v1.components.html"],
-        div[data-testid="stHtml"] iframe,
-        div.stCustomComponentV1 > iframe {
+        div[data-testid="stHtml"],
+        div.stCustomComponentV1,
+        div[data-testid="stElementContainer"]:has(iframe) {
             position: fixed !important;
             inset: 0 !important;
             width: 100vw !important;
-            height: 100vh !important;
+            height: 100dvh !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            z-index: 1 !important;
+        }
+        iframe {
+            position: fixed !important;
+            inset: 0 !important;
+            width: 100vw !important;
+            height: 100dvh !important;
+            min-height: 100dvh !important;
             border: none !important;
+            display: block !important;
             z-index: 1 !important;
         }
         div.stButton:has(> button[kind="primary"]) {
             position: fixed !important;
             left: 50% !important;
-            top: calc(50% + 148px) !important;
+            top: calc(50dvh + 148px) !important;
             transform: translateX(-50%) !important;
             width: min(840px, 70vw) !important;
             z-index: 20 !important;
@@ -1392,7 +1405,7 @@ if not st.session_state.entro_erp:
         }
         @media (max-height: 760px) {
             div.stButton:has(> button[kind="primary"]) {
-                top: calc(50% + 126px) !important;
+                top: calc(50dvh + 126px) !important;
             }
         }
         </style>
@@ -1409,15 +1422,16 @@ if not st.session_state.entro_erp:
             * {{ box-sizing: border-box; margin: 0; padding: 0; }}
             html, body {{
                 width: 100vw;
-                height: 100vh;
+                height: 100dvh;
                 background: #FFFFFF;
                 overflow: hidden;
                 font-family: "Segoe UI", Calibri, Arial, sans-serif;
             }}
             .stage {{
-                position: relative;
+                position: fixed;
+                inset: 0;
                 width: 100vw;
-                height: 100vh;
+                height: 100dvh;
                 display: flex;
                 align-items: center;
                 justify-content: center;
@@ -1427,7 +1441,7 @@ if not st.session_state.entro_erp:
                 position: fixed;
                 inset: 0;
                 width: 100vw;
-                height: 100vh;
+                height: 100dvh;
                 z-index: 0;
                 pointer-events: none;
             }}
@@ -1482,9 +1496,9 @@ if not st.session_state.entro_erp:
                             <stop offset="100%" stop-color="#DCEFB8"/>
                         </linearGradient>
                     </defs>
-                    <path d="M0,0 L560,0 C360,40 215,130 155,280 C95,435 190,715 75,1000 L0,1000 Z" fill="url(#gLight)"/>
-                    <path d="M0,0 L425,0 C245,55 130,160 100,335 C70,515 140,750 40,1000 L0,1000 Z" fill="url(#gMid)"/>
-                    <path d="M0,0 L315,0 C175,70 78,195 52,400 C30,575 72,785 0,1000 Z" fill="url(#gDark)"/>
+                    <path d="M-10,-10 L560,-10 C360,40 215,130 155,280 C95,435 190,715 75,1010 L-10,1010 Z" fill="url(#gLight)"/>
+                    <path d="M-10,-10 L425,-10 C245,55 130,160 100,335 C70,515 140,750 40,1010 L-10,1010 Z" fill="url(#gMid)"/>
+                    <path d="M-10,-10 L315,-10 C175,70 78,195 52,400 C30,575 72,785 0,1010 L-10,1010 Z" fill="url(#gDark)"/>
                 </svg>
                 <div class="content">
                     {logo_html}
@@ -1494,7 +1508,7 @@ if not st.session_state.entro_erp:
         </body>
         </html>
         """,
-        height=1000,
+        height=900,
         scrolling=False,
     )
 
