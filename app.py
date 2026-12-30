@@ -78,6 +78,8 @@ DEFAULT_RUBROS = [
     "Abarrotes secos", "Higiene", "Otros",
 ]
 
+ESTADOS_PAGO_OPTS = ["🔴 Pendiente", "🟢 Cancelado"]
+
 st.session_state.setdefault("entro_erp", False)
 st.session_state.setdefault("modulo_activo", "Orden de pedido")
 st.session_state.setdefault("nav_modulo_radio", "Orden de pedido")
@@ -91,6 +93,7 @@ st.session_state.setdefault("presupuestos_guardados_bd", {})
 st.session_state.setdefault("_cxp_force_reload", True)
 st.session_state.setdefault("_cxp_editor_nonce", 0)
 st.session_state.setdefault("_ord_editor_nonce", 0)
+st.session_state.setdefault("_pres_editor_nonce", 0)
 st.session_state.setdefault("_pres_fecha_ref", str(date.today()))
 
 
@@ -133,6 +136,17 @@ def _calc_sin_igv(total: float, rubro: str) -> float:
 def _fmt_soles(val: float) -> str:
     n = round(float(val or 0.0), 2)
     return f"S/ {n:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _parse_cancelado(val, fallback: bool = False) -> bool:
+    if isinstance(val, bool):
+        return val
+    txt = str(val or "").replace("🟢", "").replace("🔴", "").strip().upper()
+    if txt in {"CANCELADO", "PAGADO", "TRUE", "1", "SI", "SÍ"}:
+        return True
+    if txt in {"PENDIENTE", "FALSE", "0", "NO"}:
+        return False
+    return bool(fallback)
 
 
 def _obtener_insumo(row: dict) -> str:
@@ -287,7 +301,10 @@ def _recalcular_fila_presupuesto(r: dict, fallback_fecha: str = "") -> dict:
     prec = round(float(r.get("PRECIO") or 0.0), 2)
     desc = round(float(r.get("DESCUENTO") or 0.0), 2)
     tot = round((cant * prec) - desc, 2)
-    cancelado = bool(r.get("CANCELADO", False))
+    if "ESTADO PAGO" in r and str(r.get("ESTADO PAGO") or "").strip():
+        cancelado = _parse_cancelado(r.get("ESTADO PAGO"), fallback=bool(r.get("CANCELADO", False)))
+    else:
+        cancelado = bool(r.get("CANCELADO", False))
     orden_limpia = str(r.get("ORDEN") or "").strip().upper()
     return {
         "ORDEN": orden_limpia,
@@ -929,7 +946,7 @@ if modulo == "Orden de pedido":
     _render_bloque_orden()
 
 # =========================================================
-# 2. PRESUPUESTOS
+# 2. PRESUPUESTOS (ESTADO PAGO EDITABLE Y FLUIDO)
 # =========================================================
 elif modulo == "Presupuestos":
     tab_edit, tab_guard = st.tabs(["Editar presupuesto activo", "Presupuestos guardados (OP y SEM)"])
@@ -961,14 +978,57 @@ elif modulo == "Presupuestos":
                 else:
                     st.success("Todas las órdenes tienen precio unitario asignado.")
 
-                editor_key = "editor_presupuestos_fijo"
+                ordenes_list = sorted({str(f.get("ORDEN") or "") for f in filas_curr if f.get("ORDEN")})
+                p1, p2, p3, p4 = st.columns([2.4, 1.4, 1.0, 1.0])
+                ords_pago = p1.multiselect("Orden rápida de pago", ordenes_list, default=[], key="pres_ords_pago_rapido")
+                met_pago = p2.selectbox("Método de pago", [""] + metodos_opts, key="pres_met_pago_rapido")
+                fn_sync = getattr(db, "sincronizar_cuentas_desde_filas_bd", None)
+
+                if p3.button("🟢 Cancelado", use_container_width=True, disabled=(not ords_pago)):
+                    ords_set = set(ords_pago)
+                    upd = []
+                    for f in filas_curr:
+                        copia = dict(f)
+                        if str(copia.get("ORDEN") or "") in ords_set:
+                            copia["CANCELADO"] = True
+                            copia["ESTADO PAGO"] = "🟢 Cancelado"
+                            if met_pago:
+                                copia["MÉTODO PAGO"] = met_pago
+                        upd.append(copia)
+                    st.session_state.presupuestos_guardados_bd["ACTIVO"] = upd
+                    if callable(fn_sync):
+                        fn_sync(upd)
+                    _limpiar_cache_bd()
+                    st.session_state["_pres_editor_nonce"] += 1
+                    st.rerun(scope="fragment")
+
+                if p4.button("🔴 Pendiente", use_container_width=True, disabled=(not ords_pago)):
+                    ords_set = set(ords_pago)
+                    upd = []
+                    for f in filas_curr:
+                        copia = dict(f)
+                        if str(copia.get("ORDEN") or "") in ords_set:
+                            copia["CANCELADO"] = False
+                            copia["ESTADO PAGO"] = "🔴 Pendiente"
+                        upd.append(copia)
+                    st.session_state.presupuestos_guardados_bd["ACTIVO"] = upd
+                    if callable(fn_sync):
+                        fn_sync(upd)
+                    _limpiar_cache_bd()
+                    st.session_state["_pres_editor_nonce"] += 1
+                    st.rerun(scope="fragment")
+
+                editor_key = f"editor_presupuestos_fijo_{st.session_state['_pres_editor_nonce']}"
                 df_p = pd.DataFrame(filas_curr)
                 for c in cols_show:
                     if c not in df_p.columns:
                         df_p[c] = ""
                 if "CANCELADO" not in df_p.columns:
                     df_p["CANCELADO"] = False
-                df_p["ESTADO PAGO"] = df_p["CANCELADO"].astype(bool).map(lambda b: "🟢 Cancelado" if b else "🔴 Pendiente")
+                df_p["ESTADO PAGO"] = df_p.apply(
+                    lambda r: "🟢 Cancelado" if _parse_cancelado(r.get("ESTADO PAGO"), bool(r.get("CANCELADO", False))) else "🔴 Pendiente",
+                    axis=1,
+                )
                 df_base = df_p[cols_show].reset_index(drop=True)
 
                 def _on_change_presupuesto():
@@ -987,6 +1047,8 @@ elif modulo == "Presupuestos":
                         if 0 <= idx < len(base_rows):
                             fila_upd = dict(base_rows[idx])
                             fila_upd.update(cambios)
+                            if "ESTADO PAGO" in cambios:
+                                fila_upd["CANCELADO"] = _parse_cancelado(cambios["ESTADO PAGO"], fila_upd.get("CANCELADO", False))
                             base_rows[idx] = _recalcular_fila_presupuesto(fila_upd, fallback_fecha)
 
                     for fila_add in added:
@@ -997,6 +1059,13 @@ elif modulo == "Presupuestos":
                         base_rows = [row for i, row in enumerate(base_rows) if i not in deleted]
 
                     st.session_state.presupuestos_guardados_bd["ACTIVO"] = base_rows
+                    if callable(fn_sync):
+                        try:
+                            fn_sync(base_rows)
+                            _cached_cuentas.clear()
+                            st.session_state["_cxp_force_reload"] = True
+                        except Exception:
+                            pass
 
                 st.data_editor(
                     df_base,
@@ -1004,7 +1073,7 @@ elif modulo == "Presupuestos":
                     use_container_width=True,
                     hide_index=True,
                     height=460,
-                    disabled=["TOTAL", "COSTO SIN IGV", "ESTADO PAGO"],
+                    disabled=["TOTAL", "COSTO SIN IGV"],
                     column_config={
                         "ORDEN": st.column_config.TextColumn("ORDEN", width="small"),
                         "AÑO": st.column_config.TextColumn("AÑO", width="small"),
@@ -1020,7 +1089,12 @@ elif modulo == "Presupuestos":
                         "TOTAL": st.column_config.NumberColumn("TOTAL", width="small"),
                         "COSTO SIN IGV": st.column_config.NumberColumn("SIN IGV", width="small"),
                         "NÚMERO DE FACTURA": st.column_config.TextColumn("FACTURA", width="medium"),
-                        "ESTADO PAGO": st.column_config.TextColumn("ESTADO PAGO", width="small"),
+                        "ESTADO PAGO": st.column_config.SelectboxColumn(
+                            "ESTADO PAGO",
+                            options=ESTADOS_PAGO_OPTS,
+                            required=True,
+                            width="small",
+                        ),
                         "MÉTODO PAGO": st.column_config.SelectboxColumn("MÉTODO PAGO", options=[""] + metodos_opts, width="medium"),
                         "OBSERVACIONES": st.column_config.TextColumn("OBS", width="medium"),
                     },
