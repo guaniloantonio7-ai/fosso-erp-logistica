@@ -89,7 +89,6 @@ st.session_state.setdefault("borrador_orden_items", [])
 st.session_state.setdefault("ordenes_en_curso", {})
 st.session_state.setdefault("presupuestos_guardados_bd", {})
 st.session_state.setdefault("_cxp_force_reload", True)
-st.session_state.setdefault("_cxp_sel_nonce", 0)
 st.session_state.setdefault("_ord_editor_nonce", 0)
 st.session_state.setdefault("_pres_fecha_ref", str(date.today()))
 
@@ -757,7 +756,7 @@ with st.sidebar:
             limpio = nueva_op.strip().upper()
             if limpio and limpio not in st.session_state.operaciones_extra:
                 st.session_state.operaciones_extra.append(limpio)
-                st.toast(f"Operación {limpio} agregada.", icon="🟢")
+                st.toast(f"Operación {limpio} agregado.", icon="🟢")
 
     if st.button("🔄 Refrescar datos BD", use_container_width=True):
         _limpiar_cache_bd()
@@ -846,7 +845,6 @@ if modulo == "Orden de pedido":
         )
 
         st.subheader("ASIGNAR PROVEEDOR")
-
         total_filas = len(df_ord_actual)
         max_idx = max(0, total_filas - 1)
         a1, a2, a3, a4, a5 = st.columns([2.0, 1.4, 0.8, 0.8, 1.3])
@@ -930,7 +928,7 @@ if modulo == "Orden de pedido":
     _render_bloque_orden()
 
 # =========================================================
-# 2. PRESUPUESTOS (SIN ORIGEN + MARCADO MASIVO POR ORDEN)
+# 2. PRESUPUESTOS
 # =========================================================
 elif modulo == "Presupuestos":
     tab_edit, tab_guard = st.tabs(["Editar presupuesto activo", "Presupuestos guardados (OP y SEM)"])
@@ -961,45 +959,6 @@ elif modulo == "Presupuestos":
                     st.warning(f"Indicador: **{len(sin_precio_ord)}** orden(es) sin precio aún → {', '.join(sin_precio_ord)}")
                 else:
                     st.success("Todas las órdenes tienen precio unitario asignado.")
-
-                ordenes_list = sorted({str(f.get("ORDEN") or "") for f in filas_curr if f.get("ORDEN")})
-                with st.expander("💳 Marcar pago por orden (sin saltos de scroll)", expanded=True):
-                    p1, p2, p3, p4 = st.columns([2.2, 1.4, 1.0, 1.0])
-                    ords_sel = p1.multiselect("Órdenes", ordenes_list, default=ordenes_list[:1], key="pres_ords_pago")
-                    met_sel = p2.selectbox("Método de pago", [""] + metodos_opts, key="pres_met_pago")
-                    if p3.button("✅ Cancelado", type="primary", use_container_width=True, disabled=(not ords_sel)):
-                        ords_set = set(ords_sel)
-                        upd = []
-                        for f in filas_curr:
-                            copia = dict(f)
-                            if str(copia.get("ORDEN") or "") in ords_set:
-                                copia["CANCELADO"] = True
-                                copia["ESTADO PAGO"] = "🟢 Cancelado"
-                                if met_sel:
-                                    copia["MÉTODO PAGO"] = met_sel
-                            upd.append(copia)
-                        st.session_state.presupuestos_guardados_bd["ACTIVO"] = upd
-                        fn_sync = getattr(db, "sincronizar_cuentas_desde_filas_bd", None)
-                        if callable(fn_sync):
-                            fn_sync(upd)
-                        _limpiar_cache_bd()
-                        st.rerun(scope="fragment")
-
-                    if p4.button("↩️ Pendiente", use_container_width=True, disabled=(not ords_sel)):
-                        ords_set = set(ords_sel)
-                        upd = []
-                        for f in filas_curr:
-                            copia = dict(f)
-                            if str(copia.get("ORDEN") or "") in ords_set:
-                                copia["CANCELADO"] = False
-                                copia["ESTADO PAGO"] = "🔴 Pendiente"
-                            upd.append(copia)
-                        st.session_state.presupuestos_guardados_bd["ACTIVO"] = upd
-                        fn_sync = getattr(db, "sincronizar_cuentas_desde_filas_bd", None)
-                        if callable(fn_sync):
-                            fn_sync(upd)
-                        _limpiar_cache_bd()
-                        st.rerun(scope="fragment")
 
                 editor_key = "editor_presupuestos_fijo"
                 df_p = pd.DataFrame(filas_curr)
@@ -1171,7 +1130,7 @@ elif modulo == "Presupuestos":
                 st.rerun()
 
 # =========================================================
-# 3. CUENTAS POR PAGAR (FLUIDO: PROVEEDOR FILTRO, SIN RUBRO)
+# 3. CUENTAS POR PAGAR (EDICIÓN DIRECTA EN CELDA)
 # =========================================================
 elif modulo == "Cuentas por pagar":
     if "cxp_rows_cache" not in st.session_state or st.session_state.get("_cxp_force_reload", True):
@@ -1280,6 +1239,9 @@ elif modulo == "Cuentas por pagar":
             return
 
         grid_df = df_view.reset_index(drop=True).copy()
+        grid_df["ESTADO_EXCEL"] = grid_df["ESTADO_EXCEL"].apply(
+            lambda s: "CANCELADO" if str(s).upper() == "CANCELADO" else "PENDIENTE"
+        )
         grid_df["fecha_pago"] = grid_df.apply(
             lambda r: str(r.get("fecha_pago") or date.today()) if r["ESTADO_EXCEL"] == "CANCELADO" else "",
             axis=1,
@@ -1291,15 +1253,14 @@ elif modulo == "Cuentas por pagar":
             "SALDO_PENDIENTE", "metodo_pago", "facturas_texto",
         ]
 
-        sel_key = f"df_cxp_sel_{hoja_sel}_{op_f}_{est_f}_{st.session_state['_cxp_sel_nonce']}"
-        event = st.dataframe(
+        editor_cxp_key = f"editor_cxp_simple_{hoja_sel}_{op_f}_{est_f}"
+        editado = st.data_editor(
             grid_df[cols_cxp],
             use_container_width=True,
             hide_index=True,
-            height=380,
-            on_select="rerun",
-            selection_mode="multi-row",
-            key=sel_key,
+            height=420,
+            num_rows="fixed",
+            disabled=["codigo_orden", "fecha_pedido", "sem", "op", "monto_total", "SALDO_PENDIENTE"],
             column_config={
                 "codigo_orden": st.column_config.TextColumn("Orden de pedido"),
                 "fecha_pedido": st.column_config.TextColumn("Fecha pedido"),
@@ -1307,141 +1268,111 @@ elif modulo == "Cuentas por pagar":
                 "sem": st.column_config.TextColumn("Semana"),
                 "op": st.column_config.TextColumn("Operación"),
                 "monto_total": st.column_config.NumberColumn("Monto (S/)", format="%.2f"),
-                "ESTADO_EXCEL": st.column_config.TextColumn("Estado pago"),
+                "ESTADO_EXCEL": st.column_config.SelectboxColumn(
+                    "Estado pago",
+                    options=["PENDIENTE", "CANCELADO"],
+                    required=True,
+                ),
                 "SALDO_PENDIENTE": st.column_config.NumberColumn("Saldo (S/)", format="%.2f"),
-                "metodo_pago": st.column_config.TextColumn("Método pago"),
+                "metodo_pago": st.column_config.SelectboxColumn(
+                    "Método pago",
+                    options=[""] + metodos_opts,
+                ),
                 "facturas_texto": st.column_config.TextColumn("Factura (presupuesto)"),
             },
+            key=editor_cxp_key,
         )
 
-        sel_rows = event.selection.rows if event and event.selection else []
-        ids_sel = [grid_df.iloc[i]["id_cuenta"] for i in sel_rows if 0 <= i < len(grid_df)]
-
-        st.caption(f"Seleccionadas: **{len(ids_sel)}** fila(s)")
-        a1, a2, a3, a4, a5 = st.columns([1.8, 1.2, 1.2, 1.1, 1.0])
-        met_acc = a1.selectbox("Método de pago", [""] + metodos_opts, key="cxp_met_sel")
-        fecha_pago_sel = a2.date_input("Fecha pago", value=date.today(), key="cxp_fecha_pago_sel")
+        b1, b2, b3 = st.columns([1.6, 1.4, 2.0])
         fn_upd = getattr(db, "actualizar_cuenta_por_pagar_bd", None)
+        fn_sync_fac = getattr(db, "sincronizar_factura_bidireccional", None)
 
-        def _aplicar_estado_sel(cancelado: bool):
-            cache_actual = [dict(r) for r in (st.session_state.get("cxp_rows_cache") or [])]
-            ids_set = set(ids_sel)
-            nuevo_estado = "CANCELADO" if cancelado else "PENDIENTE"
-            nueva_fecha = str(fecha_pago_sel) if cancelado else ""
+        if b1.button("💾 Guardar cambios", type="primary", use_container_width=True):
+            hoy_str = str(date.today())
+            mapa_cache = {
+                r["id_cuenta"]: dict(r)
+                for r in (st.session_state.get("cxp_rows_cache") or [])
+                if r.get("id_cuenta")
+            }
             ordenes_tocadas = set()
 
-            for r in cache_actual:
-                if r.get("id_cuenta") in ids_set:
-                    r["estado_pago"] = nuevo_estado
-                    r["fecha_pago"] = nueva_fecha
-                    if met_acc:
-                        r["metodo_pago"] = met_acc
-                    if r.get("codigo_orden"):
-                        ordenes_tocadas.add(str(r["codigo_orden"]).strip().upper())
-                    if callable(fn_upd):
-                        try:
-                            fn_upd(
-                                id_cuenta=r["id_cuenta"],
-                                cancelado=cancelado,
-                                metodo_pago=r.get("metodo_pago", ""),
-                                facturas_texto=r.get("facturas_texto", ""),
-                                fecha_pago=nueva_fecha,
-                            )
-                        except Exception:
-                            pass
+            for i in range(len(editado)):
+                id_cta = grid_df.iloc[i]["id_cuenta"]
+                row_e = editado.iloc[i]
+                est_txt = str(row_e["ESTADO_EXCEL"] or "PENDIENTE").strip().upper()
+                es_canc = est_txt == "CANCELADO"
+                f_pago = str(row_e["fecha_pago"] or "").strip()
+                if es_canc and not f_pago:
+                    f_pago = hoy_str
+                if not es_canc:
+                    f_pago = ""
+
+                met_val = str(row_e["metodo_pago"] or "").strip()
+                fac_val = str(row_e["facturas_texto"] or "").strip().upper()
+                monto_val = float(grid_df.iloc[i]["monto_total"] or 0.0)
+                saldo_val = 0.0 if es_canc else round(monto_val, 2)
+
+                if id_cta in mapa_cache:
+                    rec = mapa_cache[id_cta]
+                    rec["estado_pago"] = "CANCELADO" if es_canc else "PENDIENTE"
+                    rec["fecha_pago"] = f_pago
+                    rec["metodo_pago"] = met_val
+                    rec["facturas_texto"] = fac_val
+                    rec["saldo_pendiente"] = saldo_val
+                    if rec.get("codigo_orden"):
+                        ordenes_tocadas.add(str(rec["codigo_orden"]).strip().upper())
+
+                if callable(fn_upd):
+                    try:
+                        fn_upd(
+                            id_cuenta=id_cta,
+                            cancelado=es_canc,
+                            metodo_pago=met_val,
+                            facturas_texto=fac_val,
+                            fecha_pago=f_pago,
+                        )
+                    except Exception:
+                        pass
+
+                if fac_val and callable(fn_sync_fac):
+                    try:
+                        fn_sync_fac(
+                            str(grid_df.iloc[i]["codigo_orden"] or ""),
+                            str(grid_df.iloc[i]["proveedor"] or ""),
+                            fac_val,
+                            origen="CXP",
+                        )
+                    except Exception:
+                        pass
 
             pres_bd = st.session_state.get("presupuestos_guardados_bd") or {}
             for k_p, filas_p in list(pres_bd.items()):
                 if not isinstance(filas_p, list):
                     continue
-                nuevas_p = []
                 for fp in filas_p:
-                    cp = dict(fp)
-                    if str(cp.get("ORDEN") or "").strip().upper() in ordenes_tocadas:
-                        cp["CANCELADO"] = bool(cancelado)
-                        cp["ESTADO PAGO"] = "🟢 Cancelado" if cancelado else "🔴 Pendiente"
-                    nuevas_p.append(cp)
-                pres_bd[k_p] = nuevas_p
+                    if str(fp.get("ORDEN") or "").strip().upper() in ordenes_tocadas:
+                        rec_ord = next(
+                            (v for v in mapa_cache.values() if str(v.get("codigo_orden") or "").upper() == str(fp.get("ORDEN") or "").upper()),
+                            None,
+                        )
+                        if rec_ord:
+                            c_bool = rec_ord["estado_pago"] == "CANCELADO"
+                            fp["CANCELADO"] = c_bool
+                            fp["ESTADO PAGO"] = "🟢 Cancelado" if c_bool else "🔴 Pendiente"
+                            if rec_ord.get("facturas_texto"):
+                                fp["NÚMERO DE FACTURA"] = rec_ord["facturas_texto"]
 
-            st.session_state["cxp_rows_cache"] = cache_actual
+            st.session_state["cxp_rows_cache"] = list(mapa_cache.values())
             st.session_state["_cxp_force_reload"] = False
             _cached_cuentas.clear()
-            st.session_state["_cxp_sel_nonce"] += 1
+            st.toast("Cambios guardados.", icon="🟢")
             st.rerun(scope="fragment")
 
-        if a3.button("✅ Cancelado", type="primary", use_container_width=True, disabled=(not ids_sel)):
-            _aplicar_estado_sel(True)
-
-        if a4.button("↩️ Pendiente", use_container_width=True, disabled=(not ids_sel)):
-            _aplicar_estado_sel(False)
-
-        if a5.button("🗑️ Eliminar", use_container_width=True, disabled=(not ids_sel)):
-            fn_del = getattr(db, "eliminar_cuentas_por_pagar_bd", None)
-            if callable(fn_del):
-                try:
-                    fn_del(ids_sel)
-                except Exception:
-                    pass
-            ids_set = set(ids_sel)
-            st.session_state["cxp_rows_cache"] = [
-                r for r in (st.session_state.get("cxp_rows_cache") or [])
-                if r.get("id_cuenta") not in ids_set
-            ]
+        if b2.button("⚡ Aplicar cambios en memoria", use_container_width=True):
             st.session_state["_cxp_force_reload"] = False
-            _cached_cuentas.clear()
-            st.session_state["_cxp_sel_nonce"] += 1
             st.rerun(scope="fragment")
 
-        if len(ids_sel) == 1:
-            id_uno = ids_sel[0]
-            fila_uno = next((r for r in (st.session_state.get("cxp_rows_cache") or []) if r.get("id_cuenta") == id_uno), None)
-            if fila_uno:
-                with st.expander(f"🧾 Factura / método de pago — {fila_uno.get('codigo_orden')}", expanded=True):
-                    e1, e2, e3 = st.columns([2.2, 1.5, 1.0])
-                    fac_e = e1.text_input(
-                        "Factura anexada (desde presupuesto)",
-                        value=str(fila_uno.get("facturas_texto") or ""),
-                        key="cxp_edit_fac",
-                    )
-                    met_e = e2.selectbox(
-                        "Método pago",
-                        [""] + metodos_opts,
-                        index=([""] + metodos_opts).index(fila_uno.get("metodo_pago")) if fila_uno.get("metodo_pago") in ([""] + metodos_opts) else 0,
-                        key="cxp_edit_met",
-                    )
-                    with e3:
-                        st.markdown("<br>", unsafe_allow_html=True)
-                        if st.button("Guardar", use_container_width=True):
-                            es_canc = str(fila_uno.get("estado_pago") or "").upper() == "CANCELADO"
-                            if callable(fn_upd):
-                                try:
-                                    fn_upd(
-                                        id_cuenta=id_uno,
-                                        cancelado=es_canc,
-                                        metodo_pago=met_e,
-                                        facturas_texto=fac_e,
-                                        fecha_pago=fila_uno.get("fecha_pago", ""),
-                                    )
-                                except Exception:
-                                    pass
-                            for r in (st.session_state.get("cxp_rows_cache") or []):
-                                if r.get("id_cuenta") == id_uno:
-                                    r["metodo_pago"] = met_e
-                                    r["facturas_texto"] = fac_e.strip().upper()
-                            fn_sync_fac = getattr(db, "sincronizar_factura_bidireccional", None)
-                            if fac_e.strip() and callable(fn_sync_fac):
-                                try:
-                                    fn_sync_fac(
-                                        fila_uno.get("codigo_orden", ""),
-                                        fila_uno.get("proveedor", ""),
-                                        fac_e,
-                                        origen="CXP",
-                                    )
-                                except Exception:
-                                    pass
-                            st.session_state["_cxp_force_reload"] = False
-                            _cached_cuentas.clear()
-                            st.rerun(scope="fragment")
+        b3.caption("Tip: haz clic en **Estado pago** para elegir o escribir `CANCELADO` / `PENDIENTE`, luego pulsa **Guardar cambios**.")
 
     _render_grilla_cxp()
 
