@@ -969,10 +969,11 @@ elif modulo == "Cuentas por pagar":
 
     if not df_view.empty:
         df_view = df_view.reset_index(drop=True)
+        df_view["ELIMINAR"] = False
         df_view["CANCELADO"] = df_view["estado_pago"] == "Cancelado"
         df_view["INDICADOR"] = df_view["CANCELADO"].map(lambda b: "🟢 Cancelado" if b else "🔴 Pendiente")
         cols_cxp = [
-            "id_cuenta", "codigo_orden", "origen", "op", "sem", "proveedor",
+            "ELIMINAR", "id_cuenta", "codigo_orden", "origen", "op", "sem", "proveedor",
             "fecha_pedido", "fecha_pago", "INDICADOR", "CANCELADO", "metodo_pago", "monto_total", "facturas_texto"
         ]
 
@@ -992,6 +993,8 @@ elif modulo == "Cuentas por pagar":
             for idx_str, cambios in edited_rows.items():
                 idx = int(idx_str)
                 if idx < 0 or idx >= len(base_df):
+                    continue
+                if cambios.get("ELIMINAR") is True:
                     continue
                 fila = base_df.iloc[idx]
                 cancelado = bool(cambios.get("CANCELADO", fila["CANCELADO"]))
@@ -1019,13 +1022,16 @@ elif modulo == "Cuentas por pagar":
 
         if st.session_state.pop("_cxp_auto_ok", False):
             st.toast("Estado actualizado automáticamente en Cuentas por pagar.", icon="🟢")
+        if st.session_state.pop("_cxp_del_ok", False):
+            st.toast("Cuenta(s) por pagar eliminada(s).", icon="🗑️")
 
-        st.data_editor(
+        df_cxp_edit = st.data_editor(
             df_view[cols_cxp],
             use_container_width=True,
             hide_index=True,
             disabled=["id_cuenta", "codigo_orden", "origen", "op", "sem", "proveedor", "fecha_pedido", "fecha_pago", "INDICADOR", "monto_total"],
             column_config={
+                "ELIMINAR": st.column_config.CheckboxColumn("🗑️", default=False, help="Marca para eliminar"),
                 "CANCELADO": st.column_config.CheckboxColumn("Cancelado"),
                 "metodo_pago": st.column_config.SelectboxColumn("Método pago", options=[""] + metodos_opts),
                 "facturas_texto": st.column_config.TextColumn("Asignar Facturas"),
@@ -1034,6 +1040,25 @@ elif modulo == "Cuentas por pagar":
             on_change=_guardar_cxp_automatico,
             args=(df_view[cols_cxp],),
         )
+
+        ids_a_eliminar = df_cxp_edit.loc[df_cxp_edit["ELIMINAR"] == True, "id_cuenta"].dropna().tolist()
+        col_del_info, col_del_btn = st.columns([4, 1.2])
+        with col_del_info:
+            if ids_a_eliminar:
+                st.warning(f"{len(ids_a_eliminar)} cuenta(s) marcada(s) para eliminar.")
+        with col_del_btn:
+            if st.button("🗑️ Eliminar marcadas", type="primary", use_container_width=True, disabled=(not ids_a_eliminar)):
+                fn_del = getattr(db, "eliminar_cuentas_por_pagar_bd", None)
+                eliminados = fn_del(ids_a_eliminar) if callable(fn_del) else 0
+                if eliminados > 0:
+                    ids_set = set(ids_a_eliminar)
+                    st.session_state["cxp_rows_cache"] = [
+                        r for r in st.session_state.get("cxp_rows_cache", [])
+                        if r.get("id_cuenta") not in ids_set
+                    ]
+                    _cached_cuentas.clear()
+                    st.session_state["_cxp_del_ok"] = True
+                    st.rerun()
 
     st.divider()
     st.subheader("Registrar deuda manual")
@@ -1061,6 +1086,7 @@ elif modulo == "Cuentas por pagar":
             cancelado=dm_canc,
         ) if callable(fn_man) else False
         if ok:
+            st.session_state["_cxp_force_reload"] = True
             _limpiar_cache_bd()
             st.toast("Deuda manual registrada.", icon="🟢")
             st.rerun()
