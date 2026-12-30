@@ -85,7 +85,7 @@ st.session_state.setdefault("borrador_orden_items", [])
 st.session_state.setdefault("ordenes_en_curso", {})
 st.session_state.setdefault("presupuestos_guardados_bd", {})
 st.session_state.setdefault("_cxp_force_reload", True)
-st.session_state.setdefault("_ord_editor_ver", 0)
+st.session_state.setdefault("_ord_editor_nonce", 0)
 
 
 # ---------- CACHÉ DE LECTURA (FLUIDEZ) ----------
@@ -236,6 +236,26 @@ def _parsear_copia_pega_orden(texto: str) -> list[dict]:
             cantidad = 1.0
         filas.append({"INSUMO": insumo, "UNIDAD": unidad or "und", "CANTIDAD": cantidad, "PROVEEDOR": ""})
     return filas
+
+
+def _normalizar_filas_borrador(df_or_rows) -> list[dict]:
+    if isinstance(df_or_rows, pd.DataFrame):
+        records = df_or_rows.to_dict("records")
+    else:
+        records = list(df_or_rows or [])
+    out = []
+    for r in records:
+        ins = str(r.get("INSUMO") or "").strip().upper()
+        und = str(r.get("UNIDAD") or "und").strip() or "und"
+        try:
+            cant = float(r.get("CANTIDAD") if r.get("CANTIDAD") is not None else 0.0)
+        except (ValueError, TypeError):
+            cant = 0.0
+        raw_prov = r.get("PROVEEDOR")
+        prov = "" if raw_prov is None or str(raw_prov).strip().lower() == "none" else re.sub(r"\s+", " ", str(raw_prov).strip().upper())
+        if ins or und != "und" or cant or prov:
+            out.append({"INSUMO": ins, "UNIDAD": und, "CANTIDAD": cant, "PROVEEDOR": prov})
+    return out
 
 
 # ---------- EXPORTADORES FORMATO FOSSO ----------
@@ -634,7 +654,7 @@ st.markdown(
 )
 
 # =========================================================
-# 1. ORDEN DE PEDIDO (SIN SALTOS NI RECARGAS AL ASIGNAR)
+# 1. ORDEN DE PEDIDO (EDICIÓN FLUIDA ESTILO EXCEL)
 # =========================================================
 if modulo == "Orden de pedido":
     c1, c2, c3, c4 = st.columns(4)
@@ -652,103 +672,91 @@ if modulo == "Orden de pedido":
     )
     if st.button("Ordenar y cargar copia y pega", type="primary"):
         nuevas = _parsear_copia_pega_orden(txt_pega)
-        st.session_state.borrador_orden_items.extend(nuevas)
-        st.session_state["_ord_editor_ver"] += 1
+        base_actual = _normalizar_filas_borrador(st.session_state.borrador_orden_items)
+        st.session_state.borrador_orden_items = base_actual + nuevas
+        st.session_state["_ord_editor_nonce"] += 1
         st.rerun()
 
-    st.subheader("Agregar ítem manualmente")
+    st.subheader("AGREGAR ÍTEM MANUALMENTE")
     m1, m2, m3, m4 = st.columns([3, 1.2, 1.2, 1.2])
     ins_m = m1.text_input("INSUMO", key="ord_ins_m")
     und_m = m2.text_input("UNIDAD", value="kg", key="ord_und_m")
     cnt_m = m3.number_input("CANTIDAD", min_value=0.0, value=1.0, step=0.5, key="ord_cnt_m")
     with m4:
         st.markdown("<br>", unsafe_allow_html=True)
-        if st.button("Añadir", use_container_width=True) and ins_m.strip():
-            st.session_state.borrador_orden_items.append({
+        if st.button("AÑADIR", use_container_width=True) and ins_m.strip():
+            base_actual = _normalizar_filas_borrador(st.session_state.borrador_orden_items)
+            base_actual.append({
                 "INSUMO": ins_m.strip().upper(),
-                "UNIDAD": und_m.strip() or "und",
+                "UNIDAD": (und_m.strip() or "und").upper(),
                 "CANTIDAD": float(cnt_m),
                 "PROVEEDOR": "",
             })
-            st.session_state["_ord_editor_ver"] += 1
+            st.session_state.borrador_orden_items = base_actual
+            st.session_state["_ord_editor_nonce"] += 1
             st.rerun()
 
     def _render_bloque_orden():
-        editor_key = f"editor_orden_secuencial_{st.session_state['_ord_editor_ver']}"
+        editor_key = f"editor_orden_secuencial_{st.session_state['_ord_editor_nonce']}"
         df_ord_base = pd.DataFrame(
             st.session_state.borrador_orden_items,
             columns=["INSUMO", "UNIDAD", "CANTIDAD", "PROVEEDOR"],
         )
 
-        def _sync_ediciones_editor():
-            ed = st.session_state.get(editor_key) or {}
-            items = list(st.session_state.borrador_orden_items)
-            for idx_str, cambios in (ed.get("edited_rows") or {}).items():
-                idx = int(idx_str)
-                if 0 <= idx < len(items):
-                    for k, v in cambios.items():
-                        items[idx][k] = v
-            for fila_add in (ed.get("added_rows") or []):
-                items.append({
-                    "INSUMO": str(fila_add.get("INSUMO") or "").upper(),
-                    "UNIDAD": str(fila_add.get("UNIDAD") or "und"),
-                    "CANTIDAD": float(fila_add.get("CANTIDAD") or 0.0),
-                    "PROVEEDOR": str(fila_add.get("PROVEEDOR") or ""),
-                })
-            deleted = set(ed.get("deleted_rows") or [])
-            if deleted:
-                items = [it for i, it in enumerate(items) if i not in deleted]
-            st.session_state.borrador_orden_items = items
-
-        st.data_editor(
+        # TextColumn evita que selectbox bloquee el arrastre o pegado masivo tipo Excel
+        df_ord_actual = st.data_editor(
             df_ord_base,
             num_rows="dynamic",
             use_container_width=True,
             hide_index=True,
             column_config={
-                "PROVEEDOR": st.column_config.SelectboxColumn("PROVEEDOR", options=[""] + proveedores_opts),
+                "INSUMO": st.column_config.TextColumn("INSUMO"),
+                "UNIDAD": st.column_config.TextColumn("UNIDAD"),
+                "CANTIDAD": st.column_config.NumberColumn("CANTIDAD", step=0.5),
+                "PROVEEDOR": st.column_config.TextColumn("PROVEEDOR", help="Escribe, pega o arrastra como en Excel"),
             },
             key=editor_key,
-            on_change=_sync_ediciones_editor,
         )
 
-        st.subheader("Asignar proveedor a bloque o unidad (genera ORD-YYYY-N por proveedor)")
+        st.subheader("ASIGNAR PROVEEDOR A BLOQUE O UNIDAD (GENERA ORD-YYYY-N POR PROVEEDOR)")
         a1, a2, a3 = st.columns([2, 1.5, 1.5])
-        prov_bloque = a1.selectbox("Proveedor para asignar", [""] + proveedores_opts, key="sel_prov_bloque_ord")
-        modo_asig = a2.selectbox("Aplicar a", ["Filas sin proveedor", "Todas las filas"], key="modo_asig_ord")
-        if a3.button("Asignar proveedor", use_container_width=True) and prov_bloque:
-            _sync_ediciones_editor()
-            for row in st.session_state.borrador_orden_items:
-                if modo_asig == "Todas las filas" or not str(row.get("PROVEEDOR") or "").strip():
-                    row["PROVEEDOR"] = prov_bloque
-            st.session_state["_ord_editor_ver"] += 1
-            st.rerun(scope="fragment") if hasattr(st, "rerun") else None
+        prov_bloque = a1.selectbox("PROVEEDOR PARA ASIGNAR", [""] + proveedores_opts, key="sel_prov_bloque_ord")
+        modo_asig = a2.selectbox("APLICAR A", ["FILAS SIN PROVEEDOR", "TODAS LAS FILAS"], key="modo_asig_ord")
+        if a3.button("ASIGNAR PROVEEDOR", use_container_width=True) and prov_bloque:
+            filas_edit = _normalizar_filas_borrador(df_ord_actual)
+            prov_limpio = prov_bloque.strip().upper()
+            for row in filas_edit:
+                if modo_asig == "TODAS LAS FILAS" or not row.get("PROVEEDOR"):
+                    row["PROVEEDOR"] = prov_limpio
+            st.session_state.borrador_orden_items = filas_edit
+            st.session_state["_ord_editor_nonce"] += 1
+            if hasattr(st, "rerun"):
+                st.rerun(scope="fragment")
 
-        filas_validas = [
-            r for r in st.session_state.borrador_orden_items
-            if str(r.get("INSUMO") or "").strip()
-        ]
+        filas_actuales = _normalizar_filas_borrador(df_ord_actual)
+        filas_validas = [r for r in filas_actuales if r.get("INSUMO")]
         resumen_bloques = {}
         for r in filas_validas:
-            p = str(r.get("PROVEEDOR") or "SIN PROVEEDOR").strip().upper()
+            p = r.get("PROVEEDOR") or "SIN PROVEEDOR"
             resumen_bloques[p] = resumen_bloques.get(p, 0) + 1
         if resumen_bloques:
             st.caption(
-                "Bloques detectados: "
-                + ", ".join(f"{k}: {v} ítem(s)" for k, v in resumen_bloques.items())
+                "BLOQUES DETECTADOS: "
+                + ", ".join(f"{k}: {v} ÍTEM(S)" for k, v in resumen_bloques.items())
             )
 
         b_col1, b_col2 = st.columns([1.4, 3.6])
-        if b_col1.button("Limpiar borrador", use_container_width=True):
+        if b_col1.button("LIMPIAR BORRADOR", use_container_width=True):
             st.session_state.borrador_orden_items = []
-            st.session_state["_ord_editor_ver"] += 1
-            st.rerun(scope="fragment") if hasattr(st, "rerun") else None
+            st.session_state["_ord_editor_nonce"] += 1
+            if hasattr(st, "rerun"):
+                st.rerun(scope="fragment")
 
-        if b_col2.button("SIGUIENTE → Enviar a Presupuestos", type="primary", use_container_width=True, disabled=(not filas_validas)):
+        if b_col2.button("SIGUIENTE → ENVIAR A PRESUPUESTOS", type="primary", use_container_width=True, disabled=(not filas_validas)):
             filas_pres = []
             for r in filas_validas:
-                prov = str(r.get("PROVEEDOR") or "SIN PROVEEDOR").strip().upper()
-                ins = str(r.get("INSUMO") or "").strip().upper()
+                prov = r.get("PROVEEDOR") or "SIN PROVEEDOR"
+                ins = r["INSUMO"]
                 rub_pred = _predecir_rubro(ins, prov)
                 filas_pres.append({
                     "AÑO": anio_ord,
@@ -760,8 +768,8 @@ if modulo == "Orden de pedido":
                     "PROVEEDOR": prov,
                     "RUBRO": rub_pred,
                     "INSUMO": ins,
-                    "UNIDAD": str(r.get("UNIDAD") or "und").strip() or "und",
-                    "CANTIDAD": float(r.get("CANTIDAD") or 0.0),
+                    "UNIDAD": r["UNIDAD"],
+                    "CANTIDAD": float(r["CANTIDAD"]),
                     "PRECIO": 0.0,
                     "DESCUENTO": 0.0,
                     "TOTAL": 0.0,
@@ -775,7 +783,7 @@ if modulo == "Orden de pedido":
             filas_sinc = _sincronizar_ordenes_y_cuentas(filas_pres, anio_def=anio_ord)
             st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_sinc
             st.session_state.borrador_orden_items = []
-            st.session_state["_ord_editor_ver"] += 1
+            st.session_state["_ord_editor_nonce"] += 1
             st.session_state.modulo_activo = "Presupuestos"
             st.session_state.pendiente_modulo = "Presupuestos"
             st.rerun()
