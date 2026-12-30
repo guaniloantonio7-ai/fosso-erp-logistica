@@ -86,7 +86,6 @@ st.session_state.setdefault("ordenes_en_curso", {})
 st.session_state.setdefault("presupuestos_guardados_bd", {})
 st.session_state.setdefault("_cxp_force_reload", True)
 st.session_state.setdefault("_ord_editor_nonce", 0)
-st.session_state.setdefault("prov_pred_elegido", "")
 
 
 # ---------- CACHÉ DE LECTURA (FLUIDEZ) ----------
@@ -170,15 +169,6 @@ def _lista_proveedores() -> list[str]:
         if limpio and limpio not in out:
             out.append(limpio)
     return sorted(out)
-
-
-def _predecir_proveedores(texto: str, opciones: list[str], limite: int = 8) -> list[str]:
-    q = re.sub(r"\s+", " ", str(texto or "").strip().upper())
-    if not q:
-        return opciones[:limite]
-    starts = [p for p in opciones if p.startswith(q)]
-    contains = [p for p in opciones if q in p and p not in starts]
-    return (starts + contains)[:limite]
 
 
 def _lista_rubros() -> list[str]:
@@ -664,7 +654,7 @@ st.markdown(
 )
 
 # =========================================================
-# 1. ORDEN DE PEDIDO (PREDICCIÓN + EDICIÓN FLUIDA)
+# 1. ORDEN DE PEDIDO
 # =========================================================
 if modulo == "Orden de pedido":
     c1, c2, c3, c4 = st.columns(4)
@@ -722,44 +712,26 @@ if modulo == "Orden de pedido":
                 "INSUMO": st.column_config.TextColumn("INSUMO"),
                 "UNIDAD": st.column_config.TextColumn("UNIDAD"),
                 "CANTIDAD": st.column_config.NumberColumn("CANTIDAD", step=0.5),
-                "PROVEEDOR": st.column_config.TextColumn("PROVEEDOR", help="Escribe, pega o arrastra como en Excel"),
+                "PROVEEDOR": st.column_config.SelectboxColumn("PROVEEDOR", options=[""] + proveedores_opts),
             },
             key=editor_key,
         )
 
         st.subheader("ASIGNAR PROVEEDOR")
 
-        # Predicción tipo escribir "SAL..." -> detecta SALDAÑA + ventana desplegable
-        p1, p2 = st.columns([2, 2])
-        filtro_prov = p1.text_input(
-            "ESCRIBE PARA PREDECIR PROVEEDOR (EJ: SAL)",
-            value=st.session_state.get("prov_pred_elegido", ""),
-            placeholder="Escribe SAL, MAK, HAL...",
-            key="txt_pred_prov_ord",
-        )
-        candidatos = _predecir_proveedores(filtro_prov, proveedores_opts, limite=15)
-        if filtro_prov.strip():
-            st.caption("Coincidencias detectadas: " + (" · ".join(candidatos) if candidatos else "Sin coincidencia (se usará en mayúsculas)"))
-
-        prov_bloque = p2.selectbox(
-            "VENTANA DE PROVEEDORES (PREDICCIÓN)",
-            options=candidatos if candidatos else proveedores_opts,
-            index=0,
-            key="sel_prov_bloque_ord",
-        )
-
         total_filas = len(df_ord_actual)
-        r1, r2, r3, r4 = st.columns([1.6, 1.0, 1.0, 1.4])
-        modo_asig = r1.selectbox(
+        max_idx = max(0, total_filas - 1)
+        a1, a2, a3, a4, a5 = st.columns([2.0, 1.4, 0.8, 0.8, 1.3])
+        prov_bloque = a1.selectbox("PROVEEDOR", [""] + proveedores_opts, key="sel_prov_bloque_ord")
+        modo_asig = a2.selectbox(
             "APLICAR A",
             ["RANGO DE FILAS", "FILAS SIN PROVEEDOR", "TODAS LAS FILAS"],
             key="modo_asig_ord",
         )
-        max_idx = max(0, total_filas - 1)
-        fila_ini = r2.number_input("DESDE FILA", min_value=0, max_value=max_idx, value=0, step=1, key="fila_ini_ord")
-        fila_fin = r3.number_input("HASTA FILA", min_value=0, max_value=max_idx, value=max_idx, step=1, key="fila_fin_ord")
+        fila_ini = a3.number_input("DESDE", min_value=0, max_value=max_idx, value=0, step=1, key="fila_ini_ord")
+        fila_fin = a4.number_input("HASTA", min_value=0, max_value=max_idx, value=max_idx, step=1, key="fila_fin_ord")
 
-        if r4.button("ASIGNAR PROVEEDOR", type="primary", use_container_width=True) and prov_bloque:
+        if a5.button("ASIGNAR PROVEEDOR", type="primary", use_container_width=True) and prov_bloque:
             filas_edit = _normalizar_filas_borrador(df_ord_actual)
             prov_limpio = prov_bloque.strip().upper()
             for idx, row in enumerate(filas_edit):
