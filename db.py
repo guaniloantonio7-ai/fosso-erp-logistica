@@ -833,6 +833,43 @@ def actualizar_cuenta_por_pagar_bd(id_cuenta: str, cancelado: bool, metodo_pago:
                 pass
 
 
+def eliminar_cuentas_por_pagar_bd(ids_cuenta: list[str]) -> int:
+    ids_limpios = [str(i).strip() for i in (ids_cuenta or []) if str(i).strip()]
+    if not ids_limpios:
+        return 0
+    conn = None
+    try:
+        conn = obtener_conexion()
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                """
+                DELETE FROM public.cuentas_por_pagar_erp
+                WHERE id_cuenta = ANY(%s);
+                """,
+                (ids_limpios,),
+            )
+            eliminados = cur.rowcount or 0
+            conn.commit()
+            return eliminados
+        finally:
+            cur.close()
+    except Exception as e:
+        if conn is not None:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+        print(f"[ERROR eliminar_cuentas_por_pagar_bd]: {type(e).__name__}: {e}", flush=True)
+        return 0
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
 def limpiar_ordenes_vacias_bd(codigos_activos: set[str]) -> None:
     conn = None
     try:
