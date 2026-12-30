@@ -223,7 +223,6 @@ def _predecir_rubro(insumo: str, proveedor: str) -> str:
 
 
 def _mapa_facturas_presupuesto() -> dict[str, str]:
-    """Devuelve {ORDEN: 'F001-1, F001-2'} desde presupuestos en sesión."""
     mapa: dict[str, list[str]] = {}
     guardados = st.session_state.get("presupuestos_guardados_bd") or {}
     for filas in guardados.values():
@@ -758,7 +757,7 @@ with st.sidebar:
             limpio = nueva_op.strip().upper()
             if limpio and limpio not in st.session_state.operaciones_extra:
                 st.session_state.operaciones_extra.append(limpio)
-                st.toast(f"Operación {limpio} agregado.", icon="🟢")
+                st.toast(f"Operación {limpio} agregada.", icon="🟢")
 
     if st.button("🔄 Refrescar datos BD", use_container_width=True):
         _limpiar_cache_bd()
@@ -1186,6 +1185,10 @@ elif modulo == "Cuentas por pagar":
         cod = str(fila.get("codigo_orden") or "").strip().upper()
         if not str(fila.get("facturas_texto") or "").strip() and cod in mapa_fac_pres:
             fila["facturas_texto"] = mapa_fac_pres[cod]
+        est_norm = "CANCELADO" if str(fila.get("estado_pago") or "").strip().upper() == "CANCELADO" else "PENDIENTE"
+        fila["estado_pago"] = est_norm
+        if est_norm != "CANCELADO":
+            fila["fecha_pago"] = ""
         cuentas.append(fila)
     st.session_state["cxp_rows_cache"] = cuentas
 
@@ -1282,7 +1285,6 @@ elif modulo == "Cuentas por pagar":
             axis=1,
         )
 
-        # Orden exacto solicitado (sin proveedor, sin rubro, sin id_cuenta, sin X)
         cols_cxp = [
             "codigo_orden", "fecha_pedido", "fecha_pago",
             "sem", "op", "monto_total", "ESTADO_EXCEL",
@@ -1326,6 +1328,7 @@ elif modulo == "Cuentas por pagar":
             ids_set = set(ids_sel)
             nuevo_estado = "CANCELADO" if cancelado else "PENDIENTE"
             nueva_fecha = str(fecha_pago_sel) if cancelado else ""
+            ordenes_tocadas = set()
 
             for r in cache_actual:
                 if r.get("id_cuenta") in ids_set:
@@ -1333,6 +1336,8 @@ elif modulo == "Cuentas por pagar":
                     r["fecha_pago"] = nueva_fecha
                     if met_acc:
                         r["metodo_pago"] = met_acc
+                    if r.get("codigo_orden"):
+                        ordenes_tocadas.add(str(r["codigo_orden"]).strip().upper())
                     if callable(fn_upd):
                         try:
                             fn_upd(
@@ -1340,11 +1345,26 @@ elif modulo == "Cuentas por pagar":
                                 cancelado=cancelado,
                                 metodo_pago=r.get("metodo_pago", ""),
                                 facturas_texto=r.get("facturas_texto", ""),
+                                fecha_pago=nueva_fecha,
                             )
                         except Exception:
                             pass
 
+            pres_bd = st.session_state.get("presupuestos_guardados_bd") or {}
+            for k_p, filas_p in list(pres_bd.items()):
+                if not isinstance(filas_p, list):
+                    continue
+                nuevas_p = []
+                for fp in filas_p:
+                    cp = dict(fp)
+                    if str(cp.get("ORDEN") or "").strip().upper() in ordenes_tocadas:
+                        cp["CANCELADO"] = bool(cancelado)
+                        cp["ESTADO PAGO"] = "🟢 Cancelado" if cancelado else "🔴 Pendiente"
+                    nuevas_p.append(cp)
+                pres_bd[k_p] = nuevas_p
+
             st.session_state["cxp_rows_cache"] = cache_actual
+            st.session_state["_cxp_force_reload"] = False
             _cached_cuentas.clear()
             st.session_state["_cxp_sel_nonce"] += 1
             st.rerun(scope="fragment")
@@ -1367,6 +1387,7 @@ elif modulo == "Cuentas por pagar":
                 r for r in (st.session_state.get("cxp_rows_cache") or [])
                 if r.get("id_cuenta") not in ids_set
             ]
+            st.session_state["_cxp_force_reload"] = False
             _cached_cuentas.clear()
             st.session_state["_cxp_sel_nonce"] += 1
             st.rerun(scope="fragment")
@@ -1399,6 +1420,7 @@ elif modulo == "Cuentas por pagar":
                                         cancelado=es_canc,
                                         metodo_pago=met_e,
                                         facturas_texto=fac_e,
+                                        fecha_pago=fila_uno.get("fecha_pago", ""),
                                     )
                                 except Exception:
                                     pass
@@ -1417,6 +1439,7 @@ elif modulo == "Cuentas por pagar":
                                     )
                                 except Exception:
                                     pass
+                            st.session_state["_cxp_force_reload"] = False
                             _cached_cuentas.clear()
                             st.rerun(scope="fragment")
 
