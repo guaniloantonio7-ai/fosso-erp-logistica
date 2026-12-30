@@ -89,6 +89,7 @@ st.session_state.setdefault("borrador_orden_items", [])
 st.session_state.setdefault("ordenes_en_curso", {})
 st.session_state.setdefault("presupuestos_guardados_bd", {})
 st.session_state.setdefault("_cxp_force_reload", True)
+st.session_state.setdefault("_cxp_editor_nonce", 0)
 st.session_state.setdefault("_ord_editor_nonce", 0)
 st.session_state.setdefault("_pres_editor_nonce", 0)
 st.session_state.setdefault("_pres_fecha_ref", str(date.today()))
@@ -391,7 +392,7 @@ def _generar_excel_cxp_por_proveedor(df_cxp: pd.DataFrame) -> bytes:
     ws_res.title = "RESUMEN"
     headers = [
         "FECHA PEDIDO", "FECHA PAGO", "SEM", "RUBRO", "OP", "PROVEEDOR",
-        "MONTO", "ESTADO", "X", "SALDO PENDIENTE", "FACTURAS",
+        "MONTO", "ESTADO", "SALDO PENDIENTE", "FACTURAS",
     ]
     ws_res.append(headers)
     for col_i in range(1, len(headers) + 1):
@@ -414,14 +415,13 @@ def _generar_excel_cxp_por_proveedor(df_cxp: pd.DataFrame) -> bytes:
             saldo = 0.0 if cancelado else round(monto, 2)
             row_vals = [
                 str(r.get("fecha_pedido") or ""),
-                str(r.get("fecha_pago") or ""),
+                str(r.get("fecha_pago") or "") if cancelado else "",
                 str(r.get("sem") or ""),
                 str(r.get("rubro") or "Insumos menores"),
                 str(r.get("op") or ""),
                 str(r.get("proveedor") or ""),
                 round(monto, 2),
                 "CANCELADO" if cancelado else "PENDIENTE",
-                "X" if cancelado else "",
                 saldo,
                 str(r.get("facturas_texto") or ""),
             ]
@@ -431,7 +431,7 @@ def _generar_excel_cxp_por_proveedor(df_cxp: pd.DataFrame) -> bytes:
                 cell = ws.cell(row=curr_r, column=c_i)
                 cell.font = Font(name="Calibri", size=9.5)
                 cell.border = border
-                if c_i in (7, 10):
+                if c_i in (7, 9):
                     cell.number_format = '"S/ "#,##0.00'
                 if c_i == 8:
                     cell.fill = ok_fill if cancelado else pend_fill
@@ -809,18 +809,23 @@ if modulo == "Orden de pedido":
         df_ord_base = pd.DataFrame(
             st.session_state.borrador_orden_items,
             columns=["INSUMO", "UNIDAD", "CANTIDAD", "PROVEEDOR"],
-        )
+        ).fillna({"PROVEEDOR": ""})
 
         df_ord_actual = st.data_editor(
             df_ord_base,
             num_rows="dynamic",
             use_container_width=True,
             hide_index=True,
+            height=460,
             column_config={
-                "INSUMO": st.column_config.TextColumn("INSUMO"),
-                "UNIDAD": st.column_config.TextColumn("UNIDAD"),
-                "CANTIDAD": st.column_config.NumberColumn("CANTIDAD", step=0.5),
-                "PROVEEDOR": st.column_config.SelectboxColumn("PROVEEDOR", options=[""] + proveedores_opts),
+                "INSUMO": st.column_config.TextColumn("INSUMO", width="large"),
+                "UNIDAD": st.column_config.TextColumn("UNIDAD", width="small"),
+                "CANTIDAD": st.column_config.NumberColumn("CANTIDAD", step=0.5, width="small"),
+                "PROVEEDOR": st.column_config.SelectboxColumn(
+                    "PROVEEDOR",
+                    options=[""] + proveedores_opts,
+                    width="medium",
+                ),
             },
             key=editor_key,
         )
@@ -944,7 +949,7 @@ elif modulo == "Presupuestos":
                 else:
                     st.success("Todas las órdenes tienen precio unitario asignado.")
 
-                editor_key = f"editor_presupuestos_{st.session_state['_pres_editor_nonce']}"
+                editor_key = f"editor_presupuestos_activo_{st.session_state['_pres_editor_nonce']}"
                 df_p = pd.DataFrame(filas_curr)
                 for c in cols_show:
                     if c not in df_p.columns:
@@ -979,7 +984,6 @@ elif modulo == "Presupuestos":
                         base_rows = [row for i, row in enumerate(base_rows) if i not in deleted]
 
                     st.session_state.presupuestos_guardados_bd["ACTIVO"] = base_rows
-                    st.session_state["_pres_editor_nonce"] += 1
 
                 st.data_editor(
                     df_base,
@@ -988,10 +992,25 @@ elif modulo == "Presupuestos":
                     hide_index=True,
                     disabled=["TOTAL", "COSTO SIN IGV", "ESTADO PAGO"],
                     column_config={
-                        "PROVEEDOR": st.column_config.SelectboxColumn("PROVEEDOR", options=proveedores_opts, required=True),
-                        "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_opts, required=True),
-                        "CANCELADO": st.column_config.CheckboxColumn("Pago (✓ Cancelado)", default=False),
-                        "MÉTODO PAGO": st.column_config.SelectboxColumn("MÉTODO PAGO", options=[""] + metodos_opts),
+                        "ORDEN": st.column_config.TextColumn("ORDEN", width="small"),
+                        "ORDEN_ORIGEN": st.column_config.TextColumn("ORIGEN", width="small"),
+                        "AÑO": st.column_config.TextColumn("AÑO", width="small"),
+                        "OP": st.column_config.TextColumn("OP", width="small"),
+                        "SEM": st.column_config.TextColumn("SEM", width="small"),
+                        "PROVEEDOR": st.column_config.SelectboxColumn("PROVEEDOR", options=proveedores_opts, required=True, width="medium"),
+                        "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_opts, required=True, width="medium"),
+                        "INSUMO": st.column_config.TextColumn("INSUMO", width="large"),
+                        "UNIDAD": st.column_config.TextColumn("UNIDAD", width="small"),
+                        "CANTIDAD": st.column_config.NumberColumn("CANTIDAD", width="small"),
+                        "PRECIO": st.column_config.NumberColumn("PRECIO", width="small"),
+                        "DESCUENTO": st.column_config.NumberColumn("DESCUENTO", width="small"),
+                        "TOTAL": st.column_config.NumberColumn("TOTAL", width="small"),
+                        "COSTO SIN IGV": st.column_config.NumberColumn("SIN IGV", width="small"),
+                        "NÚMERO DE FACTURA": st.column_config.TextColumn("FACTURA", width="medium"),
+                        "CANCELADO": st.column_config.CheckboxColumn("Pago (✓ Cancelado)", default=False, width="small"),
+                        "ESTADO PAGO": st.column_config.TextColumn("ESTADO PAGO", width="small"),
+                        "MÉTODO PAGO": st.column_config.SelectboxColumn("MÉTODO PAGO", options=[""] + metodos_opts, width="medium"),
+                        "OBSERVACIONES": st.column_config.TextColumn("OBS", width="medium"),
                     },
                     key=editor_key,
                     on_change=_on_change_presupuesto,
@@ -1200,23 +1219,26 @@ elif modulo == "Cuentas por pagar":
         grid_df = df_view.reset_index(drop=True).copy()
         grid_df["ELIMINAR"] = False
         grid_df["ESTADO_EXCEL"] = grid_df["CANCELADO"].map(lambda b: "CANCELADO" if b else "PENDIENTE")
-        grid_df["X"] = grid_df["CANCELADO"].map(lambda b: "X" if b else "")
+        grid_df["fecha_pago"] = grid_df.apply(
+            lambda r: str(r.get("fecha_pago") or date.today()) if r["CANCELADO"] else "",
+            axis=1,
+        )
 
         cols_cxp = [
-            "ELIMINAR", "id_cuenta", "codigo_orden", "fecha_pedido", "fecha_pago",
+            "ELIMINAR", "codigo_orden", "fecha_pedido", "fecha_pago",
             "sem", "rubro", "op", "proveedor", "monto_total",
-            "ESTADO_EXCEL", "CANCELADO", "X", "SALDO_PENDIENTE",
+            "ESTADO_EXCEL", "CANCELADO", "SALDO_PENDIENTE",
             "metodo_pago", "facturas_texto",
         ]
 
+        editor_key = f"editor_cxp_excel_{st.session_state.get('_cxp_editor_nonce', 0)}"
+
         def _on_change_cxp():
-            state = st.session_state.get("editor_cxp_excel") or {}
+            state = st.session_state.get(editor_key) or {}
             edited_rows = state.get("edited_rows") or {}
             if not edited_rows:
                 return
             fn_upd = getattr(db, "actualizar_cuenta_por_pagar_bd", None)
-            if not callable(fn_upd):
-                return
 
             actualizados = {r["id_cuenta"]: dict(r) for r in st.session_state.get("cxp_rows_cache", [])}
             hoy_str = str(date.today())
@@ -1227,29 +1249,33 @@ elif modulo == "Cuentas por pagar":
                 if idx < 0 or idx >= len(grid_df) or cambios.get("ELIMINAR") is True:
                     continue
                 fila = grid_df.iloc[idx]
+                id_cta = fila["id_cuenta"]
                 cancelado = bool(cambios.get("CANCELADO", fila["CANCELADO"]))
                 metodo = str(cambios.get("metodo_pago", fila["metodo_pago"] or ""))
                 facturas = str(cambios.get("facturas_texto", fila["facturas_texto"] or ""))
                 rubro_upd = str(cambios.get("rubro", fila["rubro"] or "Insumos menores"))
+                fecha_pago_upd = hoy_str if cancelado else ""
 
-                if fn_upd(
-                    id_cuenta=fila["id_cuenta"],
+                ok_bd = fn_upd(
+                    id_cuenta=id_cta,
                     cancelado=cancelado,
                     metodo_pago=metodo,
                     facturas_texto=facturas,
                     rubro=rubro_upd,
-                ):
+                ) if callable(fn_upd) else True
+
+                if ok_bd:
                     hubo = True
-                    id_cta = fila["id_cuenta"]
                     if id_cta in actualizados:
                         actualizados[id_cta]["estado_pago"] = "CANCELADO" if cancelado else "Pendiente"
-                        actualizados[id_cta]["fecha_pago"] = hoy_str if cancelado else ""
+                        actualizados[id_cta]["fecha_pago"] = fecha_pago_upd
                         actualizados[id_cta]["metodo_pago"] = metodo
                         actualizados[id_cta]["facturas_texto"] = facturas
                         actualizados[id_cta]["rubro"] = rubro_upd
 
             if hubo:
                 st.session_state["cxp_rows_cache"] = list(actualizados.values())
+                st.session_state["_cxp_editor_nonce"] = st.session_state.get("_cxp_editor_nonce", 0) + 1
                 _cached_cuentas.clear()
 
         df_cxp_edit = st.data_editor(
@@ -1257,8 +1283,8 @@ elif modulo == "Cuentas por pagar":
             use_container_width=True,
             hide_index=True,
             disabled=[
-                "id_cuenta", "codigo_orden", "fecha_pedido", "fecha_pago",
-                "sem", "op", "proveedor", "monto_total", "ESTADO_EXCEL", "X", "SALDO_PENDIENTE",
+                "codigo_orden", "fecha_pedido", "fecha_pago",
+                "sem", "op", "proveedor", "monto_total", "ESTADO_EXCEL", "SALDO_PENDIENTE",
             ],
             column_config={
                 "ELIMINAR": st.column_config.CheckboxColumn("🗑️", default=False),
@@ -1269,11 +1295,12 @@ elif modulo == "Cuentas por pagar":
                 "metodo_pago": st.column_config.SelectboxColumn("Método pago", options=[""] + metodos_opts),
                 "facturas_texto": st.column_config.TextColumn("Facturas"),
             },
-            key="editor_cxp_excel",
+            key=editor_key,
             on_change=_on_change_cxp,
         )
 
-        ids_del = df_cxp_edit.loc[df_cxp_edit["ELIMINAR"] == True, "id_cuenta"].dropna().tolist()
+        idxs_del = df_cxp_edit.index[df_cxp_edit["ELIMINAR"] == True].tolist()
+        ids_del = [grid_df.iloc[i]["id_cuenta"] for i in idxs_del if 0 <= i < len(grid_df)]
         if ids_del and st.button("🗑️ Eliminar marcadas", type="primary"):
             fn_del = getattr(db, "eliminar_cuentas_por_pagar_bd", None)
             if callable(fn_del) and fn_del(ids_del) > 0:
@@ -1282,6 +1309,7 @@ elif modulo == "Cuentas por pagar":
                     r for r in st.session_state.get("cxp_rows_cache", [])
                     if r.get("id_cuenta") not in ids_set
                 ]
+                st.session_state["_cxp_editor_nonce"] = st.session_state.get("_cxp_editor_nonce", 0) + 1
                 _cached_cuentas.clear()
                 st.rerun(scope="fragment")
 
