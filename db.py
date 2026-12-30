@@ -49,9 +49,12 @@ PROVEEDORES_MAESTROS = [
 CENTROS_COSTO = [
     "ACP",
     "UNIFRUTTI",
-    "DANPER",
     "ALAYA",
-    "FOODBANK",
+    "DANPER CHEPEN",
+    "DANPER MUCHIK",
+    "DANPER GRAU",
+    "STI",
+    "CARRANZA",
 ]
 
 ESTADOS_PAGO = ["Pendiente", "Cancelado"]
@@ -65,19 +68,19 @@ METODOS_PAGO_FOSSO = [
 ]
 
 EERR_POR_RUBRO = {
-    "Verduras": "Costo Directo - Operación (Exonerado IGV)",
-    "Carnes": "Costo Directo - Operación",
-    "Pescados y mariscos": "Costo Directo - Operación",
-    "Abarrotes": "Costo Directo - Operación",
-    "Abarrotes secos": "Costo Directo - Operación",
-    "Frutas": "Costo Directo - Operación",
-    "Tubérculos": "Costo Directo - Operación",
-    "Lácteos": "Costo Directo - Operación",
-    "Bebidas": "Costo Directo - Operación",
-    "Embutidos": "Costo Directo - Operación",
-    "Panadería": "Costo Directo - Operación",
-    "Congelados": "Costo Directo - Operación",
-    "Condimentos": "Costo Directo - Operación",
+    "Verduras": "Costo de ventas - Materia prima",
+    "Carnes": "Costo de ventas - Materia prima",
+    "Pescados y mariscos": "Costo de ventas - Materia prima",
+    "Abarrotes": "Costo de ventas - Materia prima",
+    "Abarrotes secos": "Costo de ventas - Materia prima",
+    "Frutas": "Costo de ventas - Materia prima",
+    "Tubérculos": "Costo de ventas - Materia prima",
+    "Lácteos": "Costo de ventas - Materia prima",
+    "Bebidas": "Costo de ventas - Materia prima",
+    "Embutidos": "Costo de ventas - Materia prima",
+    "Panadería": "Costo de ventas - Materia prima",
+    "Congelados": "Costo de ventas - Materia prima",
+    "Condimentos": "Costo de ventas - Materia prima",
     "Descartables": "Insumos Operativos",
     "Limpieza": "Insumos Operativos",
     "Higiene": "Insumos Operativos",
@@ -97,28 +100,20 @@ def normalizar_semana(val) -> str:
 
 
 def obtener_eerr(rubro: str) -> str:
-    return EERR_POR_RUBRO.get(str(rubro or "").strip(), "Costo Directo - Operación")
+    return EERR_POR_RUBRO.get(str(rubro or "").strip(), "Costo de ventas - Materia prima")
 
 
 def obtener_rubros_actuales() -> list[str]:
     return list(RUBROS_OFICIALES)
 
 
-def registrar_nuevo_rubro(nombre: str) -> str:
-    return str(nombre or "").strip()
-
-
 def obtener_proveedores_verduras() -> list[str]:
     return ["ARACELY", "BARBOZA", "CELINA", "CHACON", "ERIKA", "JOSE"]
 
 
-def obtener_memoria_predictiva() -> dict:
-    return {}
-
-
 def predecir_rubro_insumo(insumo: str = "", proveedor: str = ""):
     txt = f"{insumo} {proveedor}".lower()
-    if any(k in txt for k in ["camote", "cebolla", "ajo", "tomate", "aji", "maiz", "pepinillo", "repollo", "limon", "lechuga", "zanahoria", "apio", "culantro"]):
+    if any(k in txt for k in ["camote", "cebolla", "ajo", "tomate", "aji", "maiz", "pepinillo", "repollo", "limon", "lechuga", "zanahoria", "apio", "culantro", "rocoto", "yuca", "beterraga"]):
         return ("Verduras", "Coincidencia de verdura", 0.92)
     if any(k in txt for k in ["pollo", "res", "cerdo", "gallina", "pavita", "mondongo", "molleja", "chicharron"]):
         return ("Carnes", "Coincidencia cárnica", 0.90)
@@ -150,101 +145,8 @@ def _get_conn():
     return obtener_conexion()
 
 
-def asegurar_esquema_erp_bd() -> None:
-    conn = None
-    try:
-        conn = obtener_conexion()
-        cur = conn.cursor()
-        try:
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS public.secuencias_ordenes_erp (
-                    anio TEXT PRIMARY KEY,
-                    ultimo_numero INTEGER NOT NULL DEFAULT 0,
-                    actualizado_en TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-                );
-                CREATE TABLE IF NOT EXISTS public.ordenes_pedido_erp (
-                    codigo_orden TEXT PRIMARY KEY,
-                    anio TEXT NOT NULL DEFAULT '2026',
-                    op TEXT NOT NULL DEFAULT 'ACP',
-                    sem TEXT NOT NULL DEFAULT '0',
-                    proveedor TEXT NOT NULL DEFAULT '',
-                    fecha_pedido TEXT NOT NULL,
-                    estado TEXT NOT NULL DEFAULT 'EN_PRESUPUESTO',
-                    observaciones TEXT DEFAULT '',
-                    creado_en TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-                    actualizado_en TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-                );
-                CREATE TABLE IF NOT EXISTS public.ordenes_facturas_erp (
-                    id BIGSERIAL PRIMARY KEY,
-                    codigo_orden TEXT NOT NULL,
-                    proveedor TEXT NOT NULL DEFAULT '',
-                    numero_factura TEXT NOT NULL,
-                    monto_referencial NUMERIC(12,2) DEFAULT 0,
-                    origen TEXT NOT NULL DEFAULT 'PRESUPUESTOS',
-                    actualizado_en TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-                    UNIQUE (codigo_orden, proveedor, numero_factura)
-                );
-                CREATE TABLE IF NOT EXISTS public.evidencias_ordenes_erp (
-                    id BIGSERIAL PRIMARY KEY,
-                    codigo_orden TEXT NOT NULL,
-                    tipo_doc TEXT NOT NULL,
-                    nombre_archivo TEXT NOT NULL,
-                    sha256 TEXT NOT NULL,
-                    mime_type TEXT DEFAULT 'application/octet-stream',
-                    contenido_b64 TEXT NOT NULL,
-                    creado_en TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-                    UNIQUE (codigo_orden, sha256)
-                );
-                CREATE TABLE IF NOT EXISTS public.cuentas_por_pagar_erp (
-                    id_cuenta TEXT PRIMARY KEY,
-                    codigo_orden TEXT NOT NULL,
-                    origen TEXT NOT NULL DEFAULT 'ERP',
-                    anio TEXT NOT NULL DEFAULT '2026',
-                    op TEXT NOT NULL DEFAULT 'ACP',
-                    sem TEXT NOT NULL DEFAULT '0',
-                    proveedor TEXT NOT NULL DEFAULT '',
-                    fecha_pedido TEXT NOT NULL,
-                    fecha_pago TEXT DEFAULT '',
-                    estado_pago TEXT NOT NULL DEFAULT 'Pendiente',
-                    metodo_pago TEXT DEFAULT '',
-                    monto_total NUMERIC(12,2) NOT NULL DEFAULT 0,
-                    facturas_texto TEXT DEFAULT '',
-                    observaciones TEXT DEFAULT '',
-                    actualizado_en TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-                );
-                CREATE TABLE IF NOT EXISTS public.presupuestos_cerrados_erp (
-                    clave TEXT PRIMARY KEY,
-                    anio TEXT NOT NULL DEFAULT '2026',
-                    op TEXT NOT NULL DEFAULT 'ACP',
-                    sem TEXT NOT NULL DEFAULT '0',
-                    fecha_cierre TEXT NOT NULL,
-                    payload_json TEXT NOT NULL,
-                    actualizado_en TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-                );
-                """
-            )
-            conn.commit()
-        finally:
-            cur.close()
-    except Exception as e:
-        if conn is not None:
-            try:
-                conn.rollback()
-            except Exception:
-                pass
-        print(f"[ERROR asegurar_esquema_erp_bd]: {type(e).__name__}: {e}", flush=True)
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
-
-
 def generar_siguiente_codigo_orden(anio: str = "2026") -> str:
     anio_limpio = str(anio or "2026").strip() or "2026"
-    asegurar_esquema_erp_bd()
     conn = None
     try:
         conn = obtener_conexion()
@@ -292,7 +194,6 @@ def registrar_orden_pedido_erp(
     observaciones: str = "",
     estado: str = "EN_PRESUPUESTO",
 ) -> bool:
-    asegurar_esquema_erp_bd()
     conn = None
     try:
         conn = obtener_conexion()
@@ -343,78 +244,13 @@ def registrar_orden_pedido_erp(
                 pass
 
 
-def listar_ordenes_pedido_erp() -> list[dict]:
-    asegurar_esquema_erp_bd()
-    conn = None
-    try:
-        conn = obtener_conexion()
-        cur = conn.cursor()
-        try:
-            cur.execute(
-                """
-                SELECT codigo_orden, anio, op, sem, proveedor, fecha_pedido, estado, observaciones
-                FROM public.ordenes_pedido_erp
-                ORDER BY actualizado_en DESC;
-                """
-            )
-            rows = cur.fetchall() or []
-            return [
-                {
-                    "codigo_orden": r[0],
-                    "anio": r[1],
-                    "op": r[2],
-                    "sem": r[3],
-                    "proveedor": r[4],
-                    "fecha_pedido": r[5],
-                    "estado": r[6],
-                    "observaciones": r[7],
-                }
-                for r in rows
-            ]
-        finally:
-            cur.close()
-    except Exception as e:
-        print(f"[ERROR listar_ordenes_pedido_erp]: {type(e).__name__}: {e}", flush=True)
-        return []
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
-
-
-def _asegurar_tabla_cerrados_bd(conn) -> None:
-    sql_pg = """
-    CREATE TABLE IF NOT EXISTS public.presupuestos_cerrados_erp (
-        clave TEXT PRIMARY KEY,
-        anio TEXT NOT NULL DEFAULT '2026',
-        op TEXT NOT NULL DEFAULT 'ACP',
-        sem TEXT NOT NULL DEFAULT '0',
-        fecha_cierre TEXT NOT NULL,
-        payload_json TEXT NOT NULL,
-        actualizado_en TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-    );
-    """
-    cur = conn.cursor()
-    try:
-        cur.execute(sql_pg)
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        cur.close()
-
-
 def cargar_cerrados_bd() -> dict[str, dict]:
     conn = None
     try:
         conn = obtener_conexion()
-        _asegurar_tabla_cerrados_bd(conn)
         cur = conn.cursor()
         try:
-            cur.execute("SELECT clave, payload_json FROM public.presupuestos_cerrados_erp")
+            cur.execute("SELECT clave, payload_json FROM public.presupuestos_cerrados_erp;")
             rows = cur.fetchall()
         finally:
             cur.close()
@@ -449,7 +285,6 @@ def guardar_cerrado_bd(clave: str, paquete: dict) -> bool:
     conn = None
     try:
         conn = obtener_conexion()
-        _asegurar_tabla_cerrados_bd(conn)
         anio = str(paquete.get("anio") or "2026").strip()
         op = str(paquete.get("op") or "ACP").strip().upper()
         sem = normalizar_semana(paquete.get("sem")) or "0"
@@ -491,36 +326,6 @@ def guardar_cerrado_bd(clave: str, paquete: dict) -> bool:
                 pass
 
 
-def eliminar_cerrado_bd(clave: str) -> bool:
-    if not clave:
-        return False
-    conn = None
-    try:
-        conn = obtener_conexion()
-        _asegurar_tabla_cerrados_bd(conn)
-        cur = conn.cursor()
-        try:
-            cur.execute("DELETE FROM public.presupuestos_cerrados_erp WHERE clave = %s", (str(clave),))
-            conn.commit()
-        finally:
-            cur.close()
-        return True
-    except Exception as e:
-        if conn is not None:
-            try:
-                conn.rollback()
-            except Exception:
-                pass
-        print(f"[ERROR eliminar_cerrado_bd]: {type(e).__name__}: {e}", flush=True)
-        return False
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
-
-
 def _split_facturas(texto: str) -> list[str]:
     partes = re.split(r"[,;/|\n]+", str(texto or ""))
     out = []
@@ -543,7 +348,6 @@ def sincronizar_factura_bidireccional(
         return []
     prov = str(proveedor or "").strip().upper()
     facturas = _split_facturas(facturas_texto)
-    asegurar_esquema_erp_bd()
     conn = None
     try:
         conn = obtener_conexion()
@@ -599,7 +403,6 @@ def obtener_facturas_orden_bd(codigo_orden: str) -> list[str]:
     cod = str(codigo_orden or "").strip().upper()
     if not cod:
         return []
-    asegurar_esquema_erp_bd()
     conn = None
     try:
         conn = obtener_conexion()
@@ -628,7 +431,6 @@ def guardar_evidencia_orden_bd(codigo_orden: str, tipo_doc: str, nombre_archivo:
         return False
     digest = hashlib.sha256(raw_bytes).hexdigest()
     b64 = base64.b64encode(raw_bytes).decode("ascii")
-    asegurar_esquema_erp_bd()
     conn = None
     try:
         conn = obtener_conexion()
@@ -667,7 +469,6 @@ def listar_evidencias_orden_bd(codigo_orden: str) -> list[dict]:
     cod = str(codigo_orden or "").strip().upper()
     if not cod:
         return []
-    asegurar_esquema_erp_bd()
     conn = None
     try:
         conn = obtener_conexion()
@@ -675,7 +476,7 @@ def listar_evidencias_orden_bd(codigo_orden: str) -> list[dict]:
         try:
             cur.execute(
                 """
-                SELECT id, tipo_doc, nombre_archivo, mime_type, contenido_b64, creado_en
+                SELECT id, tipo_doc, nombre_archivo, mime_type, creado_en
                 FROM public.evidencias_ordenes_erp
                 WHERE codigo_orden = %s
                 ORDER BY id DESC;
@@ -689,8 +490,7 @@ def listar_evidencias_orden_bd(codigo_orden: str) -> list[dict]:
                     "tipo_doc": r[1],
                     "nombre_archivo": r[2],
                     "mime_type": r[3],
-                    "bytes": base64.b64decode(r[4]) if r[4] else b"",
-                    "creado_en": str(r[5]),
+                    "creado_en": str(r[4]),
                 }
                 for r in rows
             ]
@@ -709,7 +509,6 @@ def listar_evidencias_orden_bd(codigo_orden: str) -> list[dict]:
 def sincronizar_cuentas_desde_filas_bd(filas: list[dict], anio_def: str = "2026") -> None:
     if not filas:
         return
-    asegurar_esquema_erp_bd()
     grupos: dict[tuple[str, str], dict] = {}
     for f in filas:
         cod = str(f.get("ORDEN") or f.get("codigo_orden") or "").strip().upper()
@@ -734,7 +533,8 @@ def sincronizar_cuentas_desde_filas_bd(filas: list[dict], anio_def: str = "2026"
         tot = float(f.get("TOTAL") or 0.0)
         grupos[key]["monto"] = round(grupos[key]["monto"] + tot, 2)
         est = str(f.get("ESTADO PAGO") or "Pendiente").strip()
-        if est != "Cancelado":
+        canc_bool = bool(f.get("CANCELADO", False))
+        if not canc_bool and "Cancelado" not in est:
             grupos[key]["cancelado"] = False
         met = str(f.get("MÉTODO PAGO") or "").strip()
         if met and not grupos[key]["metodo_pago"]:
@@ -827,7 +627,6 @@ def registrar_deuda_manual_bd(
     observaciones: str = "",
     cancelado: bool = False,
 ) -> bool:
-    asegurar_esquema_erp_bd()
     prov = str(proveedor or "").strip().upper()
     if not prov:
         return False
@@ -883,7 +682,6 @@ def registrar_deuda_manual_bd(
 
 
 def listar_cuentas_por_pagar_bd() -> list[dict]:
-    asegurar_esquema_erp_bd()
     conn = None
     try:
         conn = obtener_conexion()
@@ -932,7 +730,6 @@ def listar_cuentas_por_pagar_bd() -> list[dict]:
 
 
 def actualizar_cuenta_por_pagar_bd(id_cuenta: str, cancelado: bool, metodo_pago: str, facturas_texto: str) -> bool:
-    asegurar_esquema_erp_bd()
     estado = "Cancelado" if cancelado else "Pendiente"
     fecha_pago = str(date.today()) if cancelado else ""
     facturas_limpias = ", ".join(_split_facturas(facturas_texto))
@@ -991,29 +788,7 @@ def actualizar_cuenta_por_pagar_bd(id_cuenta: str, cancelado: bool, metodo_pago:
                 pass
 
 
-def eliminar_cuenta_manual_bd(id_cuenta: str) -> bool:
-    conn = None
-    try:
-        conn = obtener_conexion()
-        cur = conn.cursor()
-        try:
-            cur.execute("DELETE FROM public.cuentas_por_pagar_erp WHERE id_cuenta = %s AND origen = 'MANUAL';", (id_cuenta,))
-            conn.commit()
-            return True
-        finally:
-            cur.close()
-    except Exception:
-        return False
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
-
-
 def limpiar_ordenes_vacias_bd(codigos_activos: set[str]) -> None:
-    asegurar_esquema_erp_bd()
     conn = None
     try:
         conn = obtener_conexion()
@@ -1036,7 +811,3 @@ def limpiar_ordenes_vacias_bd(codigos_activos: set[str]) -> None:
                 conn.close()
             except Exception:
                 pass
-
-
-def cargar_cierres_desde_presupuestos_bd(anio_def: str = "2026") -> dict[str, dict]:
-    return {}
