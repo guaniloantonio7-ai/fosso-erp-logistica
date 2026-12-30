@@ -38,12 +38,23 @@ PROVEEDORES_MAESTROS = [
     "MAKRO TRUX",
     "MAKRO CIX",
     "HALEMA",
+    "HALEMA TRUX",
+    "HALEMA CIX",
     "MOLINO",
     "PROLACNOR",
     "FRIGONOR",
     "SHUGUR",
     "YUGOCORP",
     "SANTA ISABEL",
+    "BODE",
+    "JOSAB",
+    "SALDAÑA",
+    "OVOFRESH",
+    "SUPERAVE",
+    "HUEVOS",
+    "KALIDAD",
+    "RAVINES ARROZ",
+    "CHARLY",
 ]
 
 CENTROS_COSTO = [
@@ -117,6 +128,8 @@ def predecir_rubro_insumo(insumo: str = "", proveedor: str = ""):
         return ("Verduras", "Coincidencia de verdura", 0.92)
     if any(k in txt for k in ["pollo", "res", "cerdo", "gallina", "pavita", "mondongo", "molleja", "chicharron"]):
         return ("Carnes", "Coincidencia cárnica", 0.90)
+    if any(k in txt for k in ["huevo", "ovofresh"]):
+        return ("Lácteos", "Coincidencia huevos", 0.88)
     if any(k in txt for k in ["arroz", "aceite", "azucar", "fideo", "lenteja", "menestra"]):
         return ("Abarrotes", "Coincidencia abarrotes", 0.88)
     return ("Insumos menores", "Regla base", 0.60)
@@ -143,6 +156,38 @@ def obtener_conexion():
 
 def _get_conn():
     return obtener_conexion()
+
+
+def listar_proveedores_bd() -> list[str]:
+    nombres = set()
+    conn = None
+    try:
+        conn = obtener_conexion()
+        cur = conn.cursor()
+        for sql in (
+            "SELECT nombre FROM public.proveedores;",
+            "SELECT nombre FROM public.proveedores_verduras;",
+            "SELECT DISTINCT proveedor FROM public.presupuestos;",
+            "SELECT DISTINCT proveedor FROM public.cuentas_por_pagar_erp;",
+        ):
+            try:
+                cur.execute(sql)
+                for (val,) in cur.fetchall() or []:
+                    limpio = " ".join(str(val or "").strip().upper().split())
+                    if limpio:
+                        nombres.add(limpio)
+            except Exception:
+                conn.rollback()
+        cur.close()
+    except Exception:
+        pass
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    return sorted(nombres)
 
 
 def generar_siguiente_codigo_orden(anio: str = "2026") -> str:
