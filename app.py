@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import re
 from datetime import date
@@ -8,6 +9,7 @@ from openpyxl.drawing.image import Image as XLImage
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 import db as db
 
@@ -369,6 +371,80 @@ def _resumen_en_vivo_presupuesto(filas_base: list[dict], editor_key: str, fallba
         "cancelado": total_canc,
         "pendiente": total_pend,
     }
+
+
+def _render_hoja_formula_presupuesto(filas: list[dict], rubros_exonerados: set[str], height: int = 380):
+    payload = json.dumps(filas, ensure_ascii=False)
+    exonerados = json.dumps(sorted(rubros_exonerados), ensure_ascii=False)
+    html = f"""
+    <div style="font-family: sans-serif; font-size: 12px; overflow:auto; max-height:{height}px; border:1px solid #cbd5e1; border-radius:6px;">
+      <table id="fosso-grid" style="width:100%; border-collapse:collapse;">
+        <thead style="position:sticky; top:0; background:#1B6B3A; color:#fff;">
+          <tr>
+            <th style="padding:6px; border:1px solid #cbd5e1;">ORDEN</th>
+            <th style="padding:6px; border:1px solid #cbd5e1;">PROVEEDOR</th>
+            <th style="padding:6px; border:1px solid #cbd5e1;">RUBRO</th>
+            <th style="padding:6px; border:1px solid #cbd5e1;">INSUMO</th>
+            <th style="padding:6px; border:1px solid #cbd5e1;">CANT</th>
+            <th style="padding:6px; border:1px solid #cbd5e1;">PRECIO</th>
+            <th style="padding:6px; border:1px solid #cbd5e1;">DESC</th>
+            <th style="padding:6px; border:1px solid #cbd5e1;">TOTAL (=)</th>
+            <th style="padding:6px; border:1px solid #cbd5e1;">SIN IGV (=)</th>
+            <th style="padding:6px; border:1px solid #cbd5e1;">FACTURA</th>
+            <th style="padding:6px; border:1px solid #cbd5e1;">ESTADO</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <script>
+      const rows = {payload};
+      const exonerados = new Set({exonerados}.map(s => s.toLowerCase()));
+      const tbody = document.querySelector("#fosso-grid tbody");
+
+      function calcRow(tr, rubro) {{
+        const cant = parseFloat(tr.querySelector(".cant").value) || 0;
+        const prec = parseFloat(tr.querySelector(".prec").value) || 0;
+        const desc = parseFloat(tr.querySelector(".desc").value) || 0;
+        const total = Math.round(((cant * prec) - desc) * 100) / 100;
+        const sinIgv = exonerados.has((rubro || "").toLowerCase())
+          ? total
+          : Math.round((total / 1.18) * 100) / 100;
+        tr.querySelector(".tot").textContent = total.toFixed(2);
+        tr.querySelector(".sinigv").textContent = sinIgv.toFixed(2);
+      }}
+
+      rows.forEach((r) => {{
+        const tr = document.createElement("tr");
+        const rubro = r.RUBRO || "";
+        const est = (r["ESTADO PAGO"] || (r.CANCELADO ? "Cancelado" : "Pendiente")).replace(/^[^a-zA-Z]+/, "");
+        tr.innerHTML = `
+          <td style="padding:4px; border:1px solid #e2e8f0;">${{r.ORDEN || ""}}</td>
+          <td style="padding:4px; border:1px solid #e2e8f0;">${{r.PROVEEDOR || ""}}</td>
+          <td style="padding:4px; border:1px solid #e2e8f0;">${{rubro}}</td>
+          <td style="padding:4px; border:1px solid #e2e8f0;">${{r.INSUMO || ""}}</td>
+          <td style="padding:2px; border:1px solid #e2e8f0;"><input class="cant" type="number" step="0.5" value="${{r.CANTIDAD ?? 0}}" style="width:70px;"></td>
+          <td style="padding:2px; border:1px solid #e2e8f0;"><input class="prec" type="number" step="0.01" value="${{r.PRECIO ?? 0}}" style="width:75px;"></td>
+          <td style="padding:2px; border:1px solid #e2e8f0;"><input class="desc" type="number" step="0.01" value="${{r.DESCUENTO ?? 0}}" style="width:70px;"></td>
+          <td class="tot" style="padding:4px 6px; border:1px solid #e2e8f0; text-align:right; font-weight:600; background:#f8fafc;">0.00</td>
+          <td class="sinigv" style="padding:4px 6px; border:1px solid #e2e8f0; text-align:right; background:#f8fafc;">0.00</td>
+          <td style="padding:2px; border:1px solid #e2e8f0;"><input class="fac" type="text" value="${{r["NÚMERO DE FACTURA"] || ""}}" style="width:110px;"></td>
+          <td style="padding:2px; border:1px solid #e2e8f0;">
+            <select class="est">
+              <option value="Pendiente" ${{est.toLowerCase().includes("pend") ? "selected" : ""}}>Pendiente</option>
+              <option value="Cancelado" ${{est.toLowerCase().includes("canc") ? "selected" : ""}}>Cancelado</option>
+            </select>
+          </td>
+        `;
+        tbody.appendChild(tr);
+        calcRow(tr, rubro);
+        tr.querySelectorAll(".cant, .prec, .desc").forEach(inp => {{
+          inp.addEventListener("input", () => calcRow(tr, rubro));
+        }});
+      }});
+    </script>
+    """
+    components.html(html, height=height, scrolling=False)
 
 
 # ---------- EXPORTADORES FORMATO FOSSO ----------
@@ -989,7 +1065,7 @@ if modulo == "Orden de pedido":
     _render_bloque_orden()
 
 # =========================================================
-# 2. PRESUPUESTOS (SIN SALTOS DE SCROLL + RESUMEN EN VIVO)
+# 2. PRESUPUESTOS (SIN SALTOS DE SCROLL + BARRA COMPACTA)
 # =========================================================
 elif modulo == "Presupuestos":
     tab_edit, tab_guard = st.tabs(["Editar presupuesto activo", "Presupuestos guardados (OP y SEM)"])
@@ -1066,16 +1142,45 @@ elif modulo == "Presupuestos":
 
             filas_recalc, metrics_live = _resumen_en_vivo_presupuesto(filas_activas, editor_key, fallback_fecha)
 
-            r1, r2, r3, r4, r5 = st.columns([1.2, 1.2, 1.2, 1.2, 1.6])
-            r1.metric("Total calculado", _fmt_soles(metrics_live["total"]))
-            r2.metric("Sin IGV", _fmt_soles(metrics_live["sin_igv"]))
-            r3.metric("Cancelado", _fmt_soles(metrics_live["cancelado"]))
-            r4.metric("Pendiente", _fmt_soles(metrics_live["pendiente"]))
-            with r5:
-                st.markdown("<br>", unsafe_allow_html=True)
-                if st.button("⚡ Recalcular TOTAL y SIN IGV", use_container_width=True):
+            st.markdown(
+                """
+                <style>
+                .fosso-kpi-bar {
+                    display: flex;
+                    flex-wrap: wrap;
+                    gap: 14px;
+                    align-items: center;
+                    font-size: 12.5px;
+                    color: #334155;
+                    background: #f8fafc;
+                    border: 1px solid #e2e8f0;
+                    border-radius: 6px;
+                    padding: 6px 12px;
+                    margin: 6px 0 10px 0;
+                }
+                .fosso-kpi-bar b { color: #0f172a; font-weight: 600; }
+                </style>
+                """,
+                unsafe_allow_html=True,
+            )
+            k_col, b_col = st.columns([5.2, 1.4], vertical_alignment="center")
+            with k_col:
+                st.markdown(
+                    f"<div class='fosso-kpi-bar'>"
+                    f"<span>Total: <b>{_fmt_soles(metrics_live['total'])}</b></span>"
+                    f"<span>Sin IGV: <b>{_fmt_soles(metrics_live['sin_igv'])}</b></span>"
+                    f"<span>🟢 Cancelado: <b>{_fmt_soles(metrics_live['cancelado'])}</b></span>"
+                    f"<span>🔴 Pendiente: <b>{_fmt_soles(metrics_live['pendiente'])}</b></span>"
+                    f"</div>",
+                    unsafe_allow_html=True,
+                )
+            with b_col:
+                if st.button("⚡ Recalcular", use_container_width=True):
                     st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_recalc
                     st.rerun()
+
+            with st.expander("Vista con fórmula instantánea en celda (solo cálculo visual)"):
+                _render_hoja_formula_presupuesto(filas_recalc, RUBROS_EXONERADOS_IGV, height=360)
 
             if filas_recalc:
                 op_dl = filas_recalc[0].get("OP", "ACP")
