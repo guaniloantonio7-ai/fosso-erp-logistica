@@ -647,7 +647,7 @@ if modulo == "Orden de pedido":
 
     st.subheader("CREAR ORDEN DE PEDIDO")
     txt_pega = st.text_area(
-        "Pega aquí filas desde Excel o WhatsApp (se ordena como INSUMO | UNIDAD | CANTIDAD)",
+        "insertar datos",
         height=110,
         placeholder="Arroz superior\tbolsa\t10\nCamote morado\tkg\t120",
         key="txt_pega_ord",
