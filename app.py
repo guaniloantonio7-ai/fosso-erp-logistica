@@ -85,22 +85,23 @@ st.session_state.setdefault("borrador_orden_items", [])
 st.session_state.setdefault("ordenes_en_curso", {})
 st.session_state.setdefault("presupuestos_guardados_bd", {})
 st.session_state.setdefault("_cxp_force_reload", True)
+st.session_state.setdefault("_ord_editor_ver", 0)
 
 
 # ---------- CACHÉ DE LECTURA (FLUIDEZ) ----------
-@st.cache_data(ttl=60, show_spinner=False)
+@st.cache_data(ttl=300, show_spinner=False)
 def _cached_cerrados() -> dict[str, dict]:
     fn = getattr(db, "cargar_cerrados_bd", None)
     return fn() if callable(fn) else {}
 
 
-@st.cache_data(ttl=60, show_spinner=False)
+@st.cache_data(ttl=300, show_spinner=False)
 def _cached_cuentas() -> list[dict]:
     fn = getattr(db, "listar_cuentas_por_pagar_bd", None)
     return fn() if callable(fn) else []
 
 
-@st.cache_data(ttl=120, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False)
 def _cached_proveedores_bd() -> list[str]:
     fn = getattr(db, "listar_proveedores_bd", None)
     return fn() if callable(fn) else []
@@ -598,8 +599,7 @@ with st.sidebar:
             limpio = re.sub(r"\s+", " ", nuevo_prov.strip().upper())
             if limpio and limpio not in st.session_state.proveedores_extra:
                 st.session_state.proveedores_extra.append(limpio)
-                st.success(f"Proveedor {limpio} agregado.")
-                st.rerun()
+                st.toast(f"Proveedor {limpio} agregado.", icon="🟢")
 
     with st.expander("Agregar rubro"):
         nuevo_rub = st.text_input("Nombre rubro", key="txt_nuevo_rub_global")
@@ -607,8 +607,7 @@ with st.sidebar:
             limpio = nuevo_rub.strip()
             if limpio and limpio not in st.session_state.rubros_extra:
                 st.session_state.rubros_extra.append(limpio)
-                st.success(f"Rubro {limpio} agregado.")
-                st.rerun()
+                st.toast(f"Rubro {limpio} agregado.", icon="🟢")
 
     with st.expander("Agregar Operacion"):
         nueva_op = st.text_input("Nombre operación (OP)", key="txt_nueva_op_global")
@@ -616,8 +615,7 @@ with st.sidebar:
             limpio = nueva_op.strip().upper()
             if limpio and limpio not in st.session_state.operaciones_extra:
                 st.session_state.operaciones_extra.append(limpio)
-                st.success(f"Operación {limpio} agregada.")
-                st.rerun()
+                st.toast(f"Operación {limpio} agregada.", icon="🟢")
 
     if st.button("🔄 Refrescar datos BD", use_container_width=True):
         _limpiar_cache_bd()
@@ -636,7 +634,7 @@ st.markdown(
 )
 
 # =========================================================
-# 1. ORDEN DE PEDIDO
+# 1. ORDEN DE PEDIDO (SIN SALTOS NI RECARGAS AL ASIGNAR)
 # =========================================================
 if modulo == "Orden de pedido":
     c1, c2, c3, c4 = st.columns(4)
@@ -655,6 +653,7 @@ if modulo == "Orden de pedido":
     if st.button("Ordenar y cargar copia y pega", type="primary"):
         nuevas = _parsear_copia_pega_orden(txt_pega)
         st.session_state.borrador_orden_items.extend(nuevas)
+        st.session_state["_ord_editor_ver"] += 1
         st.rerun()
 
     st.subheader("Agregar ítem manualmente")
@@ -671,87 +670,120 @@ if modulo == "Orden de pedido":
                 "CANTIDAD": float(cnt_m),
                 "PROVEEDOR": "",
             })
+            st.session_state["_ord_editor_ver"] += 1
             st.rerun()
 
-    df_ord_base = pd.DataFrame(
-        st.session_state.borrador_orden_items,
-        columns=["INSUMO", "UNIDAD", "CANTIDAD", "PROVEEDOR"],
-    )
-    df_ord_edit = st.data_editor(
-        df_ord_base,
-        num_rows="dynamic",
-        use_container_width=True,
-        hide_index=True,
-        column_config={
-            "PROVEEDOR": st.column_config.SelectboxColumn("PROVEEDOR", options=[""] + proveedores_opts),
-        },
-        key="editor_orden_secuencial",
-    )
-    st.session_state.borrador_orden_items = df_ord_edit.to_dict("records")
-
-    st.subheader("Asignar proveedor a bloque o unidad (genera ORD-YYYY-N por proveedor)")
-    a1, a2, a3 = st.columns([2, 1.5, 1.5])
-    prov_bloque = a1.selectbox("Proveedor para asignar", [""] + proveedores_opts, key="sel_prov_bloque_ord")
-    modo_asig = a2.selectbox("Aplicar a", ["Filas sin proveedor", "Todas las filas"], key="modo_asig_ord")
-    if a3.button("Asignar proveedor", use_container_width=True) and prov_bloque:
-        for row in st.session_state.borrador_orden_items:
-            if modo_asig == "Todas las filas" or not str(row.get("PROVEEDOR") or "").strip():
-                row["PROVEEDOR"] = prov_bloque
-        st.rerun()
-
-    filas_validas = [
-        r for r in st.session_state.borrador_orden_items
-        if str(r.get("INSUMO") or "").strip()
-    ]
-    resumen_bloques = {}
-    for r in filas_validas:
-        p = str(r.get("PROVEEDOR") or "SIN PROVEEDOR").strip().upper()
-        resumen_bloques[p] = resumen_bloques.get(p, 0) + 1
-    if resumen_bloques:
-        st.info(
-            "Bloques detectados (cada proveedor generará su propia orden al pasar a Presupuestos): "
-            + ", ".join(f"{k}: {v} ítem(s)" for k, v in resumen_bloques.items())
+    def _render_bloque_orden():
+        editor_key = f"editor_orden_secuencial_{st.session_state['_ord_editor_ver']}"
+        df_ord_base = pd.DataFrame(
+            st.session_state.borrador_orden_items,
+            columns=["INSUMO", "UNIDAD", "CANTIDAD", "PROVEEDOR"],
         )
 
-    b_col1, b_col2 = st.columns([1.4, 3.6])
-    if b_col1.button("Limpiar borrador", use_container_width=True):
-        st.session_state.borrador_orden_items = []
-        st.rerun()
+        def _sync_ediciones_editor():
+            ed = st.session_state.get(editor_key) or {}
+            items = list(st.session_state.borrador_orden_items)
+            for idx_str, cambios in (ed.get("edited_rows") or {}).items():
+                idx = int(idx_str)
+                if 0 <= idx < len(items):
+                    for k, v in cambios.items():
+                        items[idx][k] = v
+            for fila_add in (ed.get("added_rows") or []):
+                items.append({
+                    "INSUMO": str(fila_add.get("INSUMO") or "").upper(),
+                    "UNIDAD": str(fila_add.get("UNIDAD") or "und"),
+                    "CANTIDAD": float(fila_add.get("CANTIDAD") or 0.0),
+                    "PROVEEDOR": str(fila_add.get("PROVEEDOR") or ""),
+                })
+            deleted = set(ed.get("deleted_rows") or [])
+            if deleted:
+                items = [it for i, it in enumerate(items) if i not in deleted]
+            st.session_state.borrador_orden_items = items
 
-    if b_col2.button("SIGUIENTE → Enviar a Presupuestos", type="primary", use_container_width=True, disabled=(not filas_validas)):
-        filas_pres = []
+        st.data_editor(
+            df_ord_base,
+            num_rows="dynamic",
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "PROVEEDOR": st.column_config.SelectboxColumn("PROVEEDOR", options=[""] + proveedores_opts),
+            },
+            key=editor_key,
+            on_change=_sync_ediciones_editor,
+        )
+
+        st.subheader("Asignar proveedor a bloque o unidad (genera ORD-YYYY-N por proveedor)")
+        a1, a2, a3 = st.columns([2, 1.5, 1.5])
+        prov_bloque = a1.selectbox("Proveedor para asignar", [""] + proveedores_opts, key="sel_prov_bloque_ord")
+        modo_asig = a2.selectbox("Aplicar a", ["Filas sin proveedor", "Todas las filas"], key="modo_asig_ord")
+        if a3.button("Asignar proveedor", use_container_width=True) and prov_bloque:
+            _sync_ediciones_editor()
+            for row in st.session_state.borrador_orden_items:
+                if modo_asig == "Todas las filas" or not str(row.get("PROVEEDOR") or "").strip():
+                    row["PROVEEDOR"] = prov_bloque
+            st.session_state["_ord_editor_ver"] += 1
+            st.rerun(scope="fragment") if hasattr(st, "rerun") else None
+
+        filas_validas = [
+            r for r in st.session_state.borrador_orden_items
+            if str(r.get("INSUMO") or "").strip()
+        ]
+        resumen_bloques = {}
         for r in filas_validas:
-            prov = str(r.get("PROVEEDOR") or "SIN PROVEEDOR").strip().upper()
-            ins = str(r.get("INSUMO") or "").strip().upper()
-            rub_pred = _predecir_rubro(ins, prov)
-            filas_pres.append({
-                "AÑO": anio_ord,
-                "OP": op_ord,
-                "SEM": sem_ord,
-                "FECHA_PEDIDO": str(fecha_ord),
-                "ORDEN": "",
-                "ORDEN_ORIGEN": "",
-                "PROVEEDOR": prov,
-                "RUBRO": rub_pred,
-                "INSUMO": ins,
-                "UNIDAD": str(r.get("UNIDAD") or "und").strip() or "und",
-                "CANTIDAD": float(r.get("CANTIDAD") or 0.0),
-                "PRECIO": 0.0,
-                "DESCUENTO": 0.0,
-                "TOTAL": 0.0,
-                "COSTO SIN IGV": 0.0,
-                "NÚMERO DE FACTURA": "",
-                "CANCELADO": False,
-                "ESTADO PAGO": "🔴 Pendiente",
-                "MÉTODO PAGO": "",
-                "OBSERVACIONES": "",
-            })
-        filas_sinc = _sincronizar_ordenes_y_cuentas(filas_pres, anio_def=anio_ord)
-        st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_sinc
-        st.session_state.borrador_orden_items = []
-        st.session_state.modulo_activo = "Presupuestos"
-        st.session_state.pendiente_modulo = "Presupuestos"
-        st.rerun()
+            p = str(r.get("PROVEEDOR") or "SIN PROVEEDOR").strip().upper()
+            resumen_bloques[p] = resumen_bloques.get(p, 0) + 1
+        if resumen_bloques:
+            st.caption(
+                "Bloques detectados: "
+                + ", ".join(f"{k}: {v} ítem(s)" for k, v in resumen_bloques.items())
+            )
+
+        b_col1, b_col2 = st.columns([1.4, 3.6])
+        if b_col1.button("Limpiar borrador", use_container_width=True):
+            st.session_state.borrador_orden_items = []
+            st.session_state["_ord_editor_ver"] += 1
+            st.rerun(scope="fragment") if hasattr(st, "rerun") else None
+
+        if b_col2.button("SIGUIENTE → Enviar a Presupuestos", type="primary", use_container_width=True, disabled=(not filas_validas)):
+            filas_pres = []
+            for r in filas_validas:
+                prov = str(r.get("PROVEEDOR") or "SIN PROVEEDOR").strip().upper()
+                ins = str(r.get("INSUMO") or "").strip().upper()
+                rub_pred = _predecir_rubro(ins, prov)
+                filas_pres.append({
+                    "AÑO": anio_ord,
+                    "OP": op_ord,
+                    "SEM": sem_ord,
+                    "FECHA_PEDIDO": str(fecha_ord),
+                    "ORDEN": "",
+                    "ORDEN_ORIGEN": "",
+                    "PROVEEDOR": prov,
+                    "RUBRO": rub_pred,
+                    "INSUMO": ins,
+                    "UNIDAD": str(r.get("UNIDAD") or "und").strip() or "und",
+                    "CANTIDAD": float(r.get("CANTIDAD") or 0.0),
+                    "PRECIO": 0.0,
+                    "DESCUENTO": 0.0,
+                    "TOTAL": 0.0,
+                    "COSTO SIN IGV": 0.0,
+                    "NÚMERO DE FACTURA": "",
+                    "CANCELADO": False,
+                    "ESTADO PAGO": "🔴 Pendiente",
+                    "MÉTODO PAGO": "",
+                    "OBSERVACIONES": "",
+                })
+            filas_sinc = _sincronizar_ordenes_y_cuentas(filas_pres, anio_def=anio_ord)
+            st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_sinc
+            st.session_state.borrador_orden_items = []
+            st.session_state["_ord_editor_ver"] += 1
+            st.session_state.modulo_activo = "Presupuestos"
+            st.session_state.pendiente_modulo = "Presupuestos"
+            st.rerun()
+
+    if hasattr(st, "fragment"):
+        st.fragment(_render_bloque_orden)()
+    else:
+        _render_bloque_orden()
 
 # =========================================================
 # 2. PRESUPUESTOS
