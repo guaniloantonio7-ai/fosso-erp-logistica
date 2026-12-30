@@ -40,6 +40,8 @@ DEFAULT_OPERACIONES = [
     "DANPER GRAU",
     "STI",
     "CARRANZA",
+    "AGROLMOS",
+    "FOOD BANK",
 ]
 
 DEFAULT_PROVEEDORES = [
@@ -63,6 +65,8 @@ DEFAULT_PROVEEDORES = [
     "KALIDAD",
     "RAVINES ARROZ",
     "CHARLY",
+    "INDUSTRIAS REGINA CHU S.A.C",
+    "FOOD BANK",
 ]
 
 DEFAULT_RUBROS = [
@@ -86,6 +90,8 @@ st.session_state.setdefault("ordenes_en_curso", {})
 st.session_state.setdefault("presupuestos_guardados_bd", {})
 st.session_state.setdefault("_cxp_force_reload", True)
 st.session_state.setdefault("_ord_editor_nonce", 0)
+st.session_state.setdefault("_pres_editor_nonce", 0)
+st.session_state.setdefault("_pres_fecha_ref", str(date.today()))
 
 
 # ---------- CACHÉ DE LECTURA (FLUIDEZ) ----------
@@ -258,6 +264,38 @@ def _normalizar_filas_borrador(df_or_rows) -> list[dict]:
     return out
 
 
+def _recalcular_fila_presupuesto(r: dict, fallback_fecha: str = "") -> dict:
+    rub = str(r.get("RUBRO") or "Insumos menores").strip()
+    cant = round(float(r.get("CANTIDAD") or 0.0), 2)
+    prec = round(float(r.get("PRECIO") or 0.0), 2)
+    desc = round(float(r.get("DESCUENTO") or 0.0), 2)
+    tot = round((cant * prec) - desc, 2)
+    cancelado = bool(r.get("CANCELADO", False))
+    orden_limpia = str(r.get("ORDEN") or "").strip().upper()
+    return {
+        "ORDEN": orden_limpia,
+        "ORDEN_ORIGEN": str(r.get("ORDEN_ORIGEN") or orden_limpia).strip().upper(),
+        "AÑO": str(r.get("AÑO") or "2026").strip(),
+        "OP": str(r.get("OP") or "ACP").strip().upper(),
+        "SEM": _norm_sem(r.get("SEM")) or "0",
+        "FECHA_PEDIDO": str(r.get("FECHA_PEDIDO") or fallback_fecha or date.today()),
+        "PROVEEDOR": str(r.get("PROVEEDOR") or "SIN PROVEEDOR").strip().upper(),
+        "RUBRO": rub,
+        "INSUMO": str(r.get("INSUMO") or "").strip().upper(),
+        "UNIDAD": str(r.get("UNIDAD") or "und").strip() or "und",
+        "CANTIDAD": cant,
+        "PRECIO": prec,
+        "DESCUENTO": desc,
+        "TOTAL": tot,
+        "COSTO SIN IGV": _calc_sin_igv(tot, rub),
+        "NÚMERO DE FACTURA": str(r.get("NÚMERO DE FACTURA") or "").strip().upper(),
+        "CANCELADO": cancelado,
+        "ESTADO PAGO": "🟢 Cancelado" if cancelado else "🔴 Pendiente",
+        "MÉTODO PAGO": str(r.get("MÉTODO PAGO") or "").strip(),
+        "OBSERVACIONES": str(r.get("OBSERVACIONES") or "").strip(),
+    }
+
+
 # ---------- EXPORTADORES FORMATO FOSSO ----------
 def _generar_excel_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedido: str, observaciones: str = "—") -> bytes:
     wb = openpyxl.Workbook()
@@ -335,6 +373,75 @@ def _generar_excel_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedi
     widths = [16, 20, 42, 12, 12, 26]
     for i, w in enumerate(widths, start=1):
         ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
+
+    bio = io.BytesIO()
+    wb.save(bio)
+    return bio.getvalue()
+
+
+def _generar_excel_cxp_por_proveedor(df_cxp: pd.DataFrame) -> bytes:
+    wb = openpyxl.Workbook()
+    thin = Side(style="thin", color="BFBFBF")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    hdr_fill = PatternFill("solid", fgColor="1B6B3A")
+    ok_fill = PatternFill("solid", fgColor="D9EAD3")
+    pend_fill = PatternFill("solid", fgColor="F4CCCC")
+
+    ws_res = wb.active
+    ws_res.title = "RESUMEN"
+    headers = [
+        "FECHA PEDIDO", "FECHA PAGO", "SEM", "RUBRO", "OP", "PROVEEDOR",
+        "MONTO", "ESTADO", "X", "SALDO PENDIENTE", "FACTURAS",
+    ]
+    ws_res.append(headers)
+    for col_i in range(1, len(headers) + 1):
+        c = ws_res.cell(row=1, column=col_i)
+        c.fill = hdr_fill
+        c.font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+        c.border = border
+
+    def _escribir_hoja(ws, sub_df: pd.DataFrame):
+        if ws is not ws_res:
+            ws.append(headers)
+            for col_i in range(1, len(headers) + 1):
+                c = ws.cell(row=1, column=col_i)
+                c.fill = hdr_fill
+                c.font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+                c.border = border
+        for _, r in sub_df.iterrows():
+            cancelado = str(r.get("estado_pago") or "").upper() == "CANCELADO"
+            monto = float(r.get("monto_total") or 0.0)
+            saldo = 0.0 if cancelado else round(monto, 2)
+            row_vals = [
+                str(r.get("fecha_pedido") or ""),
+                str(r.get("fecha_pago") or ""),
+                str(r.get("sem") or ""),
+                str(r.get("rubro") or "Insumos menores"),
+                str(r.get("op") or ""),
+                str(r.get("proveedor") or ""),
+                round(monto, 2),
+                "CANCELADO" if cancelado else "PENDIENTE",
+                "X" if cancelado else "",
+                saldo,
+                str(r.get("facturas_texto") or ""),
+            ]
+            ws.append(row_vals)
+            curr_r = ws.max_row
+            for c_i in range(1, len(row_vals) + 1):
+                cell = ws.cell(row=curr_r, column=c_i)
+                cell.font = Font(name="Calibri", size=9.5)
+                cell.border = border
+                if c_i in (7, 10):
+                    cell.number_format = '"S/ "#,##0.00'
+                if c_i == 8:
+                    cell.fill = ok_fill if cancelado else pend_fill
+
+    if not df_cxp.empty:
+        _escribir_hoja(ws_res, df_cxp)
+        for prov in sorted({str(p).strip().upper() for p in df_cxp["proveedor"].dropna() if str(p).strip()}):
+            safe_title = re.sub(r"[\\/*?:\[\]]", "_", prov)[:31] or "PROV"
+            ws_p = wb.create_sheet(title=safe_title)
+            _escribir_hoja(ws_p, df_cxp[df_cxp["proveedor"].astype(str).str.upper() == prov])
 
     bio = io.BytesIO()
     wb.save(bio)
@@ -696,6 +803,7 @@ if modulo == "Orden de pedido":
             st.session_state["_ord_editor_nonce"] += 1
             st.rerun()
 
+    @st.fragment
     def _render_bloque_orden():
         editor_key = f"editor_orden_secuencial_{st.session_state['_ord_editor_nonce']}"
         df_ord_base = pd.DataFrame(
@@ -743,8 +851,7 @@ if modulo == "Orden de pedido":
                     row["PROVEEDOR"] = prov_limpio
             st.session_state.borrador_orden_items = filas_edit
             st.session_state["_ord_editor_nonce"] += 1
-            if hasattr(st, "rerun"):
-                st.rerun(scope="fragment")
+            st.rerun(scope="fragment")
 
         filas_actuales = _normalizar_filas_borrador(df_ord_actual)
         filas_validas = [r for r in filas_actuales if r.get("INSUMO")]
@@ -762,8 +869,7 @@ if modulo == "Orden de pedido":
         if b_col1.button("LIMPIAR BORRADOR", use_container_width=True):
             st.session_state.borrador_orden_items = []
             st.session_state["_ord_editor_nonce"] += 1
-            if hasattr(st, "rerun"):
-                st.rerun(scope="fragment")
+            st.rerun(scope="fragment")
 
         if b_col2.button("SIGUIENTE → ENVIAR A PRESUPUESTOS", type="primary", use_container_width=True, disabled=(not filas_validas)):
             filas_pres = []
@@ -795,114 +901,122 @@ if modulo == "Orden de pedido":
                 })
             filas_sinc = _sincronizar_ordenes_y_cuentas(filas_pres, anio_def=anio_ord)
             st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_sinc
+            st.session_state["_pres_fecha_ref"] = str(fecha_ord)
+            st.session_state["_pres_editor_nonce"] += 1
             st.session_state.borrador_orden_items = []
             st.session_state["_ord_editor_nonce"] += 1
             st.session_state.modulo_activo = "Presupuestos"
             st.session_state.pendiente_modulo = "Presupuestos"
             st.rerun()
 
-    if hasattr(st, "fragment"):
-        st.fragment(_render_bloque_orden)()
-    else:
-        _render_bloque_orden()
+    _render_bloque_orden()
 
 # =========================================================
-# 2. PRESUPUESTOS
+# 2. PRESUPUESTOS (ACTUALIZACIÓN INMEDIATA SIN SALTOS)
 # =========================================================
 elif modulo == "Presupuestos":
     tab_edit, tab_guard = st.tabs(["Editar presupuesto activo", "Presupuestos guardados (OP y SEM)"])
-    filas_activas = st.session_state.presupuestos_guardados_bd.get("ACTIVO") or []
 
     with tab_edit:
+        filas_activas = st.session_state.presupuestos_guardados_bd.get("ACTIVO") or []
         if not filas_activas:
             st.info("No hay presupuesto activo. Crea uno en **Orden de pedido**.")
         else:
-            sin_precio_ord = sorted({
-                str(f.get("ORDEN") or "")
-                for f in filas_activas
-                if float(f.get("PRECIO") or 0.0) <= 0
-            })
-            if sin_precio_ord:
-                st.warning(f"Indicador: **{len(sin_precio_ord)}** orden(es) sin precio aún → {', '.join(sin_precio_ord)}")
-            else:
-                st.success("Todas las órdenes tienen precio unitario asignado.")
-
-            df_p = pd.DataFrame(filas_activas)
             cols_show = [
                 "ORDEN", "ORDEN_ORIGEN", "AÑO", "OP", "SEM", "PROVEEDOR", "RUBRO",
                 "INSUMO", "UNIDAD", "CANTIDAD", "PRECIO", "DESCUENTO", "TOTAL",
                 "COSTO SIN IGV", "NÚMERO DE FACTURA", "CANCELADO", "ESTADO PAGO", "MÉTODO PAGO", "OBSERVACIONES",
             ]
-            for c in cols_show:
-                if c not in df_p.columns:
-                    df_p[c] = "" if c != "CANCELADO" else False
 
-            df_p["CANCELADO"] = df_p["CANCELADO"].astype(bool)
-            df_p["ESTADO PAGO"] = df_p["CANCELADO"].map(lambda b: "🟢 Cancelado" if b else "🔴 Pendiente")
+            @st.fragment
+            def _render_bloque_presupuestos():
+                filas_curr = list(st.session_state.presupuestos_guardados_bd.get("ACTIVO") or [])
+                if not filas_curr:
+                    return
 
-            df_p_edit = st.data_editor(
-                df_p[cols_show],
-                num_rows="dynamic",
-                use_container_width=True,
-                hide_index=True,
-                disabled=["TOTAL", "COSTO SIN IGV", "ESTADO PAGO"],
-                column_config={
-                    "PROVEEDOR": st.column_config.SelectboxColumn("PROVEEDOR", options=proveedores_opts, required=True),
-                    "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_opts, required=True),
-                    "CANCELADO": st.column_config.CheckboxColumn("Pago (✓ Cancelado)", default=False),
-                    "MÉTODO PAGO": st.column_config.SelectboxColumn("MÉTODO PAGO", options=[""] + metodos_opts),
-                },
-                key="editor_presupuestos_main",
-            )
-
-            filas_recalc = []
-            for _, r in df_p_edit.iterrows():
-                ins = str(r.get("INSUMO") or "").strip().upper()
-                if not ins:
-                    continue
-                rub = str(r.get("RUBRO") or "Insumos menores").strip()
-                cant = round(float(r.get("CANTIDAD") or 0.0), 2)
-                prec = round(float(r.get("PRECIO") or 0.0), 2)
-                desc = round(float(r.get("DESCUENTO") or 0.0), 2)
-                tot = round((cant * prec) - desc, 2)
-                cancelado = bool(r.get("CANCELADO", False))
-                filas_recalc.append({
-                    "ORDEN": str(r.get("ORDEN") or "").strip().upper(),
-                    "ORDEN_ORIGEN": str(r.get("ORDEN_ORIGEN") or r.get("ORDEN") or "").strip().upper(),
-                    "AÑO": str(r.get("AÑO") or "2026").strip(),
-                    "OP": str(r.get("OP") or "ACP").strip().upper(),
-                    "SEM": _norm_sem(r.get("SEM")) or "0",
-                    "PROVEEDOR": str(r.get("PROVEEDOR") or "SIN PROVEEDOR").strip().upper(),
-                    "RUBRO": rub,
-                    "INSUMO": ins,
-                    "UNIDAD": str(r.get("UNIDAD") or "und").strip() or "und",
-                    "CANTIDAD": cant,
-                    "PRECIO": prec,
-                    "DESCUENTO": desc,
-                    "TOTAL": tot,
-                    "COSTO SIN IGV": _calc_sin_igv(tot, rub),
-                    "NÚMERO DE FACTURA": str(r.get("NÚMERO DE FACTURA") or "").strip().upper(),
-                    "CANCELADO": cancelado,
-                    "ESTADO PAGO": "🟢 Cancelado" if cancelado else "🔴 Pendiente",
-                    "MÉTODO PAGO": str(r.get("MÉTODO PAGO") or "").strip(),
-                    "OBSERVACIONES": str(r.get("OBSERVACIONES") or "").strip(),
+                sin_precio_ord = sorted({
+                    str(f.get("ORDEN") or "")
+                    for f in filas_curr
+                    if float(f.get("PRECIO") or 0.0) <= 0
                 })
+                if sin_precio_ord:
+                    st.warning(f"Indicador: **{len(sin_precio_ord)}** orden(es) sin precio aún → {', '.join(sin_precio_ord)}")
+                else:
+                    st.success("Todas las órdenes tienen precio unitario asignado.")
 
-            if filas_recalc != filas_activas:
-                st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_recalc
-                st.rerun()
+                editor_key = f"editor_presupuestos_{st.session_state['_pres_editor_nonce']}"
+                df_p = pd.DataFrame(filas_curr)
+                for c in cols_show:
+                    if c not in df_p.columns:
+                        df_p[c] = "" if c != "CANCELADO" else False
+                df_p["CANCELADO"] = df_p["CANCELADO"].astype(bool)
+                df_p["ESTADO PAGO"] = df_p["CANCELADO"].map(lambda b: "🟢 Cancelado" if b else "🔴 Pendiente")
+                df_base = df_p[cols_show].reset_index(drop=True)
 
-            if filas_recalc:
-                op_dl = filas_recalc[0].get("OP", "ACP")
-                sem_dl = filas_recalc[0].get("SEM", "0")
-                fec_dl = str(filas_activas[0].get("FECHA_PEDIDO") or date.today())
-                xl_ord = _generar_excel_orden_pedido(filas_recalc, op_dl, sem_dl, fec_dl)
-                st.download_button(
-                    "📥 Descargar Orden de Pedido (.xlsx)",
-                    data=xl_ord,
-                    file_name=f"Orden_Pedido_{op_dl}_Sem{sem_dl}.xlsx",
-                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                def _on_change_presupuesto():
+                    state = st.session_state.get(editor_key) or {}
+                    edited = state.get("edited_rows") or {}
+                    added = state.get("added_rows") or []
+                    deleted = set(state.get("deleted_rows") or [])
+                    if not edited and not added and not deleted:
+                        return
+
+                    base_rows = [dict(x) for x in (st.session_state.presupuestos_guardados_bd.get("ACTIVO") or [])]
+                    fallback_fecha = st.session_state.get("_pres_fecha_ref", str(date.today()))
+
+                    for idx_str, cambios in edited.items():
+                        idx = int(idx_str)
+                        if 0 <= idx < len(base_rows):
+                            fila_upd = dict(base_rows[idx])
+                            fila_upd.update(cambios)
+                            base_rows[idx] = _recalcular_fila_presupuesto(fila_upd, fallback_fecha)
+
+                    for fila_add in added:
+                        if str(fila_add.get("INSUMO") or "").strip():
+                            base_rows.append(_recalcular_fila_presupuesto(fila_add, fallback_fecha))
+
+                    if deleted:
+                        base_rows = [row for i, row in enumerate(base_rows) if i not in deleted]
+
+                    st.session_state.presupuestos_guardados_bd["ACTIVO"] = base_rows
+                    st.session_state["_pres_editor_nonce"] += 1
+
+                st.data_editor(
+                    df_base,
+                    num_rows="dynamic",
+                    use_container_width=True,
+                    hide_index=True,
+                    disabled=["TOTAL", "COSTO SIN IGV", "ESTADO PAGO"],
+                    column_config={
+                        "PROVEEDOR": st.column_config.SelectboxColumn("PROVEEDOR", options=proveedores_opts, required=True),
+                        "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_opts, required=True),
+                        "CANCELADO": st.column_config.CheckboxColumn("Pago (✓ Cancelado)", default=False),
+                        "MÉTODO PAGO": st.column_config.SelectboxColumn("MÉTODO PAGO", options=[""] + metodos_opts),
+                    },
+                    key=editor_key,
+                    on_change=_on_change_presupuesto,
                 )
+
+                filas_actualizadas = st.session_state.presupuestos_guardados_bd.get("ACTIVO") or []
+                if filas_actualizadas:
+                    op_dl = filas_actualizadas[0].get("OP", "ACP")
+                    sem_dl = filas_actualizadas[0].get("SEM", "0")
+                    fec_dl = str(filas_actualizadas[0].get("FECHA_PEDIDO") or st.session_state.get("_pres_fecha_ref") or date.today())
+                    xl_ord = _generar_excel_orden_pedido(filas_actualizadas, op_dl, sem_dl, fec_dl)
+                    st.download_button(
+                        "📥 Descargar Orden de Pedido (.xlsx)",
+                        data=xl_ord,
+                        file_name=f"Orden_Pedido_{op_dl}_Sem{sem_dl}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    )
+
+            _render_bloque_presupuestos()
+
+            filas_recalc = [
+                _recalcular_fila_presupuesto(r, st.session_state.get("_pres_fecha_ref", str(date.today())))
+                for r in (st.session_state.presupuestos_guardados_bd.get("ACTIVO") or [])
+                if str(r.get("INSUMO") or "").strip()
+            ]
 
             st.subheader("Adjuntar archivos y facturas múltiples a una orden")
             ordenes_disp = sorted({f["ORDEN"] for f in filas_recalc if f.get("ORDEN")})
@@ -923,6 +1037,7 @@ elif modulo == "Presupuestos":
                     if arch_adj is not None and callable(fn_ev):
                         fn_ev(ord_adj, "ADJ_PRES", arch_adj.name, arch_adj.getvalue(), arch_adj.type or "application/octet-stream")
                     st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_recalc
+                    st.session_state["_pres_editor_nonce"] += 1
                     _limpiar_cache_bd()
                     st.success(f"Actualizada {ord_adj} y sincronizada con Cuentas por pagar.")
                     st.rerun()
@@ -931,6 +1046,7 @@ elif modulo == "Presupuestos":
             if ac1.button("Guardar en Presupuestos guardados (OP y SEM)", use_container_width=True):
                 filas_sinc = _sincronizar_ordenes_y_cuentas(filas_recalc)
                 st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_sinc
+                st.session_state["_pres_editor_nonce"] += 1
                 grupos_g = {}
                 for f in filas_sinc:
                     grupos_g.setdefault(f"{f['AÑO']}|{f['OP']}|{f['SEM']}", []).append(f)
@@ -942,6 +1058,7 @@ elif modulo == "Presupuestos":
             if ac2.button("Reasignar proveedores / Sincronizar", use_container_width=True):
                 filas_sinc = _sincronizar_ordenes_y_cuentas(filas_recalc)
                 st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_sinc
+                st.session_state["_pres_editor_nonce"] += 1
                 st.rerun()
 
             if ac3.button("CERRAR PRESUPUESTO →", type="primary", use_container_width=True):
@@ -986,52 +1103,114 @@ elif modulo == "Presupuestos":
                 st.rerun()
 
 # =========================================================
-# 3. CUENTAS POR PAGAR
+# 3. CUENTAS POR PAGAR (ESENCIA EXCEL POR PROVEEDOR)
 # =========================================================
 elif modulo == "Cuentas por pagar":
     if "cxp_rows_cache" not in st.session_state or st.session_state.get("_cxp_force_reload", True):
         st.session_state["cxp_rows_cache"] = _cached_cuentas()
         st.session_state["_cxp_force_reload"] = False
 
-    cuentas = st.session_state["cxp_rows_cache"]
+    cuentas = st.session_state["cxp_rows_cache"] or []
     df_c = pd.DataFrame(cuentas) if cuentas else pd.DataFrame(columns=[
-        "id_cuenta", "codigo_orden", "origen", "anio", "op", "sem", "proveedor",
+        "id_cuenta", "codigo_orden", "origen", "anio", "op", "sem", "rubro", "proveedor",
         "fecha_pedido", "fecha_pago", "estado_pago", "metodo_pago", "monto_total", "facturas_texto", "observaciones"
     ])
 
-    f1, f2, f3 = st.columns(3)
-    prov_f = f1.selectbox("Proveedor", ["Todos"] + sorted(df_c["proveedor"].dropna().unique().tolist()) if not df_c.empty else ["Todos"])
-    est_f = f2.selectbox("Estado", ["Todos", "Pendiente", "Cancelado"])
-    op_f = f3.selectbox("OP", ["Todos"] + sorted(df_c["op"].dropna().unique().tolist()) if not df_c.empty else ["Todos"])
+    for col_def, val_def in [
+        ("rubro", "Insumos menores"),
+        ("fecha_pago", ""),
+        ("estado_pago", "Pendiente"),
+        ("metodo_pago", ""),
+        ("facturas_texto", ""),
+        ("monto_total", 0.0),
+    ]:
+        if col_def not in df_c.columns:
+            df_c[col_def] = val_def
+
+    df_c["monto_total"] = pd.to_numeric(df_c["monto_total"], errors="coerce").fillna(0.0)
+    df_c["CANCELADO"] = df_c["estado_pago"].astype(str).str.upper().eq("CANCELADO")
+    df_c["SALDO_PENDIENTE"] = df_c.apply(
+        lambda r: 0.0 if r["CANCELADO"] else round(float(r["monto_total"]), 2),
+        axis=1,
+    )
+
+    proveedores_hojas = sorted({
+        str(p).strip().upper()
+        for p in df_c["proveedor"].dropna().tolist()
+        if str(p).strip()
+    })
+    pestanas_prov = ["TODAS (RESUMEN)"] + proveedores_hojas
+
+    col_f1, col_f2, col_f3, col_dl = st.columns([2.2, 1.2, 1.2, 1.6])
+    hoja_sel = col_f1.selectbox("Hoja / Proveedor (estilo Excel)", pestanas_prov, key="cxp_hoja_prov")
+    op_f = col_f2.selectbox(
+        "OP",
+        ["Todos"] + sorted(df_c["op"].dropna().astype(str).unique().tolist()) if not df_c.empty else ["Todos"],
+        key="cxp_op_filter",
+    )
+    est_f = col_f3.selectbox("Estado", ["Todos", "PENDIENTE", "CANCELADO"], key="cxp_est_filter")
+    with col_dl:
+        st.markdown("<br>", unsafe_allow_html=True)
+        st.download_button(
+            "📥 Excel por proveedor",
+            data=_generar_excel_cxp_por_proveedor(df_c),
+            file_name=f"CUENTAS_POR_PAGAR_{date.today().year}_FOSSO.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+        )
 
     df_view = df_c.copy()
     if not df_view.empty:
-        if prov_f != "Todos":
-            df_view = df_view[df_view["proveedor"] == prov_f]
-        if est_f != "Todos":
-            df_view = df_view[df_view["estado_pago"] == est_f]
+        if hoja_sel != "TODAS (RESUMEN)":
+            df_view = df_view[df_view["proveedor"].astype(str).str.upper() == hoja_sel]
         if op_f != "Todos":
-            df_view = df_view[df_view["op"] == op_f]
+            df_view = df_view[df_view["op"].astype(str) == op_f]
+        if est_f != "Todos":
+            df_view = df_view[df_view["estado_pago"].astype(str).str.upper() == est_f]
 
-    pend_total = float(df_view[df_view["estado_pago"] == "Pendiente"]["monto_total"].sum()) if not df_view.empty else 0.0
-    canc_total = float(df_view[df_view["estado_pago"] == "Cancelado"]["monto_total"].sum()) if not df_view.empty else 0.0
-    m1, m2, m3 = st.columns(3)
-    m1.metric("🔴 Deuda pendiente", _fmt_soles(pend_total))
-    m2.metric("🟢 Cancelado", _fmt_soles(canc_total))
-    m3.metric("Registros", len(df_view))
+    total_monto = float(df_view["monto_total"].sum()) if not df_view.empty else 0.0
+    saldo_pend = float(df_view["SALDO_PENDIENTE"].sum()) if not df_view.empty else 0.0
+    total_canc = round(total_monto - saldo_pend, 2)
 
-    if not df_view.empty:
-        df_view = df_view.reset_index(drop=True)
-        df_view["ELIMINAR"] = False
-        df_view["CANCELADO"] = df_view["estado_pago"] == "Cancelado"
-        df_view["INDICADOR"] = df_view["CANCELADO"].map(lambda b: "🟢 Cancelado" if b else "🔴 Pendiente")
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Monto acumulado", _fmt_soles(total_monto))
+    m2.metric("🟢 Cancelado", _fmt_soles(total_canc))
+    m3.metric("🔴 Saldo pendiente (K)", _fmt_soles(saldo_pend))
+    m4.metric("Filas", len(df_view))
+
+    if not df_c.empty and hoja_sel == "TODAS (RESUMEN)":
+        resumen_prov = (
+            df_c.groupby("proveedor", as_index=False)
+            .agg(
+                FILAS=("id_cuenta", "count"),
+                TOTAL=("monto_total", "sum"),
+                SALDO_PENDIENTE=("SALDO_PENDIENTE", "sum"),
+            )
+            .sort_values("SALDO_PENDIENTE", ascending=False)
+        )
+        resumen_prov["CANCELADO"] = (resumen_prov["TOTAL"] - resumen_prov["SALDO_PENDIENTE"]).round(2)
+        st.dataframe(resumen_prov, use_container_width=True, hide_index=True)
+
+    @st.fragment
+    def _render_grilla_cxp():
+        if df_view.empty:
+            st.info("No hay cuentas por pagar con este filtro.")
+            return
+
+        grid_df = df_view.reset_index(drop=True).copy()
+        grid_df["ELIMINAR"] = False
+        grid_df["ESTADO_EXCEL"] = grid_df["CANCELADO"].map(lambda b: "CANCELADO" if b else "PENDIENTE")
+        grid_df["X"] = grid_df["CANCELADO"].map(lambda b: "X" if b else "")
+
         cols_cxp = [
-            "ELIMINAR", "id_cuenta", "codigo_orden", "origen", "op", "sem", "proveedor",
-            "fecha_pedido", "fecha_pago", "INDICADOR", "CANCELADO", "metodo_pago", "monto_total", "facturas_texto"
+            "ELIMINAR", "id_cuenta", "codigo_orden", "fecha_pedido", "fecha_pago",
+            "sem", "rubro", "op", "proveedor", "monto_total",
+            "ESTADO_EXCEL", "CANCELADO", "X", "SALDO_PENDIENTE",
+            "metodo_pago", "facturas_texto",
         ]
 
-        def _guardar_cxp_automatico(base_df: pd.DataFrame):
-            state = st.session_state.get("editor_cxp_main") or {}
+        def _on_change_cxp():
+            state = st.session_state.get("editor_cxp_excel") or {}
             edited_rows = state.get("edited_rows") or {}
             if not edited_rows:
                 return
@@ -1039,82 +1218,77 @@ elif modulo == "Cuentas por pagar":
             if not callable(fn_upd):
                 return
 
-            actualizados_local = {r["id_cuenta"]: dict(r) for r in st.session_state.get("cxp_rows_cache", [])}
-            hubo_cambio = False
+            actualizados = {r["id_cuenta"]: dict(r) for r in st.session_state.get("cxp_rows_cache", [])}
             hoy_str = str(date.today())
+            hubo = False
 
             for idx_str, cambios in edited_rows.items():
                 idx = int(idx_str)
-                if idx < 0 or idx >= len(base_df):
+                if idx < 0 or idx >= len(grid_df) or cambios.get("ELIMINAR") is True:
                     continue
-                if cambios.get("ELIMINAR") is True:
-                    continue
-                fila = base_df.iloc[idx]
+                fila = grid_df.iloc[idx]
                 cancelado = bool(cambios.get("CANCELADO", fila["CANCELADO"]))
                 metodo = str(cambios.get("metodo_pago", fila["metodo_pago"] or ""))
                 facturas = str(cambios.get("facturas_texto", fila["facturas_texto"] or ""))
+                rubro_upd = str(cambios.get("rubro", fila["rubro"] or "Insumos menores"))
 
                 if fn_upd(
                     id_cuenta=fila["id_cuenta"],
                     cancelado=cancelado,
                     metodo_pago=metodo,
                     facturas_texto=facturas,
+                    rubro=rubro_upd,
                 ):
-                    hubo_cambio = True
+                    hubo = True
                     id_cta = fila["id_cuenta"]
-                    if id_cta in actualizados_local:
-                        actualizados_local[id_cta]["estado_pago"] = "Cancelado" if cancelado else "Pendiente"
-                        actualizados_local[id_cta]["fecha_pago"] = hoy_str if cancelado else ""
-                        actualizados_local[id_cta]["metodo_pago"] = metodo
-                        actualizados_local[id_cta]["facturas_texto"] = facturas
+                    if id_cta in actualizados:
+                        actualizados[id_cta]["estado_pago"] = "CANCELADO" if cancelado else "Pendiente"
+                        actualizados[id_cta]["fecha_pago"] = hoy_str if cancelado else ""
+                        actualizados[id_cta]["metodo_pago"] = metodo
+                        actualizados[id_cta]["facturas_texto"] = facturas
+                        actualizados[id_cta]["rubro"] = rubro_upd
 
-            if hubo_cambio:
-                st.session_state["cxp_rows_cache"] = list(actualizados_local.values())
+            if hubo:
+                st.session_state["cxp_rows_cache"] = list(actualizados.values())
                 _cached_cuentas.clear()
-                st.session_state["_cxp_auto_ok"] = True
-
-        if st.session_state.pop("_cxp_auto_ok", False):
-            st.toast("Estado actualizado automáticamente en Cuentas por pagar.", icon="🟢")
-        if st.session_state.pop("_cxp_del_ok", False):
-            st.toast("Cuenta(s) por pagar eliminada(s).", icon="🗑️")
 
         df_cxp_edit = st.data_editor(
-            df_view[cols_cxp],
+            grid_df[cols_cxp],
             use_container_width=True,
             hide_index=True,
-            disabled=["id_cuenta", "codigo_orden", "origen", "op", "sem", "proveedor", "fecha_pedido", "fecha_pago", "INDICADOR", "monto_total"],
+            disabled=[
+                "id_cuenta", "codigo_orden", "fecha_pedido", "fecha_pago",
+                "sem", "op", "proveedor", "monto_total", "ESTADO_EXCEL", "X", "SALDO_PENDIENTE",
+            ],
             column_config={
-                "ELIMINAR": st.column_config.CheckboxColumn("🗑️", default=False, help="Marca para eliminar"),
-                "CANCELADO": st.column_config.CheckboxColumn("Cancelado"),
+                "ELIMINAR": st.column_config.CheckboxColumn("🗑️", default=False),
+                "rubro": st.column_config.SelectboxColumn("Rubro", options=rubros_opts),
+                "CANCELADO": st.column_config.CheckboxColumn("Pago"),
+                "monto_total": st.column_config.NumberColumn("Monto (S/)", format="%.2f"),
+                "SALDO_PENDIENTE": st.column_config.NumberColumn("Saldo (K)", format="%.2f"),
                 "metodo_pago": st.column_config.SelectboxColumn("Método pago", options=[""] + metodos_opts),
-                "facturas_texto": st.column_config.TextColumn("Asignar Facturas"),
+                "facturas_texto": st.column_config.TextColumn("Facturas"),
             },
-            key="editor_cxp_main",
-            on_change=_guardar_cxp_automatico,
-            args=(df_view[cols_cxp],),
+            key="editor_cxp_excel",
+            on_change=_on_change_cxp,
         )
 
-        ids_a_eliminar = df_cxp_edit.loc[df_cxp_edit["ELIMINAR"] == True, "id_cuenta"].dropna().tolist()
-        col_del_info, col_del_btn = st.columns([4, 1.2])
-        with col_del_info:
-            if ids_a_eliminar:
-                st.warning(f"{len(ids_a_eliminar)} cuenta(s) marcada(s) para eliminar.")
-        with col_del_btn:
-            if st.button("🗑️ Eliminar marcadas", type="primary", use_container_width=True, disabled=(not ids_a_eliminar)):
-                fn_del = getattr(db, "eliminar_cuentas_por_pagar_bd", None)
-                eliminados = fn_del(ids_a_eliminar) if callable(fn_del) else 0
-                if eliminados > 0:
-                    ids_set = set(ids_a_eliminar)
-                    st.session_state["cxp_rows_cache"] = [
-                        r for r in st.session_state.get("cxp_rows_cache", [])
-                        if r.get("id_cuenta") not in ids_set
-                    ]
-                    _cached_cuentas.clear()
-                    st.session_state["_cxp_del_ok"] = True
-                    st.rerun()
+        ids_del = df_cxp_edit.loc[df_cxp_edit["ELIMINAR"] == True, "id_cuenta"].dropna().tolist()
+        if ids_del and st.button("🗑️ Eliminar marcadas", type="primary"):
+            fn_del = getattr(db, "eliminar_cuentas_por_pagar_bd", None)
+            if callable(fn_del) and fn_del(ids_del) > 0:
+                ids_set = set(ids_del)
+                st.session_state["cxp_rows_cache"] = [
+                    r for r in st.session_state.get("cxp_rows_cache", [])
+                    if r.get("id_cuenta") not in ids_set
+                ]
+                _cached_cuentas.clear()
+                st.rerun(scope="fragment")
+
+    _render_grilla_cxp()
 
     st.divider()
-    st.subheader("Registrar deuda manual")
+    st.subheader("Registrar deuda / cuota manual (estilo hoja proveedor)")
     dm1, dm2, dm3, dm4 = st.columns(4)
     dm_op = dm1.selectbox("OP", operaciones_opts, key="dm_op")
     dm_sem = _norm_sem(dm2.text_input("SEM", value="50", key="dm_sem")) or "0"
