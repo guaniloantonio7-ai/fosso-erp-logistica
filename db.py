@@ -114,11 +114,11 @@ def normalizar_estado_pago(estado: Any, cancelado: bool | None = None) -> str:
     if cancelado is True:
         return "CANCELADO"
     if cancelado is False:
-        return "Pendiente"
+        return "PENDIENTE"
     txt = str(estado or "").replace("🟢", "").replace("🔴", "").strip().upper()
     if txt in {"CANCELADO", "PAGADO", "TRUE", "1", "SI", "SÍ"}:
         return "CANCELADO"
-    return "Pendiente"
+    return "PENDIENTE"
 
 
 def obtener_proveedores_verduras() -> list[str]:
@@ -172,7 +172,7 @@ def _ensure_tables(conn) -> None:
                 proveedor TEXT,
                 fecha_pedido TEXT,
                 fecha_pago TEXT DEFAULT '',
-                estado_pago TEXT DEFAULT 'Pendiente',
+                estado_pago TEXT DEFAULT 'PENDIENTE',
                 metodo_pago TEXT DEFAULT '',
                 monto_total DOUBLE PRECISION DEFAULT 0,
                 facturas_texto TEXT DEFAULT '',
@@ -376,6 +376,9 @@ def sincronizar_cuentas_desde_filas_bd(filas_pres: list[dict], anio_def: str = "
         if estado == "CANCELADO":
             grupos[cod]["estado_pago"] = "CANCELADO"
             grupos[cod]["fecha_pago"] = grupos[cod]["fecha_pago"] or str(date.today())
+        else:
+            grupos[cod]["estado_pago"] = "PENDIENTE"
+            grupos[cod]["fecha_pago"] = ""
 
     conn = _get_conn()
     if conn is not None:
@@ -397,8 +400,8 @@ def sincronizar_cuentas_desde_filas_bd(filas_pres: list[dict], anio_def: str = "
                             monto_total = EXCLUDED.monto_total,
                             facturas_texto = CASE WHEN EXCLUDED.facturas_texto <> '' THEN EXCLUDED.facturas_texto ELSE fosso_cuentas_por_pagar.facturas_texto END,
                             metodo_pago = CASE WHEN EXCLUDED.metodo_pago <> '' THEN EXCLUDED.metodo_pago ELSE fosso_cuentas_por_pagar.metodo_pago END,
-                            estado_pago = CASE WHEN EXCLUDED.estado_pago = 'CANCELADO' THEN 'CANCELADO' ELSE fosso_cuentas_por_pagar.estado_pago END,
-                            fecha_pago = CASE WHEN EXCLUDED.estado_pago = 'CANCELADO' AND fosso_cuentas_por_pagar.fecha_pago = '' THEN EXCLUDED.fecha_pago ELSE fosso_cuentas_por_pagar.fecha_pago END,
+                            estado_pago = EXCLUDED.estado_pago,
+                            fecha_pago = EXCLUDED.fecha_pago,
                             updated_at = NOW();
                         """,
                         (
@@ -418,8 +421,6 @@ def sincronizar_cuentas_desde_filas_bd(filas_pres: list[dict], anio_def: str = "
     for k, g in grupos.items():
         if k in by_id:
             prev = by_id[k]
-            g["estado_pago"] = "CANCELADO" if (g["estado_pago"] == "CANCELADO" or prev.get("estado_pago") == "CANCELADO") else "Pendiente"
-            g["fecha_pago"] = prev.get("fecha_pago") or g["fecha_pago"]
             g["metodo_pago"] = g["metodo_pago"] or prev.get("metodo_pago", "")
             g["facturas_texto"] = g["facturas_texto"] or prev.get("facturas_texto", "")
         by_id[k] = g
@@ -447,6 +448,8 @@ def listar_cuentas_por_pagar_bd() -> list[dict]:
                 rows = [dict(r) for r in cur.fetchall()]
                 for r in rows:
                     r["estado_pago"] = normalizar_estado_pago(r.get("estado_pago"))
+                    if r["estado_pago"] != "CANCELADO":
+                        r["fecha_pago"] = ""
                 return rows
         except Exception:
             pass
@@ -461,9 +464,10 @@ def actualizar_cuenta_por_pagar_bd(
     metodo_pago: str = "",
     facturas_texto: str = "",
     rubro: str | None = None,
+    fecha_pago: str | None = None,
 ) -> bool:
-    estado = "CANCELADO" if cancelado else "Pendiente"
-    fecha_pago = str(date.today()) if cancelado else ""
+    estado = "CANCELADO" if cancelado else "PENDIENTE"
+    fecha_pago_val = (str(fecha_pago) if fecha_pago else str(date.today())) if cancelado else ""
     conn = _get_conn()
     if conn is not None:
         try:
@@ -477,7 +481,7 @@ def actualizar_cuenta_por_pagar_bd(
                             facturas_texto = %s, rubro = %s, updated_at = NOW()
                         WHERE id_cuenta = %s;
                         """,
-                        (estado, fecha_pago, metodo_pago, facturas_texto, rubro, id_cuenta),
+                        (estado, fecha_pago_val, metodo_pago, facturas_texto, rubro, id_cuenta),
                     )
                 else:
                     cur.execute(
@@ -487,7 +491,7 @@ def actualizar_cuenta_por_pagar_bd(
                             facturas_texto = %s, updated_at = NOW()
                         WHERE id_cuenta = %s;
                         """,
-                        (estado, fecha_pago, metodo_pago, facturas_texto, id_cuenta),
+                        (estado, fecha_pago_val, metodo_pago, facturas_texto, id_cuenta),
                     )
             conn.commit()
             return True
@@ -499,7 +503,7 @@ def actualizar_cuenta_por_pagar_bd(
     for r in _MEM_CUENTAS:
         if r.get("id_cuenta") == id_cuenta:
             r["estado_pago"] = estado
-            r["fecha_pago"] = fecha_pago
+            r["fecha_pago"] = fecha_pago_val
             r["metodo_pago"] = metodo_pago
             r["facturas_texto"] = facturas_texto
             if rubro is not None:
@@ -547,7 +551,7 @@ def registrar_deuda_manual_bd(
     stamp = datetime.now().strftime("%Y%m%d%H%M%S%f")
     id_cta = f"MAN-{stamp}"
     prov = re.sub(r"\s+", " ", str(proveedor or "SIN PROVEEDOR").strip().upper())
-    estado = "CANCELADO" if cancelado else "Pendiente"
+    estado = "CANCELADO" if cancelado else "PENDIENTE"
     fecha_pago = str(date.today()) if cancelado else ""
     fila = {
         "id_cuenta": id_cta,
