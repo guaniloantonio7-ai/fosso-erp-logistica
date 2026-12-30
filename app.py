@@ -46,12 +46,23 @@ DEFAULT_PROVEEDORES = [
     "MAKRO TRUX",
     "MAKRO CIX",
     "HALEMA",
+    "HALEMA TRUX",
+    "HALEMA CIX",
     "MOLINO",
     "PROLACNOR",
     "FRIGONOR",
     "SHUGUR",
     "YUGOCORP",
     "SANTA ISABEL",
+    "BODE",
+    "JOSAB",
+    "SALDAÑA",
+    "OVOFRESH",
+    "SUPERAVE",
+    "HUEVOS",
+    "KALIDAD",
+    "RAVINES ARROZ",
+    "CHARLY",
 ]
 
 DEFAULT_RUBROS = [
@@ -66,6 +77,7 @@ DEFAULT_RUBROS = [
 st.session_state.setdefault("entro_erp", False)
 st.session_state.setdefault("modulo_activo", "Orden de pedido")
 st.session_state.setdefault("nav_modulo_radio", "Orden de pedido")
+st.session_state.setdefault("pendiente_modulo", None)
 st.session_state.setdefault("proveedores_extra", [])
 st.session_state.setdefault("rubros_extra", [])
 st.session_state.setdefault("operaciones_extra", [])
@@ -87,9 +99,16 @@ def _cached_cuentas() -> list[dict]:
     return fn() if callable(fn) else []
 
 
+@st.cache_data(ttl=120, show_spinner=False)
+def _cached_proveedores_bd() -> list[str]:
+    fn = getattr(db, "listar_proveedores_bd", None)
+    return fn() if callable(fn) else []
+
+
 def _limpiar_cache_bd():
     _cached_cerrados.clear()
     _cached_cuentas.clear()
+    _cached_proveedores_bd.clear()
 
 
 # ---------- UTILIDADES ----------
@@ -119,11 +138,28 @@ def _obtener_cant(row: dict) -> float:
     return float(row.get("CANTIDAD") if row.get("CANTIDAD") is not None else (row.get("CANT") or 0.0))
 
 
+def _obtener_orden(row: dict) -> str:
+    return str(
+        row.get("ORDEN")
+        or row.get("ORDEN DE PEDIDO")
+        or row.get("codigo_orden")
+        or row.get("ORDEN_ORIGEN")
+        or ""
+    ).strip().upper()
+
+
 def _lista_proveedores() -> list[str]:
     maestros = getattr(db, "PROVEEDORES_MAESTROS", DEFAULT_PROVEEDORES)
     fn_verd = getattr(db, "obtener_proveedores_verduras", None)
     verduras = fn_verd() if callable(fn_verd) else []
-    base = list(maestros or []) + list(verduras or []) + list(st.session_state.proveedores_extra)
+    en_bd = _cached_proveedores_bd()
+    base = (
+        list(DEFAULT_PROVEEDORES)
+        + list(maestros or [])
+        + list(verduras or [])
+        + list(en_bd or [])
+        + list(st.session_state.proveedores_extra)
+    )
     out = []
     for p in base:
         limpio = re.sub(r"\s+", " ", str(p or "").strip().upper())
@@ -220,7 +256,7 @@ def _generar_excel_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedi
         except Exception:
             pass
 
-    ws.merge_cells("A3:E3")
+    ws.merge_cells("A3:F3")
     ws["A3"] = "ORDEN DE PEDIDO - FOSSO"
     ws["A3"].font = Font(name="Calibri", size=14, bold=True, color="000000")
     ws["A3"].alignment = Alignment(horizontal="center", vertical="center")
@@ -238,14 +274,13 @@ def _generar_excel_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedi
         ws[f"A{i}"] = k
         ws[f"A{i}"].font = Font(name="Calibri", size=10, bold=True, color="1B6B3A")
         ws[f"A{i}"].border = border
-        ws.merge_cells(f"B{i}:E{i}")
+        ws.merge_cells(f"B{i}:F{i}")
         ws[f"B{i}"] = v
         ws[f"B{i}"].font = Font(name="Calibri", size=10)
-        ws[f"B{i}"].border = border
-        for col in ("C", "D", "E"):
+        for col in ("B", "C", "D", "E", "F"):
             ws[f"{col}{i}"].border = border
 
-    headers = ["PROVEEDOR", "INSUMO", "UNIDAD", "CANTIDAD", "OBSERVACIONES"]
+    headers = ["ORDEN", "PROVEEDOR", "INSUMO", "UNIDAD", "CANTIDAD", "OBSERVACIONES"]
     hdr_row = 10
     ws.row_dimensions[hdr_row].height = 22
     for idx, h in enumerate(headers, start=1):
@@ -257,6 +292,7 @@ def _generar_excel_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedi
 
     for r_i, f in enumerate(filas, start=hdr_row + 1):
         vals = [
+            _obtener_orden(f),
             str(f.get("PROVEEDOR") or ""),
             _obtener_insumo(f),
             _obtener_um(f),
@@ -270,10 +306,10 @@ def _generar_excel_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedi
             cell.border = border
             if fill:
                 cell.fill = fill
-            if c_i in (3, 4):
-                cell.alignment = Alignment(horizontal="center" if c_i == 3 else "right")
+            if c_i in (4, 5):
+                cell.alignment = Alignment(horizontal="center" if c_i == 4 else "right")
 
-    widths = [20, 42, 12, 12, 26]
+    widths = [16, 20, 42, 12, 12, 26]
     for i, w in enumerate(widths, start=1):
         ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
 
@@ -302,17 +338,17 @@ def _generar_excel_reporte_presupuesto(filas: list[dict], anio: str, sem: str, o
         except Exception:
             pass
 
-    ws.merge_cells("A4:P4")
+    ws.merge_cells("A4:Q4")
     ws["A4"] = "Reporte de presupuestos - FOSSO"
     ws["A4"].font = Font(name="Calibri", size=13, bold=True)
     ws["A4"].alignment = Alignment(horizontal="center")
 
-    ws.merge_cells("A5:P5")
+    ws.merge_cells("A5:Q5")
     ws["A5"] = f"AÑO: {anio} | SEM: {sem} | OP: {op} | PROVEEDOR: Todos | RUBRO: Todos"
     ws["A5"].font = Font(name="Calibri", size=9, italic=True, color="555555")
 
     headers = [
-        ("AÑO", green_fill), ("SEM", green_fill), ("OP", green_fill),
+        ("AÑO", green_fill), ("SEM", green_fill), ("OP", green_fill), ("ORDEN", green_fill),
         ("PROVEEDOR", red_fill), ("RUBRO", red_fill), ("Insumo", red_fill),
         ("UM", red_fill), ("CANT", red_fill), ("PRECIO SIN IGV", red_fill),
         ("PRECIO", red_fill), ("DESCUENTO", red_fill), ("TOTAL", red_fill),
@@ -343,6 +379,7 @@ def _generar_excel_reporte_presupuesto(filas: list[dict], anio: str, sem: str, o
             str(f.get("AÑO") or anio),
             str(f.get("SEM") or sem),
             str(f.get("OP") or op),
+            _obtener_orden(f),
             str(f.get("PROVEEDOR") or ""),
             rub,
             _obtener_insumo(f),
@@ -361,16 +398,16 @@ def _generar_excel_reporte_presupuesto(filas: list[dict], anio: str, sem: str, o
             cell = ws.cell(row=idx, column=c_i, value=val)
             cell.font = Font(name="Calibri", size=9)
             cell.border = border
-            if c_i in (9, 10, 11, 12):
+            if c_i in (10, 11, 12, 13):
                 cell.number_format = '"S/ "#,##0.00'
-            if c_i == 12:
+            if c_i == 13:
                 cell.fill = blue_fill
                 cell.font = Font(name="Calibri", size=9, bold=True)
 
-    widths = [7, 6, 12, 18, 14, 30, 8, 9, 14, 12, 12, 14, 18, 13, 16, 26]
+    widths = [7, 6, 12, 15, 18, 14, 30, 8, 9, 14, 12, 12, 14, 18, 13, 16, 26]
     for i, w in enumerate(widths, start=1):
         ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
-    ws.auto_filter.ref = f"A{hdr_row}:P{max(hdr_row, hdr_row + len(filas))}"
+    ws.auto_filter.ref = f"A{hdr_row}:Q{max(hdr_row, hdr_row + len(filas))}"
 
     bio = io.BytesIO()
     wb.save(bio)
@@ -387,19 +424,20 @@ def _generar_pdf_reporte_presupuesto(filas: list[dict], anio: str, sem: str, op:
         return None
 
     bio = io.BytesIO()
-    doc = SimpleDocTemplate(bio, pagesize=landscape(A4), leftMargin=20, rightMargin=20, topMargin=20, bottomMargin=20)
+    doc = SimpleDocTemplate(bio, pagesize=landscape(A4), leftMargin=18, rightMargin=18, topMargin=18, bottomMargin=18)
     styles = getSampleStyleSheet()
     elems = [
-        Paragraph(f"<b>Reporte de presupuestos - FOSSO</b>", styles["Title"]),
+        Paragraph("<b>Reporte de presupuestos - FOSSO</b>", styles["Title"]),
         Paragraph(f"AÑO: {anio} | SEM: {sem} | OP: {op}", styles["Normal"]),
         Spacer(1, 10),
     ]
-    data = [["PROVEEDOR", "RUBRO", "INSUMO", "UM", "CANT", "PRECIO", "TOTAL", "FACTURA", "ESTADO"]]
+    data = [["ORDEN", "PROVEEDOR", "RUBRO", "INSUMO", "UM", "CANT", "PRECIO", "TOTAL", "FACTURA", "ESTADO"]]
     for f in filas:
         data.append([
+            _obtener_orden(f),
             str(f.get("PROVEEDOR") or ""),
             str(f.get("RUBRO") or ""),
-            _obtener_insumo(f)[:28],
+            _obtener_insumo(f)[:26],
             _obtener_um(f),
             f"{_obtener_cant(f):.2f}",
             f"{float(f.get('PRECIO') or 0.0):.2f}",
@@ -411,7 +449,7 @@ def _generar_pdf_reporte_presupuesto(filas: list[dict], anio: str, sem: str, op:
     t.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1B6B3A")),
         ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-        ("FONTSIZE", (0, 0), (-1, -1), 7.5),
+        ("FONTSIZE", (0, 0), (-1, -1), 7.2),
         ("GRID", (0, 0), (-1, -1), 0.25, colors.grey),
         ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F2F7F4")]),
     ]))
@@ -532,6 +570,12 @@ if not st.session_state.entro_erp:
             st.rerun()
     st.stop()
 
+if st.session_state.get("pendiente_modulo"):
+    destino = st.session_state.pendiente_modulo
+    st.session_state.modulo_activo = destino
+    st.session_state.nav_modulo_radio = destino
+    st.session_state.pendiente_modulo = None
+
 # ---------------- SIDEBAR ----------------
 with st.sidebar:
     if LOGO_PATH:
@@ -611,7 +655,7 @@ if modulo == "Orden de pedido":
         st.session_state.borrador_orden_items.extend(nuevas)
         st.rerun()
 
-    st.subheader("Agregar ítem manual (orden fijo: INSUMO, UNIDAD, CANTIDAD)")
+    st.subheader("Agregar ítem manualmente")
     m1, m2, m3, m4 = st.columns([3, 1.2, 1.2, 1.2])
     ins_m = m1.text_input("INSUMO", key="ord_ins_m")
     und_m = m2.text_input("UNIDAD", value="kg", key="ord_und_m")
@@ -704,7 +748,7 @@ if modulo == "Orden de pedido":
         st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_sinc
         st.session_state.borrador_orden_items = []
         st.session_state.modulo_activo = "Presupuestos"
-        st.session_state.nav_modulo_radio = "Presupuestos"
+        st.session_state.pendiente_modulo = "Presupuestos"
         st.rerun()
 
 # =========================================================
@@ -738,7 +782,6 @@ elif modulo == "Presupuestos":
                 if c not in df_p.columns:
                     df_p[c] = "" if c != "CANCELADO" else False
 
-            # Sincroniza etiqueta visual antes de mostrar (rápido, sin BD)
             df_p["CANCELADO"] = df_p["CANCELADO"].astype(bool)
             df_p["ESTADO PAGO"] = df_p["CANCELADO"].map(lambda b: "🟢 Cancelado" if b else "🔴 Pendiente")
 
@@ -790,12 +833,10 @@ elif modulo == "Presupuestos":
                     "OBSERVACIONES": str(r.get("OBSERVACIONES") or "").strip(),
                 })
 
-            # Actualiza sesión al instante para que marcar el check cambie ESTADO PAGO sin demora
             if filas_recalc != filas_activas:
                 st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_recalc
                 st.rerun()
 
-            # Descargar Orden de Pedido con formato FOSSO
             if filas_recalc:
                 op_dl = filas_recalc[0].get("OP", "ACP")
                 sem_dl = filas_recalc[0].get("SEM", "0")
@@ -874,7 +915,7 @@ elif modulo == "Presupuestos":
                         fn_save_c(clave_c, paquete)
                 _limpiar_cache_bd()
                 st.session_state.modulo_activo = "Cerrar presupuestos"
-                st.session_state.nav_modulo_radio = "Cerrar presupuestos"
+                st.session_state.pendiente_modulo = "Cerrar presupuestos"
                 st.rerun()
 
     with tab_guard:
@@ -921,13 +962,47 @@ elif modulo == "Cuentas por pagar":
     m3.metric("Registros", len(df_view))
 
     if not df_view.empty:
+        df_view = df_view.reset_index(drop=True)
         df_view["CANCELADO"] = df_view["estado_pago"] == "Cancelado"
         df_view["INDICADOR"] = df_view["CANCELADO"].map(lambda b: "🟢 Cancelado" if b else "🔴 Pendiente")
+        cols_cxp = [
+            "id_cuenta", "codigo_orden", "origen", "op", "sem", "proveedor",
+            "fecha_pedido", "fecha_pago", "INDICADOR", "CANCELADO", "metodo_pago", "monto_total", "facturas_texto"
+        ]
+
+        def _guardar_cxp_automatico(base_df: pd.DataFrame):
+            state = st.session_state.get("editor_cxp_main") or {}
+            edited_rows = state.get("edited_rows") or {}
+            if not edited_rows:
+                return
+            fn_upd = getattr(db, "actualizar_cuenta_por_pagar_bd", None)
+            if not callable(fn_upd):
+                return
+            hubo_cambio = False
+            for idx_str, cambios in edited_rows.items():
+                idx = int(idx_str)
+                if idx < 0 or idx >= len(base_df):
+                    continue
+                fila = base_df.iloc[idx]
+                cancelado = bool(cambios.get("CANCELADO", fila["CANCELADO"]))
+                metodo = str(cambios.get("metodo_pago", fila["metodo_pago"] or ""))
+                facturas = str(cambios.get("facturas_texto", fila["facturas_texto"] or ""))
+                if fn_upd(
+                    id_cuenta=fila["id_cuenta"],
+                    cancelado=cancelado,
+                    metodo_pago=metodo,
+                    facturas_texto=facturas,
+                ):
+                    hubo_cambio = True
+            if hubo_cambio:
+                _limpiar_cache_bd()
+                st.session_state["_cxp_auto_ok"] = True
+
+        if st.session_state.pop("_cxp_auto_ok", False):
+            st.toast("Estado actualizado automáticamente en Cuentas por pagar.", icon="🟢")
+
         df_c_edit = st.data_editor(
-            df_view[[
-                "id_cuenta", "codigo_orden", "origen", "op", "sem", "proveedor",
-                "fecha_pedido", "fecha_pago", "INDICADOR", "CANCELADO", "metodo_pago", "monto_total", "facturas_texto"
-            ]],
+            df_view[cols_cxp],
             use_container_width=True,
             hide_index=True,
             disabled=["id_cuenta", "codigo_orden", "origen", "op", "sem", "proveedor", "fecha_pedido", "fecha_pago", "INDICADOR", "monto_total"],
@@ -937,6 +1012,8 @@ elif modulo == "Cuentas por pagar":
                 "facturas_texto": st.column_config.TextColumn("Asignar Facturas"),
             },
             key="editor_cxp_main",
+            on_change=_guardar_cxp_automatico,
+            args=(df_view[cols_cxp],),
         )
         if st.button("Guardar cambios en Cuentas por pagar (sincroniza facturas)", type="primary"):
             fn_upd = getattr(db, "actualizar_cuenta_por_pagar_bd", None)
@@ -1001,7 +1078,7 @@ elif modulo == "Cerrar presupuestos":
         evs_c = []
         fn_list_ev = getattr(db, "listar_evidencias_orden_bd", None)
         if callable(fn_list_ev):
-            for cod_o in sorted({str(x.get("ORDEN") or "") for x in filas_c if x.get("ORDEN")}):
+            for cod_o in sorted({_obtener_orden(x) for x in filas_c if _obtener_orden(x)}):
                 evs_c.extend(fn_list_ev(cod_o))
 
         faltantes = _evaluar_observaciones_cierre(filas_c, len(evs_c))
@@ -1014,6 +1091,8 @@ elif modulo == "Cerrar presupuestos":
         if not df_c_view.empty:
             if "INSUMO" not in df_c_view.columns and "Insumo" in df_c_view.columns:
                 df_c_view["INSUMO"] = df_c_view["Insumo"]
+            if "ORDEN" not in df_c_view.columns:
+                df_c_view["ORDEN"] = [_obtener_orden(r) for r in filas_c]
             df_c_view["AVISO"] = df_c_view.apply(
                 lambda r: "⚠️ Falta factura/precio"
                 if (not str(r.get("NÚMERO DE FACTURA") or "").strip() or float(r.get("PRECIO") or 0.0) <= 0)
@@ -1028,20 +1107,18 @@ elif modulo == "Cerrar presupuestos":
                 key=f"editor_cierre_{sel_c}",
             )
 
+            filas_export = df_c_edit.drop(columns=["AVISO"], errors="ignore").to_dict("records")
             col_s, col_xl, col_pdf = st.columns([2, 1.5, 1.5])
             if col_s.button("💾 Guardar cambios en cierre", type="primary", use_container_width=True):
                 paq_upd = dict(paq)
-                paq_upd["filas"] = df_c_edit.drop(columns=["AVISO"], errors="ignore").to_dict("records")
+                paq_upd["filas"] = filas_export
                 fn_save = getattr(db, "guardar_cerrado_bd", None)
                 if callable(fn_save) and fn_save(sel_c, paq_upd):
                     _limpiar_cache_bd()
                     st.success("Cierre actualizado en Supabase.")
                     st.rerun()
 
-            xl_bytes = _generar_excel_reporte_presupuesto(
-                df_c_edit.drop(columns=["AVISO"], errors="ignore").to_dict("records"),
-                anio_c, sem_c, op_c,
-            )
+            xl_bytes = _generar_excel_reporte_presupuesto(filas_export, anio_c, sem_c, op_c)
             col_xl.download_button(
                 "📥 Descargar Excel (.xlsx)",
                 data=xl_bytes,
@@ -1050,10 +1127,7 @@ elif modulo == "Cerrar presupuestos":
                 use_container_width=True,
             )
 
-            pdf_bytes = _generar_pdf_reporte_presupuesto(
-                df_c_edit.drop(columns=["AVISO"], errors="ignore").to_dict("records"),
-                anio_c, sem_c, op_c,
-            )
+            pdf_bytes = _generar_pdf_reporte_presupuesto(filas_export, anio_c, sem_c, op_c)
             if pdf_bytes:
                 col_pdf.download_button(
                     "📄 Descargar PDF (.pdf)",
@@ -1064,7 +1138,7 @@ elif modulo == "Cerrar presupuestos":
                 )
 
         st.subheader("Adjuntar documentos adicionales a una orden de este cierre")
-        ords_c = sorted({str(x.get("ORDEN") or "") for x in filas_c if x.get("ORDEN")})
+        ords_c = sorted({_obtener_orden(x) for x in filas_c if _obtener_orden(x)})
         if ords_c:
             ca1, ca2 = st.columns([2, 3])
             ord_c_sel = ca1.selectbox("Orden", ords_c, key="cierre_ord_adj")
@@ -1089,9 +1163,10 @@ elif modulo == "Control de precios":
             if prec > 0 and ins:
                 registros.append({
                     "CLAVE": clave,
-                    "SEM": str(f.get("SEM") or paq.get("sem") or ""),
-                    "OP": str(f.get("OP") or paq.get("op") or ""),
-                    "PROVEEDOR": str(f.get("PROVEEDOR") or ""),
+                    "SEM": _norm_sem(f.get("SEM") or paq.get("sem") or "") or "0",
+                    "OP": str(f.get("OP") or paq.get("op") or "").strip().upper(),
+                    "ORDEN": _obtener_orden(f),
+                    "PROVEEDOR": str(f.get("PROVEEDOR") or "").strip().upper(),
                     "INSUMO": ins,
                     "PRECIO": prec,
                     "TOTAL": float(f.get("TOTAL") or 0.0),
@@ -1102,36 +1177,62 @@ elif modulo == "Control de precios":
     else:
         df_pr_all = pd.DataFrame(registros)
 
-        # Filtros por Operación y Semana
-        fp1, fp2 = st.columns(2)
+        fp1, fp2 = st.columns([1.4, 2.6])
         ops_disp = ["Todas"] + sorted(df_pr_all["OP"].dropna().unique().tolist())
-        sems_disp = ["Todas"] + sorted(df_pr_all["SEM"].dropna().unique().tolist())
+        sems_disp = sorted(
+            df_pr_all["SEM"].dropna().unique().tolist(),
+            key=lambda s: int(s) if str(s).isdigit() else 999999,
+        )
         sel_op_p = fp1.selectbox("Filtrar Operación (OP)", ops_disp, key="cp_op")
-        sel_sem_p = fp2.selectbox("Filtrar Semana (SEM)", sems_disp, key="cp_sem")
+        sems_sel = fp2.multiselect(
+            "Semanas a comparar (elige 2, 3 o más)",
+            options=sems_disp,
+            default=sems_disp[-3:] if len(sems_disp) >= 3 else sems_disp,
+            key="cp_sems_multi",
+        )
 
         df_pr = df_pr_all.copy()
         if sel_op_p != "Todas":
             df_pr = df_pr[df_pr["OP"] == sel_op_p]
-        if sel_sem_p != "Todas":
-            df_pr = df_pr[df_pr["SEM"] == sel_sem_p]
+        if sems_sel:
+            df_pr = df_pr[df_pr["SEM"].isin(sems_sel)]
 
         if df_pr.empty:
             st.info("No hay datos para ese filtro.")
         else:
-            # Compara contra el promedio histórico de ese insumo en todos los cierres
-            prom_hist = df_pr_all.groupby("INSUMO")["PRECIO"].mean().to_dict()
-            df_pr["PROM_HIST"] = df_pr["INSUMO"].map(prom_hist).round(2)
-            df_pr["VAR_VS_PROM_%"] = ((df_pr["PRECIO"] - df_pr["PROM_HIST"]) / df_pr["PROM_HIST"] * 100).round(2)
+            prom_sel = df_pr.groupby("INSUMO")["PRECIO"].transform("mean")
+            df_pr["PROM_SEL"] = prom_sel.round(2)
+            df_pr["VAR_VS_PROM_%"] = ((df_pr["PRECIO"] - df_pr["PROM_SEL"]) / df_pr["PROM_SEL"] * 100).round(2)
             df_pr["TENDENCIA"] = df_pr["VAR_VS_PROM_%"].apply(
                 lambda v: "🔴 Gastando más" if v > 1 else ("🟢 Ahorrando" if v < -1 else "🟡 Estable")
             )
 
-            ahorro_sobre = float((df_pr["PRECIO"] - df_pr["PROM_HIST"]).sum())
+            ahorro_sobre = float((df_pr["PRECIO"] - df_pr["PROM_SEL"]).sum())
             k1, k2, k3 = st.columns(3)
             k1.metric("KPI Variación vs promedio", f"{ahorro_sobre:+.2f} S/", delta="Sobrecosto" if ahorro_sobre > 0 else "Ahorro", delta_color="inverse")
             k2.metric("Ítems con ahorro", int((df_pr["VAR_VS_PROM_%"] < -1).sum()))
             k3.metric("Ítems con sobrecosto", int((df_pr["VAR_VS_PROM_%"] > 1).sum()))
 
-            df_chart = df_pr.groupby("INSUMO", as_index=True)["PRECIO"].mean().sort_values(ascending=False).head(25)
-            st.bar_chart(df_chart)
+            st.subheader("Comparativa multi-semana por insumo (precio promedio S/)")
+            pivot_sem = df_pr.pivot_table(
+                index="INSUMO",
+                columns="SEM",
+                values="PRECIO",
+                aggfunc="mean",
+            ).round(2)
+            cols_ord = sorted(pivot_sem.columns.tolist(), key=lambda s: int(s) if str(s).isdigit() else 999999)
+            pivot_sem = pivot_sem[cols_ord]
+
+            insumos_grafico = st.multiselect(
+                "Insumos en gráfico de evolución semanal",
+                options=pivot_sem.index.tolist(),
+                default=pivot_sem.index.tolist()[:8],
+                key="cp_insumos_chart",
+            )
+            if insumos_grafico and len(cols_ord) >= 2:
+                st.line_chart(pivot_sem.loc[insumos_grafico].T)
+            elif len(cols_ord) < 2:
+                st.caption("Selecciona al menos 2 semanas para ver la línea de evolución.")
+
+            st.dataframe(pivot_sem.reset_index(), use_container_width=True, hide_index=True)
             st.dataframe(df_pr, use_container_width=True, hide_index=True)
