@@ -357,6 +357,20 @@ def _aplicar_ediciones_editor_a_filas(base_rows: list[dict], editor_key: str, fa
     return [_recalcular_fila_presupuesto(r, fallback_fecha) for r in filas if str(r.get("INSUMO") or "").strip()]
 
 
+def _resumen_en_vivo_presupuesto(filas_base: list[dict], editor_key: str, fallback_fecha: str) -> tuple[list[dict], dict]:
+    filas_calc = _aplicar_ediciones_editor_a_filas(filas_base, editor_key, fallback_fecha)
+    total_bruto = round(sum(float(f.get("TOTAL") or 0.0) for f in filas_calc), 2)
+    total_sin_igv = round(sum(float(f.get("COSTO SIN IGV") or 0.0) for f in filas_calc), 2)
+    total_canc = round(sum(float(f.get("TOTAL") or 0.0) for f in filas_calc if f.get("CANCELADO")), 2)
+    total_pend = round(total_bruto - total_canc, 2)
+    return filas_calc, {
+        "total": total_bruto,
+        "sin_igv": total_sin_igv,
+        "cancelado": total_canc,
+        "pendiente": total_pend,
+    }
+
+
 # ---------- EXPORTADORES FORMATO FOSSO ----------
 def _generar_excel_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedido: str, observaciones: str = "—") -> bytes:
     wb = openpyxl.Workbook()
@@ -560,10 +574,11 @@ def _generar_excel_reporte_presupuesto(filas: list[dict], anio: str, sem: str, o
         cant = _obtener_cant(f)
         prec = float(f.get("PRECIO") or 0.0)
         desc = float(f.get("DESCUENTO") or 0.0)
-        tot = float(f.get("TOTAL") or round((cant * prec) - desc, 2))
-        prec_sin = round(prec if _es_verdura(rub) else prec / 1.18, 2)
         est = str(f.get("ESTADO PAGO") or ("Cancelado" if f.get("CANCELADO") else "Pendiente")).replace("🟢 ", "").replace("🔴 ", "")
         eerr = str(f.get("EERR") or (fn_eerr(rub) if callable(fn_eerr) else "Costo de ventas - Materia prima"))
+
+        prec_sin_formula = f'=IF(LOWER(F{idx})="verduras",K{idx},ROUND(K{idx}/1.18,2))'
+        tot_formula = f"=ROUND((I{idx}*K{idx})-L{idx},2)"
 
         vals = [
             str(f.get("AÑO") or anio),
@@ -575,10 +590,10 @@ def _generar_excel_reporte_presupuesto(filas: list[dict], anio: str, sem: str, o
             _obtener_insumo(f),
             _obtener_um(f),
             cant,
-            prec_sin,
+            prec_sin_formula,
             prec,
             desc,
-            tot,
+            tot_formula,
             str(f.get("NÚMERO DE FACTURA") or ""),
             est,
             str(f.get("MÉTODO PAGO") or ""),
@@ -974,7 +989,7 @@ if modulo == "Orden de pedido":
     _render_bloque_orden()
 
 # =========================================================
-# 2. PRESUPUESTOS (SIN SALTOS DE SCROLL AL EDITAR)
+# 2. PRESUPUESTOS (SIN SALTOS DE SCROLL + RESUMEN EN VIVO)
 # =========================================================
 elif modulo == "Presupuestos":
     tab_edit, tab_guard = st.tabs(["Editar presupuesto activo", "Presupuestos guardados (OP y SEM)"])
@@ -1014,7 +1029,7 @@ elif modulo == "Presupuestos":
             )
             df_base = df_p[cols_show].reset_index(drop=True)
 
-            # IMPORTANTE: sin on_change para evitar desmontajes y saltos de scroll al editar
+            # Sin on_change para evitar desmontajes y saltos de scroll al editar
             st.data_editor(
                 df_base,
                 num_rows="dynamic",
@@ -1049,7 +1064,18 @@ elif modulo == "Presupuestos":
                 key=editor_key,
             )
 
-            filas_recalc = _aplicar_ediciones_editor_a_filas(filas_activas, editor_key, fallback_fecha)
+            filas_recalc, metrics_live = _resumen_en_vivo_presupuesto(filas_activas, editor_key, fallback_fecha)
+
+            r1, r2, r3, r4, r5 = st.columns([1.2, 1.2, 1.2, 1.2, 1.6])
+            r1.metric("Total calculado", _fmt_soles(metrics_live["total"]))
+            r2.metric("Sin IGV", _fmt_soles(metrics_live["sin_igv"]))
+            r3.metric("Cancelado", _fmt_soles(metrics_live["cancelado"]))
+            r4.metric("Pendiente", _fmt_soles(metrics_live["pendiente"]))
+            with r5:
+                st.markdown("<br>", unsafe_allow_html=True)
+                if st.button("⚡ Recalcular TOTAL y SIN IGV", use_container_width=True):
+                    st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_recalc
+                    st.rerun()
 
             if filas_recalc:
                 op_dl = filas_recalc[0].get("OP", "ACP")
