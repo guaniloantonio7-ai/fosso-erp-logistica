@@ -89,6 +89,7 @@ st.session_state.setdefault("borrador_orden_items", [])
 st.session_state.setdefault("ordenes_en_curso", {})
 st.session_state.setdefault("presupuestos_guardados_bd", {})
 st.session_state.setdefault("_cxp_force_reload", True)
+st.session_state.setdefault("_cxp_editor_nonce", 0)
 st.session_state.setdefault("_ord_editor_nonce", 0)
 st.session_state.setdefault("_pres_fecha_ref", str(date.today()))
 
@@ -1130,7 +1131,7 @@ elif modulo == "Presupuestos":
                 st.rerun()
 
 # =========================================================
-# 3. CUENTAS POR PAGAR (EDICIÓN DIRECTA EN CELDA)
+# 3. CUENTAS POR PAGAR (EDICIÓN DIRECTA + SELECCIÓN Y ELIMINAR)
 # =========================================================
 elif modulo == "Cuentas por pagar":
     if "cxp_rows_cache" not in st.session_state or st.session_state.get("_cxp_force_reload", True):
@@ -1239,6 +1240,7 @@ elif modulo == "Cuentas por pagar":
             return
 
         grid_df = df_view.reset_index(drop=True).copy()
+        grid_df["Eliminar"] = False
         grid_df["ESTADO_EXCEL"] = grid_df["ESTADO_EXCEL"].apply(
             lambda s: "CANCELADO" if str(s).upper() == "CANCELADO" else "PENDIENTE"
         )
@@ -1248,12 +1250,12 @@ elif modulo == "Cuentas por pagar":
         )
 
         cols_cxp = [
-            "codigo_orden", "fecha_pedido", "fecha_pago",
+            "Eliminar", "codigo_orden", "fecha_pedido", "fecha_pago",
             "sem", "op", "monto_total", "ESTADO_EXCEL",
             "SALDO_PENDIENTE", "metodo_pago", "facturas_texto",
         ]
 
-        editor_cxp_key = f"editor_cxp_simple_{hoja_sel}_{op_f}_{est_f}"
+        editor_cxp_key = f"editor_cxp_simple_{hoja_sel}_{op_f}_{est_f}_{st.session_state['_cxp_editor_nonce']}"
         editado = st.data_editor(
             grid_df[cols_cxp],
             use_container_width=True,
@@ -1262,6 +1264,7 @@ elif modulo == "Cuentas por pagar":
             num_rows="fixed",
             disabled=["codigo_orden", "fecha_pedido", "sem", "op", "monto_total", "SALDO_PENDIENTE"],
             column_config={
+                "Eliminar": st.column_config.CheckboxColumn("Eliminar", default=False, width="small"),
                 "codigo_orden": st.column_config.TextColumn("Orden de pedido"),
                 "fecha_pedido": st.column_config.TextColumn("Fecha pedido"),
                 "fecha_pago": st.column_config.TextColumn("Fecha pago"),
@@ -1283,9 +1286,21 @@ elif modulo == "Cuentas por pagar":
             key=editor_cxp_key,
         )
 
-        b1, b2, b3 = st.columns([1.6, 1.4, 2.0])
+        ids_a_eliminar = [
+            grid_df.iloc[i]["id_cuenta"]
+            for i in range(len(editado))
+            if bool(editado.iloc[i].get("Eliminar", False))
+        ]
+
+        b1, b2, b3, b4 = st.columns([1.4, 1.3, 1.4, 1.9])
         fn_upd = getattr(db, "actualizar_cuenta_por_pagar_bd", None)
         fn_sync_fac = getattr(db, "sincronizar_factura_bidireccional", None)
+        fn_del = (
+            getattr(db, "eliminar_cuenta_por_pagar_bd", None)
+            or getattr(db, "eliminar_cuentas_por_pagar_bd", None)
+            or getattr(db, "borrar_cuenta_por_pagar_bd", None)
+            or getattr(db, "eliminar_cxp_bd", None)
+        )
 
         if b1.button("💾 Guardar cambios", type="primary", use_container_width=True):
             hoy_str = str(date.today())
@@ -1368,11 +1383,40 @@ elif modulo == "Cuentas por pagar":
             st.toast("Cambios guardados.", icon="🟢")
             st.rerun(scope="fragment")
 
-        if b2.button("⚡ Aplicar cambios en memoria", use_container_width=True):
+        if b2.button(
+            f"🗑️ Eliminar ({len(ids_a_eliminar)})",
+            use_container_width=True,
+            disabled=(len(ids_a_eliminar) == 0),
+        ):
+            set_del = {x for x in ids_a_eliminar if x}
+            if callable(fn_del):
+                try:
+                    fn_del(list(set_del))
+                except TypeError:
+                    for id_cta in set_del:
+                        try:
+                            fn_del(id_cta)
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
+
+            cache_actual = [
+                r for r in (st.session_state.get("cxp_rows_cache") or [])
+                if r.get("id_cuenta") not in set_del
+            ]
+            st.session_state["cxp_rows_cache"] = cache_actual
+            st.session_state["_cxp_force_reload"] = False
+            st.session_state["_cxp_editor_nonce"] += 1
+            _cached_cuentas.clear()
+            st.toast(f"{len(set_del)} fila(s) eliminada(s).", icon="🗑️")
+            st.rerun(scope="fragment")
+
+        if b3.button("⚡ Aplicar en memoria", use_container_width=True):
             st.session_state["_cxp_force_reload"] = False
             st.rerun(scope="fragment")
 
-        b3.caption("Tip: haz clic en **Estado pago** para elegir o escribir `CANCELADO` / `PENDIENTE`, luego pulsa **Guardar cambios**.")
+        b4.caption(f"Seleccionadas para eliminar: **{len(ids_a_eliminar)}**")
 
     _render_grilla_cxp()
 
