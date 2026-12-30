@@ -1,6 +1,11 @@
+import io
 import os
 import re
 from datetime import date
+
+import openpyxl
+from openpyxl.drawing.image import Image as XLImage
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 import pandas as pd
 import streamlit as st
 
@@ -26,6 +31,17 @@ MODULOS = [
 
 RUBROS_EXONERADOS_IGV = {"verduras"}
 
+DEFAULT_OPERACIONES = [
+    "ACP",
+    "UNIFRUTTI",
+    "ALAYA",
+    "DANPER CHEPEN",
+    "DANPER MUCHIK",
+    "DANPER GRAU",
+    "STI",
+    "CARRANZA",
+]
+
 DEFAULT_PROVEEDORES = [
     "MAKRO TRUX",
     "MAKRO CIX",
@@ -39,32 +55,13 @@ DEFAULT_PROVEEDORES = [
 ]
 
 DEFAULT_RUBROS = [
-    "Abarrotes",
-    "Carnes",
-    "Verduras",
-    "Frutas",
-    "Lácteos",
-    "Bebidas",
-    "Limpieza",
-    "Insumos menores",
-    "Descartables",
-    "Condimentos",
-    "Panadería",
-    "Embutidos",
-    "Pescados y mariscos",
-    "Tubérculos",
-    "Gas y combustible",
-    "Mantenimiento",
-    "EPP y seguridad",
-    "Administración",
-    "Fletes y transporte",
-    "Congelados",
-    "Abarrotes secos",
-    "Higiene",
-    "Otros",
+    "Abarrotes", "Carnes", "Verduras", "Frutas", "Lácteos", "Bebidas",
+    "Limpieza", "Insumos menores", "Descartables", "Condimentos",
+    "Panadería", "Embutidos", "Pescados y mariscos", "Tubérculos",
+    "Gas y combustible", "Mantenimiento", "EPP y seguridad",
+    "Administración", "Fletes y transporte", "Congelados",
+    "Abarrotes secos", "Higiene", "Otros",
 ]
-
-DEFAULT_OPERACIONES = ["ACP", "UNIFRUTTI", "DANPER", "ALAYA", "FOODBANK"]
 
 st.session_state.setdefault("entro_erp", False)
 st.session_state.setdefault("modulo_activo", "Orden de pedido")
@@ -77,6 +74,25 @@ st.session_state.setdefault("ordenes_en_curso", {})
 st.session_state.setdefault("presupuestos_guardados_bd", {})
 
 
+# ---------- CACHÉ DE LECTURA (FLUIDEZ) ----------
+@st.cache_data(ttl=60, show_spinner=False)
+def _cached_cerrados() -> dict[str, dict]:
+    fn = getattr(db, "cargar_cerrados_bd", None)
+    return fn() if callable(fn) else {}
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _cached_cuentas() -> list[dict]:
+    fn = getattr(db, "listar_cuentas_por_pagar_bd", None)
+    return fn() if callable(fn) else []
+
+
+def _limpiar_cache_bd():
+    _cached_cerrados.clear()
+    _cached_cuentas.clear()
+
+
+# ---------- UTILIDADES ----------
 def _es_verdura(rubro: str) -> bool:
     return str(rubro or "").strip().lower() in RUBROS_EXONERADOS_IGV
 
@@ -89,6 +105,18 @@ def _calc_sin_igv(total: float, rubro: str) -> float:
 def _fmt_soles(val: float) -> str:
     n = round(float(val or 0.0), 2)
     return f"S/ {n:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _obtener_insumo(row: dict) -> str:
+    return str(row.get("INSUMO") or row.get("Insumo") or row.get("insumo") or "").strip().upper()
+
+
+def _obtener_um(row: dict) -> str:
+    return str(row.get("UNIDAD") or row.get("UM") or row.get("unidad") or "und").strip()
+
+
+def _obtener_cant(row: dict) -> float:
+    return float(row.get("CANTIDAD") if row.get("CANTIDAD") is not None else (row.get("CANT") or 0.0))
 
 
 def _lista_proveedores() -> list[str]:
@@ -129,9 +157,7 @@ def _lista_operaciones() -> list[str]:
 
 def _metodos_pago() -> list[str]:
     met = getattr(db, "METODOS_PAGO_FOSSO", None)
-    if met:
-        return list(met)
-    return ["tarjeta Sr Milagros", "telecrédito", "Caja chica", "Caja pilar", "Otros metodos"]
+    return list(met) if met else ["tarjeta Sr Milagros", "telecrédito", "Caja chica", "Caja pilar", "Otros metodos"]
 
 
 def _norm_sem(val) -> str:
@@ -171,6 +197,227 @@ def _parsear_copia_pega_orden(texto: str) -> list[dict]:
             cantidad = 1.0
         filas.append({"INSUMO": insumo, "UNIDAD": unidad or "und", "CANTIDAD": cantidad, "PROVEEDOR": ""})
     return filas
+
+
+# ---------- EXPORTADORES FORMATO FOSSO ----------
+def _generar_excel_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedido: str, observaciones: str = "—") -> bytes:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Orden de Pedido"
+    ws.views.sheetView[0].showGridLines = True
+
+    thin = Side(style="thin", color="BFBFBF")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    green_fill = PatternFill("solid", fgColor="1B6B3A")
+    zebra_fill = PatternFill("solid", fgColor="F2F7F4")
+
+    if LOGO_PATH and os.path.exists(LOGO_PATH):
+        try:
+            img = XLImage(LOGO_PATH)
+            img.height = 42
+            img.width = 130
+            ws.add_image(img, "A1")
+        except Exception:
+            pass
+
+    ws.merge_cells("A3:E3")
+    ws["A3"] = "ORDEN DE PEDIDO - FOSSO"
+    ws["A3"].font = Font(name="Calibri", size=14, bold=True, color="000000")
+    ws["A3"].alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[3].height = 24
+
+    provs = ", ".join(sorted({str(f.get("PROVEEDOR") or "").strip() for f in filas if f.get("PROVEEDOR")}))
+    meta = [
+        ("PROVEEDOR(ES)", provs or "—"),
+        ("OP", op),
+        ("FECHA PEDIDO", fecha_pedido),
+        ("SEM", sem),
+        ("OBSERVACIONES", observaciones or "—"),
+    ]
+    for i, (k, v) in enumerate(meta, start=4):
+        ws[f"A{i}"] = k
+        ws[f"A{i}"].font = Font(name="Calibri", size=10, bold=True, color="1B6B3A")
+        ws[f"A{i}"].border = border
+        ws.merge_cells(f"B{i}:E{i}")
+        ws[f"B{i}"] = v
+        ws[f"B{i}"].font = Font(name="Calibri", size=10)
+        ws[f"B{i}"].border = border
+        for col in ("C", "D", "E"):
+            ws[f"{col}{i}"].border = border
+
+    headers = ["PROVEEDOR", "INSUMO", "UNIDAD", "CANTIDAD", "OBSERVACIONES"]
+    hdr_row = 10
+    ws.row_dimensions[hdr_row].height = 22
+    for idx, h in enumerate(headers, start=1):
+        cell = ws.cell(row=hdr_row, column=idx, value=h)
+        cell.font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+        cell.fill = green_fill
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+        cell.border = border
+
+    for r_i, f in enumerate(filas, start=hdr_row + 1):
+        vals = [
+            str(f.get("PROVEEDOR") or ""),
+            _obtener_insumo(f),
+            _obtener_um(f),
+            _obtener_cant(f),
+            str(f.get("OBSERVACIONES") or ""),
+        ]
+        fill = zebra_fill if r_i % 2 == 0 else None
+        for c_i, val in enumerate(vals, start=1):
+            cell = ws.cell(row=r_i, column=c_i, value=val)
+            cell.font = Font(name="Calibri", size=10)
+            cell.border = border
+            if fill:
+                cell.fill = fill
+            if c_i in (3, 4):
+                cell.alignment = Alignment(horizontal="center" if c_i == 3 else "right")
+
+    widths = [20, 42, 12, 12, 26]
+    for i, w in enumerate(widths, start=1):
+        ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
+
+    bio = io.BytesIO()
+    wb.save(bio)
+    return bio.getvalue()
+
+
+def _generar_excel_reporte_presupuesto(filas: list[dict], anio: str, sem: str, op: str) -> bytes:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "ReportePresupuestos"
+
+    thin = Side(style="thin", color="BFBFBF")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    green_fill = PatternFill("solid", fgColor="1B6B3A")
+    red_fill = PatternFill("solid", fgColor="C0392B")
+    blue_fill = PatternFill("solid", fgColor="00B0F0")
+
+    if LOGO_PATH and os.path.exists(LOGO_PATH):
+        try:
+            img = XLImage(LOGO_PATH)
+            img.height = 40
+            img.width = 120
+            ws.add_image(img, "A1")
+        except Exception:
+            pass
+
+    ws.merge_cells("A4:P4")
+    ws["A4"] = "Reporte de presupuestos - FOSSO"
+    ws["A4"].font = Font(name="Calibri", size=13, bold=True)
+    ws["A4"].alignment = Alignment(horizontal="center")
+
+    ws.merge_cells("A5:P5")
+    ws["A5"] = f"AÑO: {anio} | SEM: {sem} | OP: {op} | PROVEEDOR: Todos | RUBRO: Todos"
+    ws["A5"].font = Font(name="Calibri", size=9, italic=True, color="555555")
+
+    headers = [
+        ("AÑO", green_fill), ("SEM", green_fill), ("OP", green_fill),
+        ("PROVEEDOR", red_fill), ("RUBRO", red_fill), ("Insumo", red_fill),
+        ("UM", red_fill), ("CANT", red_fill), ("PRECIO SIN IGV", red_fill),
+        ("PRECIO", red_fill), ("DESCUENTO", red_fill), ("TOTAL", red_fill),
+        ("NÚMERO DE FACTURA", red_fill), ("ESTADO PAGO", green_fill),
+        ("MÉTODO PAGO", green_fill), ("EERR", green_fill),
+    ]
+    hdr_row = 7
+    ws.row_dimensions[hdr_row].height = 22
+    for i, (h, fill) in enumerate(headers, start=1):
+        c = ws.cell(row=hdr_row, column=i, value=h)
+        c.font = Font(name="Calibri", size=9, bold=True, color="FFFFFF")
+        c.fill = fill
+        c.alignment = Alignment(horizontal="center", vertical="center")
+        c.border = border
+
+    fn_eerr = getattr(db, "obtener_eerr", None)
+    for idx, f in enumerate(filas, start=hdr_row + 1):
+        rub = str(f.get("RUBRO") or "Insumos menores")
+        cant = _obtener_cant(f)
+        prec = float(f.get("PRECIO") or 0.0)
+        desc = float(f.get("DESCUENTO") or 0.0)
+        tot = float(f.get("TOTAL") or round((cant * prec) - desc, 2))
+        prec_sin = round(prec if _es_verdura(rub) else prec / 1.18, 2)
+        est = str(f.get("ESTADO PAGO") or ("Cancelado" if f.get("CANCELADO") else "Pendiente")).replace("🟢 ", "").replace("🔴 ", "")
+        eerr = str(f.get("EERR") or (fn_eerr(rub) if callable(fn_eerr) else "Costo de ventas - Materia prima"))
+
+        vals = [
+            str(f.get("AÑO") or anio),
+            str(f.get("SEM") or sem),
+            str(f.get("OP") or op),
+            str(f.get("PROVEEDOR") or ""),
+            rub,
+            _obtener_insumo(f),
+            _obtener_um(f),
+            cant,
+            prec_sin,
+            prec,
+            desc,
+            tot,
+            str(f.get("NÚMERO DE FACTURA") or ""),
+            est,
+            str(f.get("MÉTODO PAGO") or ""),
+            eerr,
+        ]
+        for c_i, val in enumerate(vals, start=1):
+            cell = ws.cell(row=idx, column=c_i, value=val)
+            cell.font = Font(name="Calibri", size=9)
+            cell.border = border
+            if c_i in (9, 10, 11, 12):
+                cell.number_format = '"S/ "#,##0.00'
+            if c_i == 12:
+                cell.fill = blue_fill
+                cell.font = Font(name="Calibri", size=9, bold=True)
+
+    widths = [7, 6, 12, 18, 14, 30, 8, 9, 14, 12, 12, 14, 18, 13, 16, 26]
+    for i, w in enumerate(widths, start=1):
+        ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
+    ws.auto_filter.ref = f"A{hdr_row}:P{max(hdr_row, hdr_row + len(filas))}"
+
+    bio = io.BytesIO()
+    wb.save(bio)
+    return bio.getvalue()
+
+
+def _generar_pdf_reporte_presupuesto(filas: list[dict], anio: str, sem: str, op: str) -> bytes | None:
+    try:
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import A4, landscape
+        from reportlab.lib.styles import getSampleStyleSheet
+        from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    except Exception:
+        return None
+
+    bio = io.BytesIO()
+    doc = SimpleDocTemplate(bio, pagesize=landscape(A4), leftMargin=20, rightMargin=20, topMargin=20, bottomMargin=20)
+    styles = getSampleStyleSheet()
+    elems = [
+        Paragraph(f"<b>Reporte de presupuestos - FOSSO</b>", styles["Title"]),
+        Paragraph(f"AÑO: {anio} | SEM: {sem} | OP: {op}", styles["Normal"]),
+        Spacer(1, 10),
+    ]
+    data = [["PROVEEDOR", "RUBRO", "INSUMO", "UM", "CANT", "PRECIO", "TOTAL", "FACTURA", "ESTADO"]]
+    for f in filas:
+        data.append([
+            str(f.get("PROVEEDOR") or ""),
+            str(f.get("RUBRO") or ""),
+            _obtener_insumo(f)[:28],
+            _obtener_um(f),
+            f"{_obtener_cant(f):.2f}",
+            f"{float(f.get('PRECIO') or 0.0):.2f}",
+            f"{float(f.get('TOTAL') or 0.0):.2f}",
+            str(f.get("NÚMERO DE FACTURA") or ""),
+            str(f.get("ESTADO PAGO") or "Pendiente").replace("🟢 ", "").replace("🔴 ", ""),
+        ])
+    t = Table(data, repeatRows=1)
+    t.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1B6B3A")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTSIZE", (0, 0), (-1, -1), 7.5),
+        ("GRID", (0, 0), (-1, -1), 0.25, colors.grey),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F2F7F4")]),
+    ]))
+    elems.append(t)
+    doc.build(elems)
+    return bio.getvalue()
 
 
 def _sincronizar_ordenes_y_cuentas(filas_pres: list[dict], anio_def: str = "2026") -> list[dict]:
@@ -231,6 +478,7 @@ def _sincronizar_ordenes_y_cuentas(filas_pres: list[dict], anio_def: str = "2026
         fn_limp(codigos_activos)
     if callable(fn_sync_cxp):
         fn_sync_cxp(filas_actualizadas, anio_def=anio_def)
+    _limpiar_cache_bd()
     return filas_actualizadas
 
 
@@ -325,6 +573,10 @@ with st.sidebar:
                 st.success(f"Operación {limpio} agregada.")
                 st.rerun()
 
+    if st.button("🔄 Refrescar datos BD", use_container_width=True):
+        _limpiar_cache_bd()
+        st.rerun()
+
 modulo = st.session_state.modulo_activo
 proveedores_opts = _lista_proveedores()
 rubros_opts = _lista_rubros()
@@ -347,9 +599,9 @@ if modulo == "Orden de pedido":
     sem_ord = _norm_sem(c3.text_input("SEM (solo N°)", value="50", key="ord_sem")) or "0"
     fecha_ord = c4.date_input("Fecha pedido", value=date.today(), key="ord_fecha")
 
-    st.subheader("Copia y pega rápido (se ordena como INSUMO | UNIDAD | CANTIDAD)")
+    st.subheader("CREAR ORDEN DE PEDIDO")
     txt_pega = st.text_area(
-        "Pega aquí filas desde Excel o WhatsApp",
+        "Pega aquí filas desde Excel o WhatsApp (se ordena como INSUMO | UNIDAD | CANTIDAD)",
         height=110,
         placeholder="Arroz superior\tbolsa\t10\nCamote morado\tkg\t120",
         key="txt_pega_ord",
@@ -444,7 +696,7 @@ if modulo == "Orden de pedido":
                 "COSTO SIN IGV": 0.0,
                 "NÚMERO DE FACTURA": "",
                 "CANCELADO": False,
-                "ESTADO PAGO": "Pendiente",
+                "ESTADO PAGO": "🔴 Pendiente",
                 "MÉTODO PAGO": "",
                 "OBSERVACIONES": "",
             })
@@ -480,17 +732,22 @@ elif modulo == "Presupuestos":
             cols_show = [
                 "ORDEN", "ORDEN_ORIGEN", "AÑO", "OP", "SEM", "PROVEEDOR", "RUBRO",
                 "INSUMO", "UNIDAD", "CANTIDAD", "PRECIO", "DESCUENTO", "TOTAL",
-                "COSTO SIN IGV", "NÚMERO DE FACTURA", "CANCELADO", "ESTADO PAGO", "MÉTODO PAGO",
+                "COSTO SIN IGV", "NÚMERO DE FACTURA", "CANCELADO", "ESTADO PAGO", "MÉTODO PAGO", "OBSERVACIONES",
             ]
             for c in cols_show:
                 if c not in df_p.columns:
-                    df_p[c] = ""
+                    df_p[c] = "" if c != "CANCELADO" else False
+
+            # Sincroniza etiqueta visual antes de mostrar (rápido, sin BD)
+            df_p["CANCELADO"] = df_p["CANCELADO"].astype(bool)
+            df_p["ESTADO PAGO"] = df_p["CANCELADO"].map(lambda b: "🟢 Cancelado" if b else "🔴 Pendiente")
 
             df_p_edit = st.data_editor(
                 df_p[cols_show],
                 num_rows="dynamic",
                 use_container_width=True,
                 hide_index=True,
+                disabled=["TOTAL", "COSTO SIN IGV", "ESTADO PAGO"],
                 column_config={
                     "PROVEEDOR": st.column_config.SelectboxColumn("PROVEEDOR", options=proveedores_opts, required=True),
                     "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_opts, required=True),
@@ -530,14 +787,33 @@ elif modulo == "Presupuestos":
                     "CANCELADO": cancelado,
                     "ESTADO PAGO": "🟢 Cancelado" if cancelado else "🔴 Pendiente",
                     "MÉTODO PAGO": str(r.get("MÉTODO PAGO") or "").strip(),
+                    "OBSERVACIONES": str(r.get("OBSERVACIONES") or "").strip(),
                 })
+
+            # Actualiza sesión al instante para que marcar el check cambie ESTADO PAGO sin demora
+            if filas_recalc != filas_activas:
+                st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_recalc
+                st.rerun()
+
+            # Descargar Orden de Pedido con formato FOSSO
+            if filas_recalc:
+                op_dl = filas_recalc[0].get("OP", "ACP")
+                sem_dl = filas_recalc[0].get("SEM", "0")
+                fec_dl = str(filas_activas[0].get("FECHA_PEDIDO") or date.today())
+                xl_ord = _generar_excel_orden_pedido(filas_recalc, op_dl, sem_dl, fec_dl)
+                st.download_button(
+                    "📥 Descargar Orden de Pedido (.xlsx)",
+                    data=xl_ord,
+                    file_name=f"Orden_Pedido_{op_dl}_Sem{sem_dl}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
 
             st.subheader("Adjuntar archivos y facturas múltiples a una orden")
             ordenes_disp = sorted({f["ORDEN"] for f in filas_recalc if f.get("ORDEN")})
             if ordenes_disp:
                 ad1, ad2, ad3 = st.columns([1.5, 2.5, 1.5])
                 ord_adj = ad1.selectbox("Orden", ordenes_disp, key="sel_ord_adj_pres")
-                facs_extra = ad2.text_input("Facturas (separadas por coma)", key="txt_facs_extra_pres")
+                facs_extra = ad2.text_input("Asignar Facturas", key="txt_facs_extra_pres", placeholder="Ej: F001-120, F001-121")
                 arch_adj = ad3.file_uploader("Adjuntar archivo", type=["pdf", "png", "jpg", "jpeg", "xlsx"], key="up_adj_pres")
                 if st.button("Guardar facturas / adjunto en orden"):
                     prov_ord = next((f["PROVEEDOR"] for f in filas_recalc if f["ORDEN"] == ord_adj), "")
@@ -551,6 +827,7 @@ elif modulo == "Presupuestos":
                     if arch_adj is not None and callable(fn_ev):
                         fn_ev(ord_adj, "ADJ_PRES", arch_adj.name, arch_adj.getvalue(), arch_adj.type or "application/octet-stream")
                     st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_recalc
+                    _limpiar_cache_bd()
                     st.success(f"Actualizada {ord_adj} y sincronizada con Cuentas por pagar.")
                     st.rerun()
 
@@ -563,7 +840,7 @@ elif modulo == "Presupuestos":
                     grupos_g.setdefault(f"{f['AÑO']}|{f['OP']}|{f['SEM']}", []).append(f)
                 for k_g, g_rows in grupos_g.items():
                     st.session_state.presupuestos_guardados_bd[k_g] = g_rows
-                st.success("Guardado permanentemente en sesión/BD (con reasignación de proveedores aplicada).")
+                st.success("Guardado correctamente y sincronizado con Cuentas por pagar.")
                 st.rerun()
 
             if ac2.button("Reasignar proveedores / Sincronizar", use_container_width=True):
@@ -595,6 +872,7 @@ elif modulo == "Presupuestos":
                     }
                     if callable(fn_save_c):
                         fn_save_c(clave_c, paquete)
+                _limpiar_cache_bd()
                 st.session_state.modulo_activo = "Cerrar presupuestos"
                 st.session_state.nav_modulo_radio = "Cerrar presupuestos"
                 st.rerun()
@@ -615,8 +893,7 @@ elif modulo == "Presupuestos":
 # 3. CUENTAS POR PAGAR
 # =========================================================
 elif modulo == "Cuentas por pagar":
-    fn_list_cxp = getattr(db, "listar_cuentas_por_pagar_bd", None)
-    cuentas = fn_list_cxp() if callable(fn_list_cxp) else []
+    cuentas = _cached_cuentas()
     df_c = pd.DataFrame(cuentas) if cuentas else pd.DataFrame(columns=[
         "id_cuenta", "codigo_orden", "origen", "anio", "op", "sem", "proveedor",
         "fecha_pedido", "fecha_pago", "estado_pago", "metodo_pago", "monto_total", "facturas_texto", "observaciones"
@@ -645,7 +922,7 @@ elif modulo == "Cuentas por pagar":
 
     if not df_view.empty:
         df_view["CANCELADO"] = df_view["estado_pago"] == "Cancelado"
-        df_view["INDICADOR"] = df_view["estado_pago"].map(lambda s: "🟢 Cancelado" if s == "Cancelado" else "🔴 Pendiente")
+        df_view["INDICADOR"] = df_view["CANCELADO"].map(lambda b: "🟢 Cancelado" if b else "🔴 Pendiente")
         df_c_edit = st.data_editor(
             df_view[[
                 "id_cuenta", "codigo_orden", "origen", "op", "sem", "proveedor",
@@ -657,6 +934,7 @@ elif modulo == "Cuentas por pagar":
             column_config={
                 "CANCELADO": st.column_config.CheckboxColumn("Cancelado"),
                 "metodo_pago": st.column_config.SelectboxColumn("Método pago", options=[""] + metodos_opts),
+                "facturas_texto": st.column_config.TextColumn("Asignar Facturas"),
             },
             key="editor_cxp_main",
         )
@@ -670,6 +948,7 @@ elif modulo == "Cuentas por pagar":
                         metodo_pago=str(r["metodo_pago"] or ""),
                         facturas_texto=str(r["facturas_texto"] or ""),
                     )
+            _limpiar_cache_bd()
             st.success("Cuentas por pagar actualizadas y sincronizadas con Presupuestos.")
             st.rerun()
 
@@ -683,7 +962,7 @@ elif modulo == "Cuentas por pagar":
     dm5, dm6, dm7, dm8 = st.columns(4)
     dm_fecha = dm5.date_input("Fecha pedido", value=date.today(), key="dm_fecha")
     dm_met = dm6.selectbox("Método de pago", metodos_opts, key="dm_met")
-    dm_fac = dm7.text_input("Factura(s)", key="dm_fac")
+    dm_fac = dm7.text_input("Asignar Facturas", key="dm_fac")
     dm_canc = dm8.checkbox("Ya cancelado", key="dm_canc")
     if st.button("Agregar deuda manual"):
         fn_man = getattr(db, "registrar_deuda_manual_bd", None)
@@ -699,6 +978,7 @@ elif modulo == "Cuentas por pagar":
             cancelado=dm_canc,
         ) if callable(fn_man) else False
         if ok:
+            _limpiar_cache_bd()
             st.success("Deuda manual registrada.")
             st.rerun()
 
@@ -706,8 +986,7 @@ elif modulo == "Cuentas por pagar":
 # 4. CERRAR PRESUPUESTOS
 # =========================================================
 elif modulo == "Cerrar presupuestos":
-    fn_load_c = getattr(db, "cargar_cerrados_bd", None)
-    cerrados = fn_load_c() if callable(fn_load_c) else {}
+    cerrados = _cached_cerrados()
     if not cerrados:
         st.info("No hay presupuestos cerrados aún.")
     else:
@@ -715,8 +994,12 @@ elif modulo == "Cerrar presupuestos":
         sel_c = st.selectbox("Semana cerrada", claves)
         paq = cerrados[sel_c]
         filas_c = paq.get("filas") or []
-        fn_list_ev = getattr(db, "listar_evidencias_orden_bd", None)
+        anio_c = str(paq.get("anio") or "2026")
+        op_c = str(paq.get("op") or "ACP")
+        sem_c = str(paq.get("sem") or "0")
+
         evs_c = []
+        fn_list_ev = getattr(db, "listar_evidencias_orden_bd", None)
         if callable(fn_list_ev):
             for cod_o in sorted({str(x.get("ORDEN") or "") for x in filas_c if x.get("ORDEN")}):
                 evs_c.extend(fn_list_ev(cod_o))
@@ -729,13 +1012,56 @@ elif modulo == "Cerrar presupuestos":
 
         df_c_view = pd.DataFrame(filas_c)
         if not df_c_view.empty:
+            if "INSUMO" not in df_c_view.columns and "Insumo" in df_c_view.columns:
+                df_c_view["INSUMO"] = df_c_view["Insumo"]
             df_c_view["AVISO"] = df_c_view.apply(
                 lambda r: "⚠️ Falta factura/precio"
                 if (not str(r.get("NÚMERO DE FACTURA") or "").strip() or float(r.get("PRECIO") or 0.0) <= 0)
                 else "✅ OK",
                 axis=1,
             )
-            st.dataframe(df_c_view, use_container_width=True, hide_index=True)
+            df_c_edit = st.data_editor(
+                df_c_view,
+                num_rows="dynamic",
+                use_container_width=True,
+                hide_index=True,
+                key=f"editor_cierre_{sel_c}",
+            )
+
+            col_s, col_xl, col_pdf = st.columns([2, 1.5, 1.5])
+            if col_s.button("💾 Guardar cambios en cierre", type="primary", use_container_width=True):
+                paq_upd = dict(paq)
+                paq_upd["filas"] = df_c_edit.drop(columns=["AVISO"], errors="ignore").to_dict("records")
+                fn_save = getattr(db, "guardar_cerrado_bd", None)
+                if callable(fn_save) and fn_save(sel_c, paq_upd):
+                    _limpiar_cache_bd()
+                    st.success("Cierre actualizado en Supabase.")
+                    st.rerun()
+
+            xl_bytes = _generar_excel_reporte_presupuesto(
+                df_c_edit.drop(columns=["AVISO"], errors="ignore").to_dict("records"),
+                anio_c, sem_c, op_c,
+            )
+            col_xl.download_button(
+                "📥 Descargar Excel (.xlsx)",
+                data=xl_bytes,
+                file_name=f"Reporte_Presupuesto_{anio_c}_{op_c}_Sem{sem_c}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+            )
+
+            pdf_bytes = _generar_pdf_reporte_presupuesto(
+                df_c_edit.drop(columns=["AVISO"], errors="ignore").to_dict("records"),
+                anio_c, sem_c, op_c,
+            )
+            if pdf_bytes:
+                col_pdf.download_button(
+                    "📄 Descargar PDF (.pdf)",
+                    data=pdf_bytes,
+                    file_name=f"Reporte_Presupuesto_{anio_c}_{op_c}_Sem{sem_c}.pdf",
+                    mime="application/pdf",
+                    use_container_width=True,
+                )
 
         st.subheader("Adjuntar documentos adicionales a una orden de este cierre")
         ords_c = sorted({str(x.get("ORDEN") or "") for x in filas_c if x.get("ORDEN")})
@@ -746,6 +1072,7 @@ elif modulo == "Cerrar presupuestos":
             fn_ev = getattr(db, "guardar_evidencia_orden_bd", None)
             if st.button("Anexar documento al cierre") and arch_c is not None and callable(fn_ev):
                 fn_ev(ord_c_sel, "ANEXO_CIERRE", arch_c.name, arch_c.getvalue(), arch_c.type or "application/octet-stream")
+                _limpiar_cache_bd()
                 st.success("Documento anexado.")
                 st.rerun()
 
@@ -753,19 +1080,19 @@ elif modulo == "Cerrar presupuestos":
 # 5. CONTROL DE PRECIOS
 # =========================================================
 elif modulo == "Control de precios":
-    fn_load_c = getattr(db, "cargar_cerrados_bd", None)
-    cerrados = fn_load_c() if callable(fn_load_c) else {}
+    cerrados = _cached_cerrados()
     registros = []
     for clave, paq in cerrados.items():
         for f in paq.get("filas") or []:
             prec = float(f.get("PRECIO") or 0.0)
-            if prec > 0:
+            ins = _obtener_insumo(f)
+            if prec > 0 and ins:
                 registros.append({
                     "CLAVE": clave,
                     "SEM": str(f.get("SEM") or paq.get("sem") or ""),
                     "OP": str(f.get("OP") or paq.get("op") or ""),
                     "PROVEEDOR": str(f.get("PROVEEDOR") or ""),
-                    "INSUMO": str(f.get("INSUMO") or ""),
+                    "INSUMO": ins,
                     "PRECIO": prec,
                     "TOTAL": float(f.get("TOTAL") or 0.0),
                 })
@@ -773,18 +1100,38 @@ elif modulo == "Control de precios":
     if not registros:
         st.info("Cierra al menos una semana con precios unitarios para calcular variación de precios.")
     else:
-        df_pr = pd.DataFrame(registros)
-        prom_insumo = df_pr.groupby("INSUMO")["PRECIO"].transform("mean")
-        df_pr["VAR_VS_PROM_%"] = ((df_pr["PRECIO"] - prom_insumo) / prom_insumo * 100).round(2)
-        df_pr["TENDENCIA"] = df_pr["VAR_VS_PROM_%"].apply(
-            lambda v: "🔴 Gastando más" if v > 1 else ("🟢 Ahorrando" if v < -1 else "🟡 Estable")
-        )
+        df_pr_all = pd.DataFrame(registros)
 
-        ahorro_sobre = float((df_pr["PRECIO"] - prom_insumo).sum())
-        k1, k2, k3 = st.columns(3)
-        k1.metric("KPI Variación vs promedio", f"{ahorro_sobre:+.2f} S/", delta="Sobrecosto" if ahorro_sobre > 0 else "Ahorro", delta_color="inverse")
-        k2.metric("Ítems con ahorro", int((df_pr["VAR_VS_PROM_%"] < -1).sum()))
-        k3.metric("Ítems con sobrecosto", int((df_pr["VAR_VS_PROM_%"] > 1).sum()))
+        # Filtros por Operación y Semana
+        fp1, fp2 = st.columns(2)
+        ops_disp = ["Todas"] + sorted(df_pr_all["OP"].dropna().unique().tolist())
+        sems_disp = ["Todas"] + sorted(df_pr_all["SEM"].dropna().unique().tolist())
+        sel_op_p = fp1.selectbox("Filtrar Operación (OP)", ops_disp, key="cp_op")
+        sel_sem_p = fp2.selectbox("Filtrar Semana (SEM)", sems_disp, key="cp_sem")
 
-        st.bar_chart(df_pr.set_index("INSUMO")["PRECIO"])
-        st.dataframe(df_pr, use_container_width=True, hide_index=True)
+        df_pr = df_pr_all.copy()
+        if sel_op_p != "Todas":
+            df_pr = df_pr[df_pr["OP"] == sel_op_p]
+        if sel_sem_p != "Todas":
+            df_pr = df_pr[df_pr["SEM"] == sel_sem_p]
+
+        if df_pr.empty:
+            st.info("No hay datos para ese filtro.")
+        else:
+            # Compara contra el promedio histórico de ese insumo en todos los cierres
+            prom_hist = df_pr_all.groupby("INSUMO")["PRECIO"].mean().to_dict()
+            df_pr["PROM_HIST"] = df_pr["INSUMO"].map(prom_hist).round(2)
+            df_pr["VAR_VS_PROM_%"] = ((df_pr["PRECIO"] - df_pr["PROM_HIST"]) / df_pr["PROM_HIST"] * 100).round(2)
+            df_pr["TENDENCIA"] = df_pr["VAR_VS_PROM_%"].apply(
+                lambda v: "🔴 Gastando más" if v > 1 else ("🟢 Ahorrando" if v < -1 else "🟡 Estable")
+            )
+
+            ahorro_sobre = float((df_pr["PRECIO"] - df_pr["PROM_HIST"]).sum())
+            k1, k2, k3 = st.columns(3)
+            k1.metric("KPI Variación vs promedio", f"{ahorro_sobre:+.2f} S/", delta="Sobrecosto" if ahorro_sobre > 0 else "Ahorro", delta_color="inverse")
+            k2.metric("Ítems con ahorro", int((df_pr["VAR_VS_PROM_%"] < -1).sum()))
+            k3.metric("Ítems con sobrecosto", int((df_pr["VAR_VS_PROM_%"] > 1).sum()))
+
+            df_chart = df_pr.groupby("INSUMO", as_index=True)["PRECIO"].mean().sort_values(ascending=False).head(25)
+            st.bar_chart(df_chart)
+            st.dataframe(df_pr, use_container_width=True, hide_index=True)
