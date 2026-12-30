@@ -93,7 +93,6 @@ st.session_state.setdefault("presupuestos_guardados_bd", {})
 st.session_state.setdefault("_cxp_force_reload", True)
 st.session_state.setdefault("_cxp_editor_nonce", 0)
 st.session_state.setdefault("_ord_editor_nonce", 0)
-st.session_state.setdefault("_pres_editor_nonce", 0)
 st.session_state.setdefault("_pres_fecha_ref", str(date.today()))
 
 
@@ -327,6 +326,35 @@ def _recalcular_fila_presupuesto(r: dict, fallback_fecha: str = "") -> dict:
         "MÉTODO PAGO": str(r.get("MÉTODO PAGO") or "").strip(),
         "OBSERVACIONES": str(r.get("OBSERVACIONES") or "").strip(),
     }
+
+
+def _aplicar_ediciones_editor_a_filas(base_rows: list[dict], editor_key: str, fallback_fecha: str) -> list[dict]:
+    state = st.session_state.get(editor_key)
+    if not isinstance(state, dict):
+        return [_recalcular_fila_presupuesto(dict(x), fallback_fecha) for x in base_rows]
+
+    edited = state.get("edited_rows") or {}
+    added = state.get("added_rows") or []
+    deleted = set(state.get("deleted_rows") or [])
+
+    filas = [dict(x) for x in base_rows]
+    for idx_str, cambios in edited.items():
+        idx = int(idx_str)
+        if 0 <= idx < len(filas):
+            fila_upd = dict(filas[idx])
+            fila_upd.update(cambios)
+            if "ESTADO PAGO" in cambios:
+                fila_upd["CANCELADO"] = _parse_cancelado(cambios["ESTADO PAGO"], fila_upd.get("CANCELADO", False))
+            filas[idx] = fila_upd
+
+    for fila_add in added:
+        if str(fila_add.get("INSUMO") or "").strip():
+            filas.append(dict(fila_add))
+
+    if deleted:
+        filas = [row for i, row in enumerate(filas) if i not in deleted]
+
+    return [_recalcular_fila_presupuesto(r, fallback_fecha) for r in filas if str(r.get("INSUMO") or "").strip()]
 
 
 # ---------- EXPORTADORES FORMATO FOSSO ----------
@@ -946,7 +974,7 @@ if modulo == "Orden de pedido":
     _render_bloque_orden()
 
 # =========================================================
-# 2. PRESUPUESTOS (EDICIÓN FLUIDA, SIN BOTONES SUPERIORES)
+# 2. PRESUPUESTOS (SIN SALTOS DE SCROLL AL EDITAR)
 # =========================================================
 elif modulo == "Presupuestos":
     tab_edit, tab_guard = st.tabs(["Editar presupuesto activo", "Presupuestos guardados (OP y SEM)"])
@@ -961,120 +989,79 @@ elif modulo == "Presupuestos":
                 "INSUMO", "UNIDAD", "CANTIDAD", "PRECIO", "DESCUENTO", "TOTAL",
                 "COSTO SIN IGV", "NÚMERO DE FACTURA", "ESTADO PAGO", "MÉTODO PAGO", "OBSERVACIONES",
             ]
+            editor_key = "editor_presupuestos_estable"
+            fallback_fecha = st.session_state.get("_pres_fecha_ref", str(date.today()))
 
-            @st.fragment
-            def _render_bloque_presupuestos():
-                filas_curr = list(st.session_state.presupuestos_guardados_bd.get("ACTIVO") or [])
-                if not filas_curr:
-                    return
+            sin_precio_ord = sorted({
+                str(f.get("ORDEN") or "")
+                for f in filas_activas
+                if float(f.get("PRECIO") or 0.0) <= 0
+            })
+            if sin_precio_ord:
+                st.warning(f"Indicador: **{len(sin_precio_ord)}** orden(es) sin precio aún → {', '.join(sin_precio_ord)}")
+            else:
+                st.success("Todas las órdenes tienen precio unitario asignado.")
 
-                sin_precio_ord = sorted({
-                    str(f.get("ORDEN") or "")
-                    for f in filas_curr
-                    if float(f.get("PRECIO") or 0.0) <= 0
-                })
-                if sin_precio_ord:
-                    st.warning(f"Indicador: **{len(sin_precio_ord)}** orden(es) sin precio aún → {', '.join(sin_precio_ord)}")
-                else:
-                    st.success("Todas las órdenes tienen precio unitario asignado.")
+            df_p = pd.DataFrame(filas_activas)
+            for c in cols_show:
+                if c not in df_p.columns:
+                    df_p[c] = ""
+            if "CANCELADO" not in df_p.columns:
+                df_p["CANCELADO"] = False
+            df_p["ESTADO PAGO"] = df_p.apply(
+                lambda r: "🟢 Cancelado" if _parse_cancelado(r.get("ESTADO PAGO"), bool(r.get("CANCELADO", False))) else "🔴 Pendiente",
+                axis=1,
+            )
+            df_base = df_p[cols_show].reset_index(drop=True)
 
-                editor_key = f"editor_presupuestos_fijo_{st.session_state['_pres_editor_nonce']}"
-                df_p = pd.DataFrame(filas_curr)
-                for c in cols_show:
-                    if c not in df_p.columns:
-                        df_p[c] = ""
-                if "CANCELADO" not in df_p.columns:
-                    df_p["CANCELADO"] = False
-                df_p["ESTADO PAGO"] = df_p.apply(
-                    lambda r: "🟢 Cancelado" if _parse_cancelado(r.get("ESTADO PAGO"), bool(r.get("CANCELADO", False))) else "🔴 Pendiente",
-                    axis=1,
+            # IMPORTANTE: sin on_change para evitar desmontajes y saltos de scroll al editar
+            st.data_editor(
+                df_base,
+                num_rows="dynamic",
+                use_container_width=True,
+                hide_index=True,
+                height=460,
+                disabled=["TOTAL", "COSTO SIN IGV"],
+                column_config={
+                    "ORDEN": st.column_config.TextColumn("ORDEN", width="small"),
+                    "AÑO": st.column_config.TextColumn("AÑO", width="small"),
+                    "OP": st.column_config.TextColumn("OP", width="small"),
+                    "SEM": st.column_config.TextColumn("SEM", width="small"),
+                    "PROVEEDOR": st.column_config.SelectboxColumn("PROVEEDOR", options=proveedores_opts, required=True, width="medium"),
+                    "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_opts, required=True, width="medium"),
+                    "INSUMO": st.column_config.TextColumn("INSUMO", width="large"),
+                    "UNIDAD": st.column_config.TextColumn("UNIDAD", width="small"),
+                    "CANTIDAD": st.column_config.NumberColumn("CANTIDAD", width="small"),
+                    "PRECIO": st.column_config.NumberColumn("PRECIO", width="small"),
+                    "DESCUENTO": st.column_config.NumberColumn("DESCUENTO", width="small"),
+                    "TOTAL": st.column_config.NumberColumn("TOTAL", width="small"),
+                    "COSTO SIN IGV": st.column_config.NumberColumn("SIN IGV", width="small"),
+                    "NÚMERO DE FACTURA": st.column_config.TextColumn("FACTURA", width="medium"),
+                    "ESTADO PAGO": st.column_config.SelectboxColumn(
+                        "ESTADO PAGO",
+                        options=ESTADOS_PAGO_OPTS,
+                        required=True,
+                        width="small",
+                    ),
+                    "MÉTODO PAGO": st.column_config.SelectboxColumn("MÉTODO PAGO", options=[""] + metodos_opts, width="medium"),
+                    "OBSERVACIONES": st.column_config.TextColumn("OBS", width="medium"),
+                },
+                key=editor_key,
+            )
+
+            filas_recalc = _aplicar_ediciones_editor_a_filas(filas_activas, editor_key, fallback_fecha)
+
+            if filas_recalc:
+                op_dl = filas_recalc[0].get("OP", "ACP")
+                sem_dl = filas_recalc[0].get("SEM", "0")
+                fec_dl = str(filas_recalc[0].get("FECHA_PEDIDO") or fallback_fecha)
+                xl_ord = _generar_excel_orden_pedido(filas_recalc, op_dl, sem_dl, fec_dl)
+                st.download_button(
+                    "📥 Descargar Orden de Pedido (.xlsx)",
+                    data=xl_ord,
+                    file_name=f"Orden_Pedido_{op_dl}_Sem{sem_dl}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 )
-                df_base = df_p[cols_show].reset_index(drop=True)
-
-                def _on_change_presupuesto():
-                    state = st.session_state.get(editor_key) or {}
-                    edited = state.get("edited_rows") or {}
-                    added = state.get("added_rows") or []
-                    deleted = set(state.get("deleted_rows") or [])
-                    if not edited and not added and not deleted:
-                        return
-
-                    base_rows = [dict(x) for x in (st.session_state.presupuestos_guardados_bd.get("ACTIVO") or [])]
-                    fallback_fecha = st.session_state.get("_pres_fecha_ref", str(date.today()))
-
-                    for idx_str, cambios in edited.items():
-                        idx = int(idx_str)
-                        if 0 <= idx < len(base_rows):
-                            fila_upd = dict(base_rows[idx])
-                            fila_upd.update(cambios)
-                            if "ESTADO PAGO" in cambios:
-                                fila_upd["CANCELADO"] = _parse_cancelado(cambios["ESTADO PAGO"], fila_upd.get("CANCELADO", False))
-                            base_rows[idx] = _recalcular_fila_presupuesto(fila_upd, fallback_fecha)
-
-                    for fila_add in added:
-                        if str(fila_add.get("INSUMO") or "").strip():
-                            base_rows.append(_recalcular_fila_presupuesto(fila_add, fallback_fecha))
-
-                    if deleted:
-                        base_rows = [row for i, row in enumerate(base_rows) if i not in deleted]
-
-                    st.session_state.presupuestos_guardados_bd["ACTIVO"] = base_rows
-
-                st.data_editor(
-                    df_base,
-                    num_rows="dynamic",
-                    use_container_width=True,
-                    hide_index=True,
-                    height=460,
-                    disabled=["TOTAL", "COSTO SIN IGV"],
-                    column_config={
-                        "ORDEN": st.column_config.TextColumn("ORDEN", width="small"),
-                        "AÑO": st.column_config.TextColumn("AÑO", width="small"),
-                        "OP": st.column_config.TextColumn("OP", width="small"),
-                        "SEM": st.column_config.TextColumn("SEM", width="small"),
-                        "PROVEEDOR": st.column_config.SelectboxColumn("PROVEEDOR", options=proveedores_opts, required=True, width="medium"),
-                        "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_opts, required=True, width="medium"),
-                        "INSUMO": st.column_config.TextColumn("INSUMO", width="large"),
-                        "UNIDAD": st.column_config.TextColumn("UNIDAD", width="small"),
-                        "CANTIDAD": st.column_config.NumberColumn("CANTIDAD", width="small"),
-                        "PRECIO": st.column_config.NumberColumn("PRECIO", width="small"),
-                        "DESCUENTO": st.column_config.NumberColumn("DESCUENTO", width="small"),
-                        "TOTAL": st.column_config.NumberColumn("TOTAL", width="small"),
-                        "COSTO SIN IGV": st.column_config.NumberColumn("SIN IGV", width="small"),
-                        "NÚMERO DE FACTURA": st.column_config.TextColumn("FACTURA", width="medium"),
-                        "ESTADO PAGO": st.column_config.SelectboxColumn(
-                            "ESTADO PAGO",
-                            options=ESTADOS_PAGO_OPTS,
-                            required=True,
-                            width="small",
-                        ),
-                        "MÉTODO PAGO": st.column_config.SelectboxColumn("MÉTODO PAGO", options=[""] + metodos_opts, width="medium"),
-                        "OBSERVACIONES": st.column_config.TextColumn("OBS", width="medium"),
-                    },
-                    key=editor_key,
-                    on_change=_on_change_presupuesto,
-                )
-
-                filas_actualizadas = st.session_state.presupuestos_guardados_bd.get("ACTIVO") or []
-                if filas_actualizadas:
-                    op_dl = filas_actualizadas[0].get("OP", "ACP")
-                    sem_dl = filas_actualizadas[0].get("SEM", "0")
-                    fec_dl = str(filas_actualizadas[0].get("FECHA_PEDIDO") or st.session_state.get("_pres_fecha_ref") or date.today())
-                    xl_ord = _generar_excel_orden_pedido(filas_actualizadas, op_dl, sem_dl, fec_dl)
-                    st.download_button(
-                        "📥 Descargar Orden de Pedido (.xlsx)",
-                        data=xl_ord,
-                        file_name=f"Orden_Pedido_{op_dl}_Sem{sem_dl}.xlsx",
-                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    )
-
-            _render_bloque_presupuestos()
-
-            filas_recalc = [
-                _recalcular_fila_presupuesto(r, st.session_state.get("_pres_fecha_ref", str(date.today())))
-                for r in (st.session_state.presupuestos_guardados_bd.get("ACTIVO") or [])
-                if str(r.get("INSUMO") or "").strip()
-            ]
 
             st.subheader("Adjuntar archivos y facturas múltiples a una orden")
             ordenes_disp = sorted({f["ORDEN"] for f in filas_recalc if f.get("ORDEN")})
