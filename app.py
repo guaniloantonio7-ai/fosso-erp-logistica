@@ -946,7 +946,7 @@ if modulo == "Orden de pedido":
     _render_bloque_orden()
 
 # =========================================================
-# 2. PRESUPUESTOS (ESTADO PAGO EDITABLE Y FLUIDO)
+# 2. PRESUPUESTOS (EDICIÓN FLUIDA, SIN BOTONES SUPERIORES)
 # =========================================================
 elif modulo == "Presupuestos":
     tab_edit, tab_guard = st.tabs(["Editar presupuesto activo", "Presupuestos guardados (OP y SEM)"])
@@ -977,46 +977,6 @@ elif modulo == "Presupuestos":
                     st.warning(f"Indicador: **{len(sin_precio_ord)}** orden(es) sin precio aún → {', '.join(sin_precio_ord)}")
                 else:
                     st.success("Todas las órdenes tienen precio unitario asignado.")
-
-                ordenes_list = sorted({str(f.get("ORDEN") or "") for f in filas_curr if f.get("ORDEN")})
-                p1, p2, p3, p4 = st.columns([2.4, 1.4, 1.0, 1.0])
-                ords_pago = p1.multiselect("Orden rápida de pago", ordenes_list, default=[], key="pres_ords_pago_rapido")
-                met_pago = p2.selectbox("Método de pago", [""] + metodos_opts, key="pres_met_pago_rapido")
-                fn_sync = getattr(db, "sincronizar_cuentas_desde_filas_bd", None)
-
-                if p3.button("🟢 Cancelado", use_container_width=True, disabled=(not ords_pago)):
-                    ords_set = set(ords_pago)
-                    upd = []
-                    for f in filas_curr:
-                        copia = dict(f)
-                        if str(copia.get("ORDEN") or "") in ords_set:
-                            copia["CANCELADO"] = True
-                            copia["ESTADO PAGO"] = "🟢 Cancelado"
-                            if met_pago:
-                                copia["MÉTODO PAGO"] = met_pago
-                        upd.append(copia)
-                    st.session_state.presupuestos_guardados_bd["ACTIVO"] = upd
-                    if callable(fn_sync):
-                        fn_sync(upd)
-                    _limpiar_cache_bd()
-                    st.session_state["_pres_editor_nonce"] += 1
-                    st.rerun(scope="fragment")
-
-                if p4.button("🔴 Pendiente", use_container_width=True, disabled=(not ords_pago)):
-                    ords_set = set(ords_pago)
-                    upd = []
-                    for f in filas_curr:
-                        copia = dict(f)
-                        if str(copia.get("ORDEN") or "") in ords_set:
-                            copia["CANCELADO"] = False
-                            copia["ESTADO PAGO"] = "🔴 Pendiente"
-                        upd.append(copia)
-                    st.session_state.presupuestos_guardados_bd["ACTIVO"] = upd
-                    if callable(fn_sync):
-                        fn_sync(upd)
-                    _limpiar_cache_bd()
-                    st.session_state["_pres_editor_nonce"] += 1
-                    st.rerun(scope="fragment")
 
                 editor_key = f"editor_presupuestos_fijo_{st.session_state['_pres_editor_nonce']}"
                 df_p = pd.DataFrame(filas_curr)
@@ -1059,13 +1019,6 @@ elif modulo == "Presupuestos":
                         base_rows = [row for i, row in enumerate(base_rows) if i not in deleted]
 
                     st.session_state.presupuestos_guardados_bd["ACTIVO"] = base_rows
-                    if callable(fn_sync):
-                        try:
-                            fn_sync(base_rows)
-                            _cached_cuentas.clear()
-                            st.session_state["_cxp_force_reload"] = True
-                        except Exception:
-                            pass
 
                 st.data_editor(
                     df_base,
