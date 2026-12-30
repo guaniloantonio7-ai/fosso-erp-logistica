@@ -84,6 +84,7 @@ st.session_state.setdefault("operaciones_extra", [])
 st.session_state.setdefault("borrador_orden_items", [])
 st.session_state.setdefault("ordenes_en_curso", {})
 st.session_state.setdefault("presupuestos_guardados_bd", {})
+st.session_state.setdefault("_cxp_force_reload", True)
 
 
 # ---------- CACHÉ DE LECTURA (FLUIDEZ) ----------
@@ -109,6 +110,7 @@ def _limpiar_cache_bd():
     _cached_cerrados.clear()
     _cached_cuentas.clear()
     _cached_proveedores_bd.clear()
+    st.session_state["_cxp_force_reload"] = True
 
 
 # ---------- UTILIDADES ----------
@@ -934,7 +936,11 @@ elif modulo == "Presupuestos":
 # 3. CUENTAS POR PAGAR
 # =========================================================
 elif modulo == "Cuentas por pagar":
-    cuentas = _cached_cuentas()
+    if "cxp_rows_cache" not in st.session_state or st.session_state.get("_cxp_force_reload", True):
+        st.session_state["cxp_rows_cache"] = _cached_cuentas()
+        st.session_state["_cxp_force_reload"] = False
+
+    cuentas = st.session_state["cxp_rows_cache"]
     df_c = pd.DataFrame(cuentas) if cuentas else pd.DataFrame(columns=[
         "id_cuenta", "codigo_orden", "origen", "anio", "op", "sem", "proveedor",
         "fecha_pedido", "fecha_pago", "estado_pago", "metodo_pago", "monto_total", "facturas_texto", "observaciones"
@@ -978,7 +984,11 @@ elif modulo == "Cuentas por pagar":
             fn_upd = getattr(db, "actualizar_cuenta_por_pagar_bd", None)
             if not callable(fn_upd):
                 return
+
+            actualizados_local = {r["id_cuenta"]: dict(r) for r in st.session_state.get("cxp_rows_cache", [])}
             hubo_cambio = False
+            hoy_str = str(date.today())
+
             for idx_str, cambios in edited_rows.items():
                 idx = int(idx_str)
                 if idx < 0 or idx >= len(base_df):
@@ -987,6 +997,7 @@ elif modulo == "Cuentas por pagar":
                 cancelado = bool(cambios.get("CANCELADO", fila["CANCELADO"]))
                 metodo = str(cambios.get("metodo_pago", fila["metodo_pago"] or ""))
                 facturas = str(cambios.get("facturas_texto", fila["facturas_texto"] or ""))
+
                 if fn_upd(
                     id_cuenta=fila["id_cuenta"],
                     cancelado=cancelado,
@@ -994,14 +1005,22 @@ elif modulo == "Cuentas por pagar":
                     facturas_texto=facturas,
                 ):
                     hubo_cambio = True
+                    id_cta = fila["id_cuenta"]
+                    if id_cta in actualizados_local:
+                        actualizados_local[id_cta]["estado_pago"] = "Cancelado" if cancelado else "Pendiente"
+                        actualizados_local[id_cta]["fecha_pago"] = hoy_str if cancelado else ""
+                        actualizados_local[id_cta]["metodo_pago"] = metodo
+                        actualizados_local[id_cta]["facturas_texto"] = facturas
+
             if hubo_cambio:
-                _limpiar_cache_bd()
+                st.session_state["cxp_rows_cache"] = list(actualizados_local.values())
+                _cached_cuentas.clear()
                 st.session_state["_cxp_auto_ok"] = True
 
         if st.session_state.pop("_cxp_auto_ok", False):
             st.toast("Estado actualizado automáticamente en Cuentas por pagar.", icon="🟢")
 
-        df_c_edit = st.data_editor(
+        st.data_editor(
             df_view[cols_cxp],
             use_container_width=True,
             hide_index=True,
@@ -1015,19 +1034,6 @@ elif modulo == "Cuentas por pagar":
             on_change=_guardar_cxp_automatico,
             args=(df_view[cols_cxp],),
         )
-        if st.button("Guardar cambios en Cuentas por pagar (sincroniza facturas)", type="primary"):
-            fn_upd = getattr(db, "actualizar_cuenta_por_pagar_bd", None)
-            if callable(fn_upd):
-                for _, r in df_c_edit.iterrows():
-                    fn_upd(
-                        id_cuenta=r["id_cuenta"],
-                        cancelado=bool(r["CANCELADO"]),
-                        metodo_pago=str(r["metodo_pago"] or ""),
-                        facturas_texto=str(r["facturas_texto"] or ""),
-                    )
-            _limpiar_cache_bd()
-            st.success("Cuentas por pagar actualizadas y sincronizadas con Presupuestos.")
-            st.rerun()
 
     st.divider()
     st.subheader("Registrar deuda manual")
@@ -1056,7 +1062,7 @@ elif modulo == "Cuentas por pagar":
         ) if callable(fn_man) else False
         if ok:
             _limpiar_cache_bd()
-            st.success("Deuda manual registrada.")
+            st.toast("Deuda manual registrada.", icon="🟢")
             st.rerun()
 
 # =========================================================
@@ -1151,7 +1157,7 @@ elif modulo == "Cerrar presupuestos":
                 st.rerun()
 
 # =========================================================
-# 5. CONTROL DE PRECIOS
+# 5. CONTROL DE PRECIOS (SIMPLE: SEMANA A VS SEMANA B)
 # =========================================================
 elif modulo == "Control de precios":
     cerrados = _cached_cerrados()
@@ -1162,77 +1168,70 @@ elif modulo == "Control de precios":
             ins = _obtener_insumo(f)
             if prec > 0 and ins:
                 registros.append({
-                    "CLAVE": clave,
                     "SEM": _norm_sem(f.get("SEM") or paq.get("sem") or "") or "0",
                     "OP": str(f.get("OP") or paq.get("op") or "").strip().upper(),
-                    "ORDEN": _obtener_orden(f),
                     "PROVEEDOR": str(f.get("PROVEEDOR") or "").strip().upper(),
                     "INSUMO": ins,
                     "PRECIO": prec,
-                    "TOTAL": float(f.get("TOTAL") or 0.0),
                 })
 
     if not registros:
-        st.info("Cierra al menos una semana con precios unitarios para calcular variación de precios.")
+        st.info("Cierra al menos una semana con precios unitarios para comparar precios.")
     else:
-        df_pr_all = pd.DataFrame(registros)
+        df_pr = pd.DataFrame(registros)
 
-        fp1, fp2 = st.columns([1.4, 2.6])
-        ops_disp = ["Todas"] + sorted(df_pr_all["OP"].dropna().unique().tolist())
+        f1, f2, f3 = st.columns(3)
+        ops_disp = ["Todas"] + sorted(df_pr["OP"].dropna().unique().tolist())
+        sel_op = f1.selectbox("Operación (OP)", ops_disp, key="cp_op_simple")
+
+        df_op = df_pr if sel_op == "Todas" else df_pr[df_pr["OP"] == sel_op]
         sems_disp = sorted(
-            df_pr_all["SEM"].dropna().unique().tolist(),
+            df_op["SEM"].dropna().unique().tolist(),
             key=lambda s: int(s) if str(s).isdigit() else 999999,
         )
-        sel_op_p = fp1.selectbox("Filtrar Operación (OP)", ops_disp, key="cp_op")
-        sems_sel = fp2.multiselect(
-            "Semanas a comparar (elige 2, 3 o más)",
-            options=sems_disp,
-            default=sems_disp[-3:] if len(sems_disp) >= 3 else sems_disp,
-            key="cp_sems_multi",
-        )
 
-        df_pr = df_pr_all.copy()
-        if sel_op_p != "Todas":
-            df_pr = df_pr[df_pr["OP"] == sel_op_p]
-        if sems_sel:
-            df_pr = df_pr[df_pr["SEM"].isin(sems_sel)]
-
-        if df_pr.empty:
-            st.info("No hay datos para ese filtro.")
+        if len(sems_disp) < 2:
+            st.info("Necesitas al menos 2 semanas cerradas para comparar variación.")
         else:
-            prom_sel = df_pr.groupby("INSUMO")["PRECIO"].transform("mean")
-            df_pr["PROM_SEL"] = prom_sel.round(2)
-            df_pr["VAR_VS_PROM_%"] = ((df_pr["PRECIO"] - df_pr["PROM_SEL"]) / df_pr["PROM_SEL"] * 100).round(2)
-            df_pr["TENDENCIA"] = df_pr["VAR_VS_PROM_%"].apply(
-                lambda v: "🔴 Gastando más" if v > 1 else ("🟢 Ahorrando" if v < -1 else "🟡 Estable")
+            idx_b = len(sems_disp) - 1
+            idx_a = max(0, len(sems_disp) - 2)
+            sem_a = f2.selectbox("Semana anterior (A)", sems_disp, index=idx_a, key="cp_sem_a")
+            sem_b = f3.selectbox("Semana a comparar (B)", sems_disp, index=idx_b, key="cp_sem_b")
+
+            prom_a = (
+                df_op[df_op["SEM"] == sem_a]
+                .groupby("INSUMO", as_index=False)["PRECIO"]
+                .mean()
+                .rename(columns={"PRECIO": f"Sem {sem_a}"})
+            )
+            prom_b = (
+                df_op[df_op["SEM"] == sem_b]
+                .groupby("INSUMO", as_index=False)["PRECIO"]
+                .mean()
+                .rename(columns={"PRECIO": f"Sem {sem_b}"})
             )
 
-            ahorro_sobre = float((df_pr["PRECIO"] - df_pr["PROM_SEL"]).sum())
-            k1, k2, k3 = st.columns(3)
-            k1.metric("KPI Variación vs promedio", f"{ahorro_sobre:+.2f} S/", delta="Sobrecosto" if ahorro_sobre > 0 else "Ahorro", delta_color="inverse")
-            k2.metric("Ítems con ahorro", int((df_pr["VAR_VS_PROM_%"] < -1).sum()))
-            k3.metric("Ítems con sobrecosto", int((df_pr["VAR_VS_PROM_%"] > 1).sum()))
-
-            st.subheader("Comparativa multi-semana por insumo (precio promedio S/)")
-            pivot_sem = df_pr.pivot_table(
-                index="INSUMO",
-                columns="SEM",
-                values="PRECIO",
-                aggfunc="mean",
-            ).round(2)
-            cols_ord = sorted(pivot_sem.columns.tolist(), key=lambda s: int(s) if str(s).isdigit() else 999999)
-            pivot_sem = pivot_sem[cols_ord]
-
-            insumos_grafico = st.multiselect(
-                "Insumos en gráfico de evolución semanal",
-                options=pivot_sem.index.tolist(),
-                default=pivot_sem.index.tolist()[:8],
-                key="cp_insumos_chart",
+            comp = pd.merge(prom_a, prom_b, on="INSUMO", how="outer")
+            col_a, col_b = f"Sem {sem_a}", f"Sem {sem_b}"
+            comp[col_a] = comp[col_a].round(2)
+            comp[col_b] = comp[col_b].round(2)
+            comp["DIF (S/)"] = (comp[col_b] - comp[col_a]).round(2)
+            comp["VAR (%)"] = ((comp[col_b] - comp[col_a]) / comp[col_a].replace(0, pd.NA) * 100).round(2)
+            comp["ESTADO"] = comp["VAR (%)"].apply(
+                lambda v: "🔴 Subió" if pd.notna(v) and v > 1 else ("🟢 Bajó" if pd.notna(v) and v < -1 else "🟡 Igual")
             )
-            if insumos_grafico and len(cols_ord) >= 2:
-                st.line_chart(pivot_sem.loc[insumos_grafico].T)
-            elif len(cols_ord) < 2:
-                st.caption("Selecciona al menos 2 semanas para ver la línea de evolución.")
 
-            st.dataframe(pivot_sem.reset_index(), use_container_width=True, hide_index=True)
-            st.dataframe(df_pr, use_container_width=True, hide_index=True)
+            insumos_disp = sorted(comp["INSUMO"].dropna().unique().tolist())
+            insumos_sel = st.multiselect(
+                "Filtrar insumos (deja vacío para ver todos)",
+                options=insumos_disp,
+                default=[],
+                key="cp_insumos_filtro",
+            )
+            comp_view = comp[comp["INSUMO"].isin(insumos_sel)] if insumos_sel else comp
+
+            chart_df = comp_view.dropna(subset=[col_a, col_b]).set_index("INSUMO")[[col_a, col_b]]
+            if not chart_df.empty:
+                st.bar_chart(chart_df.head(25))
+
+            st.dataframe(comp_view.sort_values("INSUMO"), use_container_width=True, hide_index=True)
