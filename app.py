@@ -89,9 +89,7 @@ st.session_state.setdefault("borrador_orden_items", [])
 st.session_state.setdefault("ordenes_en_curso", {})
 st.session_state.setdefault("presupuestos_guardados_bd", {})
 st.session_state.setdefault("_cxp_force_reload", True)
-st.session_state.setdefault("_cxp_editor_nonce", 0)
 st.session_state.setdefault("_ord_editor_nonce", 0)
-st.session_state.setdefault("_pres_editor_nonce", 0)
 st.session_state.setdefault("_pres_fecha_ref", str(date.today()))
 
 
@@ -907,7 +905,6 @@ if modulo == "Orden de pedido":
             filas_sinc = _sincronizar_ordenes_y_cuentas(filas_pres, anio_def=anio_ord)
             st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_sinc
             st.session_state["_pres_fecha_ref"] = str(fecha_ord)
-            st.session_state["_pres_editor_nonce"] += 1
             st.session_state.borrador_orden_items = []
             st.session_state["_ord_editor_nonce"] += 1
             st.session_state.modulo_activo = "Presupuestos"
@@ -917,7 +914,7 @@ if modulo == "Orden de pedido":
     _render_bloque_orden()
 
 # =========================================================
-# 2. PRESUPUESTOS (ACTUALIZACIÓN INMEDIATA SIN SALTOS)
+# 2. PRESUPUESTOS (CLAVE FIJA PARA EVITAR SALTO DE SCROLL)
 # =========================================================
 elif modulo == "Presupuestos":
     tab_edit, tab_guard = st.tabs(["Editar presupuesto activo", "Presupuestos guardados (OP y SEM)"])
@@ -949,7 +946,7 @@ elif modulo == "Presupuestos":
                 else:
                     st.success("Todas las órdenes tienen precio unitario asignado.")
 
-                editor_key = f"editor_presupuestos_activo_{st.session_state['_pres_editor_nonce']}"
+                editor_key = "editor_presupuestos_fijo"
                 df_p = pd.DataFrame(filas_curr)
                 for c in cols_show:
                     if c not in df_p.columns:
@@ -990,6 +987,7 @@ elif modulo == "Presupuestos":
                     num_rows="dynamic",
                     use_container_width=True,
                     hide_index=True,
+                    height=480,
                     disabled=["TOTAL", "COSTO SIN IGV", "ESTADO PAGO"],
                     column_config={
                         "ORDEN": st.column_config.TextColumn("ORDEN", width="small"),
@@ -1056,7 +1054,6 @@ elif modulo == "Presupuestos":
                     if arch_adj is not None and callable(fn_ev):
                         fn_ev(ord_adj, "ADJ_PRES", arch_adj.name, arch_adj.getvalue(), arch_adj.type or "application/octet-stream")
                     st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_recalc
-                    st.session_state["_pres_editor_nonce"] += 1
                     _limpiar_cache_bd()
                     st.success(f"Actualizada {ord_adj} y sincronizada con Cuentas por pagar.")
                     st.rerun()
@@ -1065,7 +1062,6 @@ elif modulo == "Presupuestos":
             if ac1.button("Guardar en Presupuestos guardados (OP y SEM)", use_container_width=True):
                 filas_sinc = _sincronizar_ordenes_y_cuentas(filas_recalc)
                 st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_sinc
-                st.session_state["_pres_editor_nonce"] += 1
                 grupos_g = {}
                 for f in filas_sinc:
                     grupos_g.setdefault(f"{f['AÑO']}|{f['OP']}|{f['SEM']}", []).append(f)
@@ -1077,7 +1073,6 @@ elif modulo == "Presupuestos":
             if ac2.button("Reasignar proveedores / Sincronizar", use_container_width=True):
                 filas_sinc = _sincronizar_ordenes_y_cuentas(filas_recalc)
                 st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_sinc
-                st.session_state["_pres_editor_nonce"] += 1
                 st.rerun()
 
             if ac3.button("CERRAR PRESUPUESTO →", type="primary", use_container_width=True):
@@ -1231,23 +1226,29 @@ elif modulo == "Cuentas por pagar":
             "metodo_pago", "facturas_texto",
         ]
 
-        editor_key = f"editor_cxp_excel_{st.session_state.get('_cxp_editor_nonce', 0)}"
+        editor_key = f"editor_cxp_{hoja_sel}_{op_f}_{est_f}"
 
         def _on_change_cxp():
             state = st.session_state.get(editor_key) or {}
             edited_rows = state.get("edited_rows") or {}
             if not edited_rows:
                 return
-            fn_upd = getattr(db, "actualizar_cuenta_por_pagar_bd", None)
 
-            actualizados = {r["id_cuenta"]: dict(r) for r in st.session_state.get("cxp_rows_cache", [])}
+            fn_upd = getattr(db, "actualizar_cuenta_por_pagar_bd", None)
+            actualizados = {
+                r["id_cuenta"]: dict(r)
+                for r in st.session_state.get("cxp_rows_cache", [])
+                if r.get("id_cuenta")
+            }
             hoy_str = str(date.today())
-            hubo = False
 
             for idx_str, cambios in edited_rows.items():
                 idx = int(idx_str)
-                if idx < 0 or idx >= len(grid_df) or cambios.get("ELIMINAR") is True:
+                if idx < 0 or idx >= len(grid_df):
                     continue
+                if "ELIMINAR" in cambios and len(cambios) == 1:
+                    continue
+
                 fila = grid_df.iloc[idx]
                 id_cta = fila["id_cuenta"]
                 cancelado = bool(cambios.get("CANCELADO", fila["CANCELADO"]))
@@ -1256,32 +1257,30 @@ elif modulo == "Cuentas por pagar":
                 rubro_upd = str(cambios.get("rubro", fila["rubro"] or "Insumos menores"))
                 fecha_pago_upd = hoy_str if cancelado else ""
 
-                ok_bd = fn_upd(
-                    id_cuenta=id_cta,
-                    cancelado=cancelado,
-                    metodo_pago=metodo,
-                    facturas_texto=facturas,
-                    rubro=rubro_upd,
-                ) if callable(fn_upd) else True
+                if callable(fn_upd):
+                    fn_upd(
+                        id_cuenta=id_cta,
+                        cancelado=cancelado,
+                        metodo_pago=metodo,
+                        facturas_texto=facturas,
+                        rubro=rubro_upd,
+                    )
 
-                if ok_bd:
-                    hubo = True
-                    if id_cta in actualizados:
-                        actualizados[id_cta]["estado_pago"] = "CANCELADO" if cancelado else "Pendiente"
-                        actualizados[id_cta]["fecha_pago"] = fecha_pago_upd
-                        actualizados[id_cta]["metodo_pago"] = metodo
-                        actualizados[id_cta]["facturas_texto"] = facturas
-                        actualizados[id_cta]["rubro"] = rubro_upd
+                if id_cta in actualizados:
+                    actualizados[id_cta]["estado_pago"] = "CANCELADO" if cancelado else "Pendiente"
+                    actualizados[id_cta]["fecha_pago"] = fecha_pago_upd
+                    actualizados[id_cta]["metodo_pago"] = metodo
+                    actualizados[id_cta]["facturas_texto"] = facturas
+                    actualizados[id_cta]["rubro"] = rubro_upd
 
-            if hubo:
-                st.session_state["cxp_rows_cache"] = list(actualizados.values())
-                st.session_state["_cxp_editor_nonce"] = st.session_state.get("_cxp_editor_nonce", 0) + 1
-                _cached_cuentas.clear()
+            st.session_state["cxp_rows_cache"] = list(actualizados.values())
+            _cached_cuentas.clear()
 
         df_cxp_edit = st.data_editor(
             grid_df[cols_cxp],
             use_container_width=True,
             hide_index=True,
+            height=420,
             disabled=[
                 "codigo_orden", "fecha_pedido", "fecha_pago",
                 "sem", "op", "proveedor", "monto_total", "ESTADO_EXCEL", "SALDO_PENDIENTE",
@@ -1309,7 +1308,6 @@ elif modulo == "Cuentas por pagar":
                     r for r in st.session_state.get("cxp_rows_cache", [])
                     if r.get("id_cuenta") not in ids_set
                 ]
-                st.session_state["_cxp_editor_nonce"] = st.session_state.get("_cxp_editor_nonce", 0) + 1
                 _cached_cuentas.clear()
                 st.rerun(scope="fragment")
 
