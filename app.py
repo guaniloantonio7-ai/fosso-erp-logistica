@@ -533,7 +533,9 @@ def _generar_excel_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedi
         cell.alignment = Alignment(horizontal="center", vertical="center")
         cell.border = border
 
+    last_row = hdr_row
     for r_i, f in enumerate(filas, start=hdr_row + 1):
+        last_row = r_i
         vals = [
             _limpiar_prov(f.get("PROVEEDOR")),
             _obtener_insumo(f),
@@ -553,6 +555,9 @@ def _generar_excel_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedi
             elif c_i == 4:
                 cell.alignment = Alignment(horizontal="right")
 
+    # Autofiltro en Excel para filtrar proveedores y columnas
+    ws.auto_filter.ref = f"A{hdr_row}:E{max(hdr_row, last_row)}"
+
     widths = [22, 44, 14, 14, 26]
     for i, w in enumerate(widths, start=1):
         ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
@@ -567,18 +572,40 @@ def _generar_pdf_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedido
         from reportlab.lib import colors
         from reportlab.lib.pagesizes import A4, landscape
         from reportlab.lib.styles import getSampleStyleSheet
-        from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+        from reportlab.platypus import Image as RLImage, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
     except Exception:
         return None
 
     bio = io.BytesIO()
     doc = SimpleDocTemplate(bio, pagesize=landscape(A4), leftMargin=18, rightMargin=18, topMargin=18, bottomMargin=18)
     styles = getSampleStyleSheet()
-    elems = [
-        Paragraph("<b>ORDEN DE PEDIDO - FOSSO</b>", styles["Title"]),
-        Paragraph(f"<b>OP:</b> {op} &nbsp;|&nbsp; <b>FECHA PEDIDO:</b> {fecha_pedido} &nbsp;|&nbsp; <b>SEM:</b> {sem} &nbsp;|&nbsp; <b>OBSERVACIONES:</b> {observaciones}", styles["Normal"]),
-        Spacer(1, 10),
-    ]
+    elems = []
+
+    titulo_p = Paragraph("<b>ORDEN DE PEDIDO - FOSSO</b>", styles["Title"])
+    if LOGO_PATH and os.path.exists(LOGO_PATH):
+        try:
+            logo_img = RLImage(LOGO_PATH, width=115, height=38, kind="proportional")
+            hdr_tbl = Table([[logo_img, titulo_p]], colWidths=[140, 660])
+            hdr_tbl.setStyle(TableStyle([
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+            ]))
+            elems.append(hdr_tbl)
+        except Exception:
+            elems.append(titulo_p)
+    else:
+        elems.append(titulo_p)
+
+    elems.append(
+        Paragraph(
+            f"<b>OP:</b> {op} &nbsp;|&nbsp; <b>FECHA PEDIDO:</b> {fecha_pedido} &nbsp;|&nbsp; "
+            f"<b>SEM:</b> {sem} &nbsp;|&nbsp; <b>OBSERVACIONES:</b> {observaciones}",
+            styles["Normal"],
+        )
+    )
+    elems.append(Spacer(1, 10))
+
     data = [["PROVEEDOR", "INSUMO", "UNIDAD", "CANTIDAD", "OBSERVACIONES"]]
     for f in filas:
         data.append([
