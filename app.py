@@ -267,7 +267,6 @@ def _clasificar_rubro_inteligente(insumo: str, proveedor: str = "", rubros_opts:
     if not txt:
         return _match_opt("Insumos menores")
 
-    # 1. Frutas
     if any(k in txt for k in [
         "cocona", "platano", "plátano", "banana", "manzana", "pera", "naranja",
         "mandarina", "papaya", "piña", "pina", "mango", "uva", "fresa", "sandia",
@@ -276,7 +275,6 @@ def _clasificar_rubro_inteligente(insumo: str, proveedor: str = "", rubros_opts:
     ]):
         return _match_opt("Frutas")
 
-    # 2. Verduras / Hortalizas / Tubérculos frescos
     if any(k in txt for k in [
         "arveja", "camote", "cebolla", "repollo", "culantro", "espinaca", "lechuga",
         "pepinillo", "pimiento", "rabanito", "tomate", "zanahoria", "apio", "poro",
@@ -287,7 +285,6 @@ def _clasificar_rubro_inteligente(insumo: str, proveedor: str = "", rubros_opts:
     ]):
         return _match_opt("Verduras")
 
-    # 3. Carnes
     if any(k in txt for k in [
         "pollo", "gallina", "res ", "carne", "cerdo", "chancho", "churrasco",
         "panceta", "mondongo", "molleja", "higado", "hígado", "pavita", "pavo",
@@ -296,19 +293,16 @@ def _clasificar_rubro_inteligente(insumo: str, proveedor: str = "", rubros_opts:
     ]):
         return _match_opt("Carnes")
 
-    # 4. Embutidos
     if any(k in txt for k in [
         "hot dog", "salchicha", "jamon", "jamón", "chorizo", "tocino", "mortadela", "cabano",
     ]):
         return _match_opt("Embutidos")
 
-    # 5. Lácteos
     if any(k in txt for k in [
         "leche", "queso", "yogurt", "mantequilla", "crema de leche", "natilla",
     ]):
         return _match_opt("Lácteos")
 
-    # 6. Abarrotes
     if any(k in txt for k in [
         "arroz", "azucar", "azúcar", "aceite", "fideo", "tallarin", "tallarín",
         "lenteja", "frejol", "frijol", "garbanzo", "alverja", "arveja partida",
@@ -318,7 +312,6 @@ def _clasificar_rubro_inteligente(insumo: str, proveedor: str = "", rubros_opts:
     ]):
         return _match_opt("Abarrotes")
 
-    # 7. Limpieza / Descartables
     if any(k in txt for k in [
         "lejia", "lejía", "detergente", "lavavajilla", "desinfectante", "trapeador",
         "escoba", "esponja", "bolsa", "taper", "envase", "servilleta", "papel higienico",
@@ -1321,24 +1314,20 @@ elif modulo == "Presupuestos":
                     proveedores=proveedores_opts,
                     rubros=rubros_opts,
                     metodos=metodos_opts,
+                    render_id=st.session_state.get("_pres_grid_nonce", 0),
                     key=grid_key,
                 )
                 if isinstance(res_grid, list):
                     if len(res_grid) == 0 and len(filas_norm) > 0:
                         st.session_state.presupuestos_guardados_bd["ACTIVO"] = []
-                        st.session_state["_pres_grid_nonce"] = st.session_state.get("_pres_grid_nonce", 0) + 1
-                        st.rerun()
-                    filas_recalc = []
-                    for i, r in enumerate(res_grid):
-                        prev = filas_norm[i] if i < len(filas_norm) else {}
-                        merged = dict(prev)
-                        merged.update(r)
-                        filas_recalc.append(_norm_fila_pres(merged))
-                    if len(filas_recalc) != len(filas_norm):
-                        st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_recalc
-                        st.session_state["_pres_grid_nonce"] = st.session_state.get("_pres_grid_nonce", 0) + 1
-                        st.rerun()
-                    if filas_recalc != filas_norm:
+                        filas_recalc = []
+                    else:
+                        filas_recalc = []
+                        for i, r in enumerate(res_grid):
+                            prev = filas_norm[i] if i < len(filas_norm) else {}
+                            merged = dict(prev)
+                            merged.update(r)
+                            filas_recalc.append(_norm_fila_pres(merged))
                         st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_recalc
                 else:
                     filas_recalc = filas_norm
