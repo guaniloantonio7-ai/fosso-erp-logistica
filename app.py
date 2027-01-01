@@ -89,6 +89,7 @@ st.session_state.setdefault("_adj_last_ord", "")
 st.session_state.setdefault("_adj_bd_checked_sig", "")
 st.session_state.setdefault("_cxp_force_reload", True)
 st.session_state.setdefault("_cxp_editor_nonce", 0)
+st.session_state.setdefault("_cxp_vista_grid", True)
 st.session_state.setdefault("_ord_editor_nonce", 0)
 st.session_state.setdefault("_pres_grid_nonce", 0)
 st.session_state.setdefault("_pres_fecha_ref", str(date.today()))
@@ -1239,8 +1240,6 @@ def _sincronizar_ordenes_y_cuentas(filas_pres: list[dict], anio_def: str = "2027
 
 
 def _construir_cxp_consolidado() -> list[dict]:
-    """Construye la tabla consolidada de Cuentas por pagar desde Presupuestos + BD,
-    aplicando arrastre FIFO de pagos por proveedor y fecha de pedido."""
     cuentas_bd = _cached_cuentas() if st.session_state.get("_cxp_force_reload", True) else (st.session_state.get("cxp_rows_cache") or _cached_cuentas())
     st.session_state["cxp_rows_cache"] = cuentas_bd
     st.session_state["_cxp_force_reload"] = False
@@ -1250,7 +1249,6 @@ def _construir_cxp_consolidado() -> list[dict]:
 
     grupos: dict[str, dict] = {}
 
-    # 1) Base desde Presupuestos en memoria (ACTIVO + guardados)
     for _k, filas in (st.session_state.get("presupuestos_guardados_bd") or {}).items():
         if not isinstance(filas, list):
             continue
@@ -1296,7 +1294,6 @@ def _construir_cxp_consolidado() -> list[dict]:
                     if p_f.strip():
                         g["FACTURAS"].add(p_f.strip().upper())
 
-    # 2) Complementar desde BD (sin duplicar órdenes ya presentes en memoria)
     for c in (cuentas_bd or []):
         prov = _limpiar_prov(c.get("proveedor"))
         if not prov:
@@ -1341,7 +1338,6 @@ def _construir_cxp_consolidado() -> list[dict]:
             "FACTURAS": facturas_s,
         }
 
-    # 3) Agrupar por proveedor y aplicar arrastre FIFO de pagos / saldo a favor
     por_prov: dict[str, list[dict]] = {}
     for g in grupos.values():
         por_prov.setdefault(g["PROVEEDOR"], []).append(g)
@@ -1350,6 +1346,7 @@ def _construir_cxp_consolidado() -> list[dict]:
     for prov, items in sorted(por_prov.items()):
         items.sort(key=lambda x: (str(x.get("FECHA_PEDIDO") or ""), str(x.get("ORDEN") or "")))
         excedente = 0.0
+        filas_prov = []
         for it in items:
             meta_p = pagos_man_map.get(it["KEY"]) or {}
             deuda = round(float(it.get("MONTO_DEUDA") or 0.0), 2)
@@ -1382,7 +1379,7 @@ def _construir_cxp_consolidado() -> list[dict]:
             elif estado_final == "Pendiente":
                 fecha_pago = ""
 
-            filas_finales.append({
+            filas_prov.append({
                 "KEY": it["KEY"],
                 "ORDEN": it["ORDEN"],
                 "PROVEEDOR": prov,
@@ -1402,15 +1399,14 @@ def _construir_cxp_consolidado() -> list[dict]:
                 "ITEMS_CANC": it["ITEMS_CANC"],
             })
 
-        # Si quedó saldo a favor después de cubrir todas las deudas del proveedor, se refleja en su última fila
-        if excedente > 0 and filas_finales:
-            filas_finales[-1]["SALDO_A_FAVOR"] = round(excedente, 2)
+        if excedente > 0 and filas_prov:
+            filas_prov[-1]["SALDO_A_FAVOR"] = round(excedente, 2)
+        filas_finales.extend(filas_prov)
 
     return filas_finales
 
 
 def _propagar_estado_cxp_a_presupuestos(orden_key: str, proveedor: str, estado_nuevo: str, fecha_pago: str):
-    """Bidireccionalidad: al marcar Cancelado/Pendiente en Cuentas por pagar, actualiza los ítems en Presupuestos."""
     canc = estado_nuevo.strip().lower() == "cancelado"
     est_str = "🟢 Cancelado" if canc else "🔴 Pendiente"
     cambio_activo = False
@@ -1436,6 +1432,171 @@ def _propagar_estado_cxp_a_presupuestos(orden_key: str, proveedor: str, estado_n
             fn_upd(orden_key, "CANCELADO" if canc else "PENDIENTE", fecha_pago if canc else "")
         except Exception:
             pass
+
+
+def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: int):
+    """Renderiza la grilla con estética idéntica a la foto (cabecera verde, combos, inputs, saldo verde)."""
+    filas_json = json.dumps(filas, ensure_ascii=False)
+    metodos_json = json.dumps([""] + list(metodos_opts or []), ensure_ascii=False)
+    alto_px = min(560, max(210, 56 + len(filas) * 38))
+
+    html = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+    <meta charset="utf-8" />
+    <style>
+      body {{ margin: 0; font-family: "Segoe UI", Arial, sans-serif; background: #fff; }}
+      .wrap {{ width: 100%; overflow-x: auto; border: 1px solid #d0d7de; border-radius: 4px; }}
+      table {{ width: 100%; border-collapse: collapse; font-size: 12px; }}
+      thead th {{
+        background: #1B6B3A; color: #fff; font-weight: 600; padding: 7px 6px;
+        border: 1px solid #14532d; text-align: center; white-space: nowrap; position: sticky; top: 0; z-index: 2;
+      }}
+      tbody td {{ border: 1px solid #d8dee4; padding: 4px 5px; background: #fff; white-space: nowrap; }}
+      tbody tr:nth-child(even) td {{ background: #f8fafc; }}
+      .num-col {{ text-align: center; color: #475569; font-weight: 600; background: #f1f5f9 !important; width: 34px; }}
+      .chk-col {{ text-align: center; width: 32px; }}
+      .ro-txt {{ display: inline-block; padding: 3px 6px; color: #0f172a; font-size: 11.5px; }}
+      .saldo-cell {{ background: #e8f8ee !important; border-color: #86efac !important; font-weight: 700; color: #14532d; text-align: right; }}
+      input[type="text"], input[type="number"], select {{
+        width: 100%; box-sizing: border-box; border: 1px solid #cbd5e1; border-radius: 3px;
+        padding: 3px 5px; font-size: 11.5px; background: #fff; color: #0f172a;
+      }}
+      input[type="number"] {{ text-align: right; }}
+      input:focus, select:focus {{ outline: none; border-color: #1B6B3A; }}
+    </style>
+    </head>
+    <body>
+      <div class="wrap">
+        <table id="cxpTbl">
+          <thead>
+            <tr>
+              <th><input type="checkbox" id="chkAll" /></th>
+              <th>#</th>
+              <th>ORDEN</th>
+              <th>PROVEEDOR</th>
+              <th>FECHA PEDIDO</th>
+              <th>FECHA PAGO</th>
+              <th>SEM</th>
+              <th>OP</th>
+              <th>MONTO DEUDA</th>
+              <th>MONTO PAGADO</th>
+              <th>SALDO RESTANTE</th>
+              <th>SALDO A FAVOR</th>
+              <th>ESTADO</th>
+              <th>MÉTODO PAGO</th>
+              <th>FACTURA</th>
+              <th>CUENTA / YAPE</th>
+            </tr>
+          </thead>
+          <tbody id="cxpBody"></tbody>
+        </table>
+      </div>
+      <script>
+        (function() {{
+          const ROWS = {filas_json};
+          const METODOS = {metodos_json};
+          const tbody = document.getElementById("cxpBody");
+          const chkAll = document.getElementById("chkAll");
+
+          function fmt(n) {{
+            return Number(n || 0).toLocaleString("es-PE", {{ minimumFractionDigits: 2, maximumFractionDigits: 2 }});
+          }}
+
+          function syncParent() {{
+            const out = [];
+            const trs = tbody.querySelectorAll("tr");
+            trs.forEach((tr, i) => {{
+              const r = ROWS[i] || {{}};
+              out.push({{
+                KEY: r.KEY || "",
+                ORDEN: r.ORDEN || "",
+                PROVEEDOR: r.PROVEEDOR || "",
+                SEL: tr.querySelector(".row-chk").checked,
+                FECHA_PEDIDO: r.FECHA_PEDIDO || "",
+                FECHA_PAGO: tr.querySelector(".inp-fp").value.trim(),
+                SEM: r.SEM || "",
+                OP: r.OP || "",
+                MONTO_DEUDA: Number(r.MONTO_DEUDA || 0),
+                MONTO_PAGADO: Number(tr.querySelector(".inp-pag").value || 0),
+                SALDO_RESTANTE: Number(r.SALDO_RESTANTE || 0),
+                SALDO_A_FAVOR: Number(r.SALDO_A_FAVOR || 0),
+                ESTADO: tr.querySelector(".sel-est").value,
+                METODO_PAGO: tr.querySelector(".inp-met").value.trim(),
+                FACTURA: tr.querySelector(".inp-fac").value.trim(),
+                CUENTA_YAPE: tr.querySelector(".inp-cta").value.trim()
+              }});
+            }});
+            const payload = JSON.stringify(out);
+            try {{
+              const doc = window.parent.document;
+              const ta = Array.from(doc.querySelectorAll("textarea")).find(el => el.getAttribute("aria-label") === "__CXP_GRID_SYNC__");
+              if (ta) {{
+                const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
+                nativeSetter.call(ta, payload);
+                ta.dispatchEvent(new Event("input", {{ bubbles: true }}));
+                ta.dispatchEvent(new Event("change", {{ bubbles: true }}));
+              }}
+            }} catch (e) {{}}
+          }}
+
+          ROWS.forEach((r, idx) => {{
+            const tr = document.createElement("tr");
+            const estOpts = ["Pendiente", "Cancelado"].map(o => `<option value="${{o}}" ${{r.ESTADO === o ? "selected" : ""}}>${{o}}</option>`).join("");
+            tr.innerHTML = `
+              <td class="chk-col"><input type="checkbox" class="row-chk" /></td>
+              <td class="num-col">${{idx + 1}}</td>
+              <td><span class="ro-txt">${{r.ORDEN || ""}}</span></td>
+              <td><span class="ro-txt">${{r.PROVEEDOR || ""}}</span></td>
+              <td><span class="ro-txt">${{r.FECHA_PEDIDO || ""}}</span></td>
+              <td><input type="text" class="inp-fp" value="${{r.FECHA_PAGO || ""}}" placeholder="YYYY-MM-DD" /></td>
+              <td><span class="ro-txt">${{r.SEM || ""}}</span></td>
+              <td><span class="ro-txt">${{r.OP || ""}}</span></td>
+              <td style="text-align:right;"><span class="ro-txt">${{fmt(r.MONTO_DEUDA)}}</span></td>
+              <td><input type="number" step="0.01" class="inp-pag" value="${{Number(r.MONTO_PAGADO || 0).toFixed(2)}}" /></td>
+              <td class="saldo-cell">${{fmt(r.SALDO_RESTANTE)}}</td>
+              <td style="text-align:right;"><span class="ro-txt">${{fmt(r.SALDO_A_FAVOR)}}</span></td>
+              <td><select class="sel-est">${{estOpts}}</select></td>
+              <td><input type="text" class="inp-met" list="dlMet_{nonce}" value="${{r.METODO_PAGO || ""}}" /></td>
+              <td><input type="text" class="inp-fac" value="${{r.FACTURA || ""}}" /></td>
+              <td><input type="text" class="inp-cta" value="${{r.CUENTA_YAPE || ""}}" /></td>
+            `;
+            tbody.appendChild(tr);
+          }});
+
+          const dl = document.createElement("datalist");
+          dl.id = "dlMet_{nonce}";
+          METODOS.forEach(m => {{
+            if (!m) return;
+            const opt = document.createElement("option");
+            opt.value = m;
+            dl.appendChild(opt);
+          }});
+          document.body.appendChild(dl);
+
+          chkAll.addEventListener("change", () => {{
+            tbody.querySelectorAll(".row-chk").forEach(c => c.checked = chkAll.checked);
+            syncParent();
+          }});
+          tbody.addEventListener("input", syncParent);
+          tbody.addEventListener("change", (ev) => {{
+            if (ev.target.classList.contains("sel-est")) {{
+              const tr = ev.target.closest("tr");
+              const fp = tr.querySelector(".inp-fp");
+              if (ev.target.value === "Cancelado" && !fp.value.trim()) {{
+                fp.value = new Date().toISOString().slice(0, 10);
+              }}
+            }}
+            syncParent();
+          }});
+          syncParent();
+        }})();
+      </script>
+    </body>
+    </html>
+    """
+    components.html(html, height=alto_px, scrolling=False)
 
 
 _restaurar_sesion_query_params()
@@ -2199,7 +2360,7 @@ elif modulo == "Presupuestos":
                     key=f"btn_dl_guard_pdf_{sel_g}",
                 )
 
-# 3. CUENTAS POR PAGAR (REDISEÑADO: ESTILO FOSSO_GRID + ARRASTRE FIFO + BIDIRECCIONAL)
+# 3. CUENTAS POR PAGAR (ASPECTO VISUAL FOTO + ARRASTRE FIFO + BIDIRECCIONAL)
 elif modulo == "Cuentas por pagar":
     filas_cxp_all = _construir_cxp_consolidado()
     if not filas_cxp_all:
@@ -2218,7 +2379,6 @@ elif modulo == "Cuentas por pagar":
             else filas_cxp_all
         )
 
-        cta_val = ""
         if prov_filtro != "Todos":
             cta_val = top_c2.text_input(
                 f"CUENTA / YAPE de {prov_filtro}",
@@ -2232,7 +2392,6 @@ elif modulo == "Cuentas por pagar":
                 for ff in filas_filtradas:
                     ff["CUENTA_YAPE"] = cta_val.strip()
 
-        df_export = pd.DataFrame(filas_filtradas)
         top_c3.download_button(
             "📥 Excel por proveedor",
             data=_generar_excel_cxp_por_proveedor(pd.DataFrame(filas_cxp_all)),
@@ -2241,60 +2400,49 @@ elif modulo == "Cuentas por pagar":
             use_container_width=True,
         )
 
-        # Estilo visual FOSSO_GRID para la tabla
-        st.markdown(
-            """
-            <style>
-            div[data-testid="stDataEditor"] thead th {
-                background-color: #1B6B3A !important;
-                color: #FFFFFF !important;
-                font-weight: 600 !important;
-                font-size: 12px !important;
-            }
-            </style>
-            """,
-            unsafe_allow_html=True,
-        )
-
-        cols_cxp_ui = [
-            "SEL", "FECHA_PEDIDO", "FECHA_PAGO", "SEM", "OP", "PROVEEDOR",
-            "MONTO_DEUDA", "MONTO_PAGADO", "SALDO_RESTANTE", "SALDO_A_FAVOR",
-            "ESTADO", "METODO_PAGO", "FACTURA", "CUENTA_YAPE",
-        ]
-        df_ui_cxp = pd.DataFrame([{"SEL": False, **r} for r in filas_filtradas])[cols_cxp_ui]
         nonce_cxp = st.session_state.get("_cxp_editor_nonce", 0)
-        df_edit_cxp = st.data_editor(
-            df_ui_cxp,
-            use_container_width=True,
-            hide_index=True,
-            height=430,
-            disabled=["FECHA_PEDIDO", "SEM", "OP", "PROVEEDOR", "MONTO_DEUDA", "SALDO_RESTANTE", "SALDO_A_FAVOR"],
-            column_config={
-                "SEL": st.column_config.CheckboxColumn("☐", default=False, width="small"),
-                "FECHA_PEDIDO": st.column_config.TextColumn("FECHA PEDIDO", width="small"),
-                "FECHA_PAGO": st.column_config.TextColumn("FECHA PAGO", width="small"),
-                "SEM": st.column_config.TextColumn("SEM", width="small"),
-                "OP": st.column_config.TextColumn("OP", width="small"),
-                "PROVEEDOR": st.column_config.TextColumn("PROVEEDOR", width="medium"),
-                "MONTO_DEUDA": st.column_config.NumberColumn("MONTO DEUDA", format="S/ %.2f", width="small"),
-                "MONTO_PAGADO": st.column_config.NumberColumn("MONTO PAGADO", format="S/ %.2f", step=1.0, width="small"),
-                "SALDO_RESTANTE": st.column_config.NumberColumn("SALDO RESTANTE", format="S/ %.2f", width="small"),
-                "SALDO_A_FAVOR": st.column_config.NumberColumn("SALDO A FAVOR", format="S/ %.2f", width="small"),
-                "ESTADO": st.column_config.SelectboxColumn("ESTADO", options=["Pendiente", "Cancelado"], width="small"),
-                "METODO_PAGO": st.column_config.TextColumn("MÉTODO PAGO", width="medium"),
-                "FACTURA": st.column_config.TextColumn("FACTURA", width="medium"),
-                "CUENTA_YAPE": st.column_config.TextColumn("CUENTA / YAPE", width="medium"),
-            },
-            key=f"editor_cxp_fosso_{prov_filtro}_{nonce_cxp}",
-        )
+        _render_tabla_cxp_visual(filas_filtradas, metodos_opts, nonce_cxp)
 
-        # Barra de acciones (Guardar cambios + Abonar con arrastre automático)
+        # Puente oculto para sincronizar edición HTML -> Python, con respaldo en data_editor
+        st.markdown("<style>textarea[aria-label='__CXP_GRID_SYNC__']{display:none !important;}</style>", unsafe_allow_html=True)
+        raw_sync = st.text_area("__CXP_GRID_SYNC__", value="", key=f"cxp_sync_ta_{prov_filtro}_{nonce_cxp}", label_visibility="collapsed")
+
+        filas_para_guardar = filas_filtradas
+        if raw_sync.strip():
+            try:
+                parsed_sync = json.loads(raw_sync)
+                if isinstance(parsed_sync, list) and len(parsed_sync) == len(filas_filtradas):
+                    filas_para_guardar = parsed_sync
+            except Exception:
+                pass
+
+        with st.expander("Tabla alternativa (respaldo editable)", expanded=False):
+            cols_cxp_ui = [
+                "ORDEN", "PROVEEDOR", "FECHA_PEDIDO", "FECHA_PAGO", "SEM", "OP",
+                "MONTO_DEUDA", "MONTO_PAGADO", "SALDO_RESTANTE", "SALDO_A_FAVOR",
+                "ESTADO", "METODO_PAGO", "FACTURA", "CUENTA_YAPE",
+            ]
+            df_fb_cxp = st.data_editor(
+                pd.DataFrame(filas_filtradas)[cols_cxp_ui],
+                use_container_width=True,
+                hide_index=True,
+                disabled=["ORDEN", "PROVEEDOR", "FECHA_PEDIDO", "SEM", "OP", "MONTO_DEUDA", "SALDO_RESTANTE", "SALDO_A_FAVOR"],
+                column_config={"ESTADO": st.column_config.SelectboxColumn("ESTADO", options=["Pendiente", "Cancelado"])},
+                key=f"editor_cxp_fallback_{prov_filtro}_{nonce_cxp}",
+            )
+            if not raw_sync.strip():
+                merged_fb = []
+                for orig, ed in zip(filas_filtradas, df_fb_cxp.to_dict("records")):
+                    m = dict(orig)
+                    m.update(ed)
+                    merged_fb.append(m)
+                filas_para_guardar = merged_fb
+
         a_col1, a_col2, a_col3 = st.columns([1.8, 1.8, 2.4], vertical_alignment="bottom")
         if a_col1.button("💾 Guardar cambios y sincronizar", type="primary", use_container_width=True, key="btn_save_cxp_fosso"):
-            registros_ed = df_edit_cxp.to_dict("records")
             pagos_map = dict(st.session_state.get("cxp_pagos_manuales_map") or {})
             cuentas_map = dict(st.session_state.get("cxp_cuentas_yape_map") or {})
-            for orig, ed in zip(filas_filtradas, registros_ed):
+            for orig, ed in zip(filas_filtradas, filas_para_guardar):
                 key_o = orig["KEY"]
                 est_ed = str(ed.get("ESTADO") or "Pendiente").strip()
                 pag_ed = round(float(ed.get("MONTO_PAGADO") or 0.0), 2)
@@ -2336,7 +2484,6 @@ elif modulo == "Cuentas por pagar":
                     pagos_map[f_p["KEY"]] = {"monto_pagado": nuevo_pagado, "fecha_pago": fp_n, "estado_forzado": ""}
                     if est_n == "Cancelado":
                         _propagar_estado_cxp_a_presupuestos(f_p["KEY"], prov_filtro, est_n, fp_n)
-                # Si todavía sobró dinero, lo guardamos en la primera fila para que el motor FIFO lo refleje como SALDO A FAVOR
                 if restante_ab > 0 and filas_filtradas:
                     first_k = filas_filtradas[0]["KEY"]
                     prev_p = float((pagos_map.get(first_k) or {}).get("monto_pagado", filas_filtradas[0]["MONTO_PAGADO"]))
@@ -2347,7 +2494,6 @@ elif modulo == "Cuentas por pagar":
                 st.toast(f"Abono de {_fmt_soles(abono_global)} aplicado a {prov_filtro}.", icon="🟢")
                 st.rerun()
 
-        # Aviso discreto inferior en letras rojas de deudas pendientes
         pend_por_prov: dict[str, float] = {}
         for f in filas_cxp_all:
             if f["SALDO_RESTANTE"] > 0:
