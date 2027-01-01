@@ -572,10 +572,14 @@ def _analizar_factura_con_ia(imagen_bytes: bytes, mime_type: str, filas_ref: lis
 
     prompt = (
         "Analiza esta foto de factura o boleta comercial peruana (incluye logo o membrete del proveedor). "
+        "Ten en cuenta que en tickets/facturas el descuento suele aparecer en la línea siguiente con '-' al inicio "
+        "o al final (ej. '9.50-', '-9,50', 'DESCUENTO 9.50'). "
         "Devuelve SOLO un JSON válido (sin markdown) con esta estructura exacta:\n"
         '{"proveedor": "STRING", "numero_factura": "STRING", "items": ['
         '{"insumo_factura": "STRING", "precio_unitario": 0.0, "descuento": 0.0, "total_linea": 0.0}'
         "]}\n"
+        "Reglas: 'descuento' siempre como número positivo (>= 0). Si hay descuento en el ítem, "
+        "'total_linea' debe ser el importe neto final tras restar ese descuento (ej. 54.50 - 9.50 = 45.00). "
         f"Proveedores conocidos: {json.dumps(proveedores_ref[:60], ensure_ascii=False)}\n"
         f"Insumos del presupuesto actual para referencia: {json.dumps(resumen_filas, ensure_ascii=False)}\n"
         "Si un campo no es visible, usa '' o 0.0. Usa punto decimal."
@@ -685,14 +689,22 @@ def _aplicar_factura_ia_a_filas(resultado_ia: dict, filas: list[dict], proveedor
             fila = actualizadas[best_idx]
 
             cant = float(fila.get("CANTIDAD") or 0.0)
-            prec_ia = float(it.get("precio_unitario") or 0.0)
-            desc_ia = float(it.get("descuento") or 0.0)
+            prec_ia = abs(float(it.get("precio_unitario") or 0.0))
+            desc_ia = abs(float(it.get("descuento") or 0.0))
             tot_ia = float(it.get("total_linea") or 0.0)
 
+            if tot_ia < 0:
+                tot_ia = abs(tot_ia)
+
+            bruto_calc = round(cant * prec_ia, 2) if (cant > 0 and prec_ia > 0) else 0.0
             if prec_ia <= 0 and tot_ia > 0 and cant > 0:
                 prec_ia = round((tot_ia + desc_ia) / cant, 2)
-            if tot_ia <= 0 and (cant > 0 or prec_ia > 0):
-                tot_ia = round((cant * prec_ia) - desc_ia, 2)
+                bruto_calc = round(cant * prec_ia, 2)
+
+            if tot_ia <= 0 and bruto_calc > 0:
+                tot_ia = round(max(0.0, bruto_calc - desc_ia), 2)
+            elif desc_ia > 0 and bruto_calc > 0 and abs(tot_ia - bruto_calc) < 0.02:
+                tot_ia = round(max(0.0, bruto_calc - desc_ia), 2)
 
             fila["PRECIO"] = round(prec_ia, 2)
             fila["DESCUENTO"] = round(desc_ia, 2)
