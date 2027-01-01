@@ -350,7 +350,6 @@ def _normalizar_filas_borrador(df_or_rows) -> list[dict]:
 
 
 def _fusionar_estado_editor_orden(base_rows: list[dict], df_actual: pd.DataFrame, editor_key: str) -> tuple[list[dict], list[int]]:
-    """Fusiona base_rows + cambios pendientes del editor para no perder ningún check."""
     filas = [
         {
             "SEL": False,
@@ -481,7 +480,7 @@ def _aplicar_ediciones_editor_a_filas(base_rows: list[dict], editor_key: str, fa
     return [_recalcular_fila_presupuesto(r, fallback_fecha) for r in filas if str(r.get("INSUMO") or "").strip()]
 
 
-# ---------- EXPORTADORES FORMATO FOSSO ----------
+# ---------- EXPORTADORES FORMATO FOSSO (SIN FILA PROVEEDOR(ES)) ----------
 def _generar_excel_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedido: str, observaciones: str = "—") -> bytes:
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -502,15 +501,13 @@ def _generar_excel_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedi
         except Exception:
             pass
 
-    ws.merge_cells("A3:F3")
+    ws.merge_cells("A3:E3")
     ws["A3"] = "ORDEN DE PEDIDO - FOSSO"
     ws["A3"].font = Font(name="Calibri", size=14, bold=True, color="000000")
     ws["A3"].alignment = Alignment(horizontal="center", vertical="center")
     ws.row_dimensions[3].height = 24
 
-    provs = ", ".join(sorted({str(f.get("PROVEEDOR") or "").strip() for f in filas if f.get("PROVEEDOR")}))
     meta = [
-        ("PROVEEDOR(ES)", provs or "—"),
         ("OP", op),
         ("FECHA PEDIDO", fecha_pedido),
         ("SEM", sem),
@@ -520,14 +517,14 @@ def _generar_excel_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedi
         ws[f"A{i}"] = k
         ws[f"A{i}"].font = Font(name="Calibri", size=10, bold=True, color="1B6B3A")
         ws[f"A{i}"].border = border
-        ws.merge_cells(f"B{i}:F{i}")
+        ws.merge_cells(f"B{i}:E{i}")
         ws[f"B{i}"] = v
         ws[f"B{i}"].font = Font(name="Calibri", size=10)
-        for col in ("B", "C", "D", "E", "F"):
+        for col in ("B", "C", "D", "E"):
             ws[f"{col}{i}"].border = border
 
-    headers = ["ORDEN", "PROVEEDOR", "INSUMO", "UNIDAD", "CANTIDAD", "OBSERVACIONES"]
-    hdr_row = 10
+    headers = ["PROVEEDOR", "INSUMO", "UNIDAD", "CANTIDAD", "OBSERVACIONES"]
+    hdr_row = 9
     ws.row_dimensions[hdr_row].height = 22
     for idx, h in enumerate(headers, start=1):
         cell = ws.cell(row=hdr_row, column=idx, value=h)
@@ -538,8 +535,7 @@ def _generar_excel_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedi
 
     for r_i, f in enumerate(filas, start=hdr_row + 1):
         vals = [
-            _obtener_orden(f),
-            str(f.get("PROVEEDOR") or ""),
+            _limpiar_prov(f.get("PROVEEDOR")),
             _obtener_insumo(f),
             _obtener_um(f),
             _obtener_cant(f),
@@ -552,15 +548,56 @@ def _generar_excel_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedi
             cell.border = border
             if fill:
                 cell.fill = fill
-            if c_i in (4, 5):
-                cell.alignment = Alignment(horizontal="center" if c_i == 4 else "right")
+            if c_i == 3:
+                cell.alignment = Alignment(horizontal="center")
+            elif c_i == 4:
+                cell.alignment = Alignment(horizontal="right")
 
-    widths = [16, 20, 42, 12, 12, 26]
+    widths = [22, 44, 14, 14, 26]
     for i, w in enumerate(widths, start=1):
         ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
 
     bio = io.BytesIO()
     wb.save(bio)
+    return bio.getvalue()
+
+
+def _generar_pdf_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedido: str, observaciones: str = "—") -> bytes | None:
+    try:
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import A4, landscape
+        from reportlab.lib.styles import getSampleStyleSheet
+        from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    except Exception:
+        return None
+
+    bio = io.BytesIO()
+    doc = SimpleDocTemplate(bio, pagesize=landscape(A4), leftMargin=18, rightMargin=18, topMargin=18, bottomMargin=18)
+    styles = getSampleStyleSheet()
+    elems = [
+        Paragraph("<b>ORDEN DE PEDIDO - FOSSO</b>", styles["Title"]),
+        Paragraph(f"<b>OP:</b> {op} &nbsp;|&nbsp; <b>FECHA PEDIDO:</b> {fecha_pedido} &nbsp;|&nbsp; <b>SEM:</b> {sem} &nbsp;|&nbsp; <b>OBSERVACIONES:</b> {observaciones}", styles["Normal"]),
+        Spacer(1, 10),
+    ]
+    data = [["PROVEEDOR", "INSUMO", "UNIDAD", "CANTIDAD", "OBSERVACIONES"]]
+    for f in filas:
+        data.append([
+            _limpiar_prov(f.get("PROVEEDOR")),
+            _obtener_insumo(f),
+            _obtener_um(f),
+            f"{_obtener_cant(f):.2f}",
+            str(f.get("OBSERVACIONES") or ""),
+        ])
+    t = Table(data, repeatRows=1, colWidths=[150, 340, 80, 85, 145])
+    t.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1B6B3A")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTSIZE", (0, 0), (-1, -1), 8.5),
+        ("GRID", (0, 0), (-1, -1), 0.3, colors.grey),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F2F7F4")]),
+    ]))
+    elems.append(t)
+    doc.build(elems)
     return bio.getvalue()
 
 
@@ -951,12 +988,11 @@ if modulo == "Orden de pedido":
         st.rerun()
 
     st.subheader("AGREGAR ÍTEM MANUALMENTE")
-    m1, m2, m3, m4 = st.columns([3, 1.2, 1.2, 1.2])
+    m1, m2, m3, m4 = st.columns([3, 1.2, 1.2, 1.2], vertical_alignment="bottom")
     ins_m = m1.text_input("INSUMO", key="ord_ins_m")
     und_m = m2.text_input("UNIDAD", value="kg", key="ord_und_m")
     cnt_m = m3.number_input("CANTIDAD", min_value=0.0, value=1.0, step=0.5, key="ord_cnt_m")
     with m4:
-        st.markdown("<br>", unsafe_allow_html=True)
         if st.button("AÑADIR", use_container_width=True) and ins_m.strip():
             base_actual = _normalizar_filas_borrador(st.session_state.borrador_orden_items)
             base_actual.append({
@@ -1010,7 +1046,7 @@ if modulo == "Orden de pedido":
         filas_edit, sel_indices = _fusionar_estado_editor_orden(base_rows, df_ord_actual, editor_key)
 
         st.subheader("PROVEEDORES")
-        p1, p2, p3 = st.columns([1.8, 2.0, 1.4])
+        p1, p2, p3 = st.columns([1.8, 2.2, 1.4], vertical_alignment="bottom")
 
         if p1.button("Asignar proveedor automáticamente", use_container_width=True, key="btn_auto_prov_ord"):
             hist = _mapa_historico_proveedores_insumo(op_preferida=str(op_ord))
@@ -1033,8 +1069,8 @@ if modulo == "Orden de pedido":
         prov_sel = p2.selectbox("Aplicar a (proveedor)", [""] + proveedores_opts, key="sel_prov_manual_ord")
         solo_vacios = p3.checkbox("Solo espacios en blanco", value=True, key="chk_solo_vacios_ord")
 
-        col_ap1, col_ap2 = st.columns([1.6, 3.4])
-        if col_ap1.button(
+        ap_col1, ap_col2 = st.columns([1.8, 3.6], vertical_alignment="center")
+        if ap_col1.button(
             f"Aplicar a selección ({len(sel_indices)})",
             type="primary",
             disabled=(not prov_sel or not sel_indices),
@@ -1052,7 +1088,7 @@ if modulo == "Orden de pedido":
             st.session_state["_ord_editor_nonce"] += 1
             st.toast(f"Proveedor {prov_limpio} aplicado a {aplicados} fila(s).", icon="🟢")
             st.rerun(scope="fragment")
-        col_ap2.caption(f"Seleccionados: **{len(sel_indices)}** fila(s). Marca los checks y haz clic en *Aplicar a selección*.")
+        ap_col2.caption(f"Seleccionados: **{len(sel_indices)}** fila(s). Marca los checks y haz clic en *Aplicar a selección*.")
 
         filas_validas = [r for r in filas_edit if r.get("INSUMO")]
         resumen_bloques = {}
@@ -1065,7 +1101,8 @@ if modulo == "Orden de pedido":
                 + ", ".join(f"{k}: {v} ÍTEM(S)" for k, v in resumen_bloques.items())
             )
 
-        b_col1, b_col2 = st.columns([1.4, 3.6])
+        # Fila 1: LIMPIAR BORRADOR + SIGUIENTE -> ENVIAR A PRESUPUESTOS (alineados)
+        b_col1, b_col2 = st.columns([1.4, 3.6], vertical_alignment="center")
         if b_col1.button("LIMPIAR BORRADOR", use_container_width=True):
             st.session_state.borrador_orden_items = []
             st.session_state["_ord_editor_nonce"] += 1
@@ -1106,6 +1143,31 @@ if modulo == "Orden de pedido":
             st.session_state.modulo_activo = "Presupuestos"
             st.session_state.pendiente_modulo = "Presupuestos"
             st.rerun()
+
+        # Fila 2: Solo los dos botones de descarga (Excel y PDF), alineados
+        d_col1, d_col2 = st.columns(2, vertical_alignment="center")
+        xl_ord_bytes = _generar_excel_orden_pedido(filas_validas, op_ord, sem_ord, str(fecha_ord))
+        d_col1.download_button(
+            "📥 Descargar Excel (.xlsx)",
+            data=xl_ord_bytes,
+            file_name=f"Orden_Pedido_{op_ord}_Sem{sem_ord}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+            disabled=(not filas_validas),
+        )
+
+        pdf_ord_bytes = _generar_pdf_orden_pedido(filas_validas, op_ord, sem_ord, str(fecha_ord))
+        if pdf_ord_bytes:
+            d_col2.download_button(
+                "📄 Descargar PDF (.pdf)",
+                data=pdf_ord_bytes,
+                file_name=f"Orden_Pedido_{op_ord}_Sem{sem_ord}.pdf",
+                mime="application/pdf",
+                use_container_width=True,
+                disabled=(not filas_validas),
+            )
+        else:
+            d_col2.button("📄 PDF no disponible", use_container_width=True, disabled=True)
 
     _render_bloque_orden()
 
