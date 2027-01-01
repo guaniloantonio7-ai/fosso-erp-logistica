@@ -52,22 +52,37 @@
     let selectedRows = new Set();
     let anchorRow = null;
     let isDraggingBlock = false;
-    let activeCell = null;      // { idx, field }
-    let dragColFill = null;     // { startIdx, endIdx, field }
+    let activeCell = null;
+    let dragColFill = null;
     let syncTimer = null;
     let initialized = false;
     let lastSignature = "";
+    let lastSentSnapshot = "";
+
+    function snapshotRows(rows) {
+      try { return JSON.stringify(rows); } catch (_) { return ""; }
+    }
 
     function sendToStreamlit(value) {
+      const snap = snapshotRows(value);
+      lastSentSnapshot = snap;
       window.parent.postMessage({ isStreamlitMessage: true, type: "streamlit:setComponentValue", value }, "*");
     }
-    function scheduleSync(delay = 250) {
+
+    function flushSync() {
+      clearTimeout(syncTimer);
+      sendToStreamlit(currentRows);
+    }
+
+    function scheduleSync(delay = 180) {
       clearTimeout(syncTimer);
       syncTimer = setTimeout(() => sendToStreamlit(currentRows), delay);
     }
+
     function setHeight(h) {
       window.parent.postMessage({ isStreamlitMessage: true, type: "streamlit:setFrameHeight", height: h }, "*");
     }
+
     function escAttr(v) {
       return String(v ?? "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
     }
@@ -105,20 +120,27 @@
       const tr = document.querySelector(`#t tbody tr[data-idx="${idx}"]`);
       if (!tr || !currentRows[idx]) return;
       if (field === "PROVEEDOR") {
-        currentRows[idx].PROVEEDOR = val || "";
-        tr.querySelector(".prov").value = currentRows[idx].PROVEEDOR;
+        const cleanProv = String(val || "").trim().toUpperCase();
+        currentRows[idx].PROVEEDOR = cleanProv;
+        const sel = tr.querySelector(".prov");
+        if (sel) sel.value = cleanProv;
       } else if (field === "RUBRO") {
-        currentRows[idx].RUBRO = val || "";
-        tr.querySelector(".rub").value = currentRows[idx].RUBRO;
+        const cleanRub = String(val || "").trim();
+        currentRows[idx].RUBRO = cleanRub;
+        const sel = tr.querySelector(".rub");
+        if (sel) sel.value = cleanRub;
         recalcRow(tr, idx, "RUBRO");
       } else if (field === "ESTADO") {
-        const isCanc = String(val) === "Cancelado";
+        const isCanc = String(val).toLowerCase().includes("canc");
         currentRows[idx].CANCELADO = isCanc;
         currentRows[idx]["ESTADO PAGO"] = isCanc ? "🟢 Cancelado" : "🔴 Pendiente";
-        tr.querySelector(".est").value = isCanc ? "Cancelado" : "Pendiente";
+        const sel = tr.querySelector(".est");
+        if (sel) sel.value = isCanc ? "Cancelado" : "Pendiente";
       } else if (field === "METODO") {
-        currentRows[idx]["MÉTODO PAGO"] = val || "";
-        tr.querySelector(".met").value = currentRows[idx]["MÉTODO PAGO"];
+        const cleanMet = String(val || "").trim();
+        currentRows[idx]["MÉTODO PAGO"] = cleanMet;
+        const sel = tr.querySelector(".met");
+        if (sel) sel.value = cleanMet;
       }
     }
 
@@ -211,11 +233,13 @@
       currentRows.forEach((r, idx) => {
         const tr = document.createElement("tr");
         tr.dataset.idx = idx;
-        const est = String(r["ESTADO PAGO"] || (r.CANCELADO ? "Cancelado" : "Pendiente")).replace(/^[^a-zA-Z]+/, "");
+        const estRaw = String(r["ESTADO PAGO"] || (r.CANCELADO ? "Cancelado" : "Pendiente"));
+        const isCanc = r.CANCELADO === true || estRaw.toLowerCase().includes("canc");
         const provVal = String(r.PROVEEDOR || "").trim().toUpperCase();
         const provOpts = provList.map(p => `<option value="${escAttr(p)}" ${p === provVal ? "selected" : ""}>${escAttr(p)}</option>`).join("");
         const rubOpts = (rubros || []).map(rb => `<option value="${escAttr(rb)}" ${rb === r.RUBRO ? "selected" : ""}>${escAttr(rb)}</option>`).join("");
-        const metOpts = [""].concat(metodos || []).map(m => `<option value="${escAttr(m)}" ${m === (r["MÉTODO PAGO"] || "") ? "selected" : ""}>${escAttr(m)}</option>`).join("");
+        const metVal = String(r["MÉTODO PAGO"] || "").trim();
+        const metOpts = [""].concat(metodos || []).map(m => `<option value="${escAttr(m)}" ${m === metVal ? "selected" : ""}>${escAttr(m)}</option>`).join("");
 
         tr.innerHTML = `
           <td class="sel-gutter"><input type="checkbox" class="row-chk" style="display:none;" />${idx + 1}</td>
@@ -232,8 +256,8 @@
           <td><input class="fac" value="${escAttr(r["NÚMERO DE FACTURA"] || "")}" style="width:112px;"></td>
           <td>
             <select class="est" data-field="ESTADO" style="width:108px;">
-              <option value="Pendiente" ${est.toLowerCase().includes("pend") ? "selected" : ""}>Pendiente</option>
-              <option value="Cancelado" ${est.toLowerCase().includes("canc") ? "selected" : ""}>Cancelado</option>
+              <option value="Pendiente" ${!isCanc ? "selected" : ""}>Pendiente</option>
+              <option value="Cancelado" ${isCanc ? "selected" : ""}>Cancelado</option>
             </select>
           </td>
           <td><select class="met" data-field="METODO" style="width:135px;">${metOpts}</select></td>
@@ -288,24 +312,26 @@
         });
 
         tr.querySelectorAll(".cant, .prec, .desc").forEach(el => {
-          el.addEventListener("input", () => { recalcRow(tr, getRowIdx(), "FORMULA"); scheduleSync(400); });
-          el.addEventListener("change", () => { recalcRow(tr, getRowIdx(), "FORMULA"); scheduleSync(100); });
+          el.addEventListener("input", () => { recalcRow(tr, getRowIdx(), "FORMULA"); scheduleSync(350); });
+          el.addEventListener("change", () => { recalcRow(tr, getRowIdx(), "FORMULA"); flushSync(); });
         });
-        tr.querySelector(".tot-input").addEventListener("input", () => { recalcRow(tr, getRowIdx(), "TOTAL"); scheduleSync(400); });
-        tr.querySelector(".tot-input").addEventListener("change", () => { recalcRow(tr, getRowIdx(), "TOTAL"); scheduleSync(100); });
+        tr.querySelector(".tot-input").addEventListener("input", () => { recalcRow(tr, getRowIdx(), "TOTAL"); scheduleSync(350); });
+        tr.querySelector(".tot-input").addEventListener("change", () => { recalcRow(tr, getRowIdx(), "TOTAL"); flushSync(); });
 
         tr.querySelector(".prov").addEventListener("change", e => {
           const curIdx = getRowIdx();
-          currentRows[curIdx].PROVEEDOR = e.target.value;
-          applyToSelectedBlock(curIdx, "PROVEEDOR", e.target.value);
-          scheduleSync(100);
+          const val = String(e.target.value || "").trim().toUpperCase();
+          currentRows[curIdx].PROVEEDOR = val;
+          applyToSelectedBlock(curIdx, "PROVEEDOR", val);
+          flushSync();
         });
         tr.querySelector(".rub").addEventListener("change", e => {
           const curIdx = getRowIdx();
-          currentRows[curIdx].RUBRO = e.target.value;
+          const val = String(e.target.value || "").trim();
+          currentRows[curIdx].RUBRO = val;
           recalcRow(tr, curIdx, "RUBRO");
-          applyToSelectedBlock(curIdx, "RUBRO", e.target.value);
-          scheduleSync(100);
+          applyToSelectedBlock(curIdx, "RUBRO", val);
+          flushSync();
         });
         tr.querySelector(".est").addEventListener("change", e => {
           const curIdx = getRowIdx();
@@ -313,20 +339,21 @@
           currentRows[curIdx].CANCELADO = isCanc;
           currentRows[curIdx]["ESTADO PAGO"] = isCanc ? "🟢 Cancelado" : "🔴 Pendiente";
           applyToSelectedBlock(curIdx, "ESTADO", e.target.value);
-          scheduleSync(100);
+          flushSync();
         });
         tr.querySelector(".met").addEventListener("change", e => {
           const curIdx = getRowIdx();
-          currentRows[curIdx]["MÉTODO PAGO"] = e.target.value;
-          applyToSelectedBlock(curIdx, "METODO", e.target.value);
-          scheduleSync(100);
+          const val = String(e.target.value || "").trim();
+          currentRows[curIdx]["MÉTODO PAGO"] = val;
+          applyToSelectedBlock(curIdx, "METODO", val);
+          flushSync();
         });
 
-        tr.querySelector(".ord").addEventListener("change", e => { currentRows[getRowIdx()].ORDEN = e.target.value; scheduleSync(100); });
-        tr.querySelector(".ins").addEventListener("change", e => { currentRows[getRowIdx()].INSUMO = e.target.value; scheduleSync(100); });
-        tr.querySelector(".und").addEventListener("change", e => { currentRows[getRowIdx()].UNIDAD = e.target.value; scheduleSync(100); });
-        tr.querySelector(".fac").addEventListener("change", e => { currentRows[getRowIdx()]["NÚMERO DE FACTURA"] = e.target.value; scheduleSync(100); });
-        tr.querySelector(".obs").addEventListener("change", e => { currentRows[getRowIdx()].OBSERVACIONES = e.target.value; scheduleSync(100); });
+        tr.querySelector(".ord").addEventListener("change", e => { currentRows[getRowIdx()].ORDEN = e.target.value; flushSync(); });
+        tr.querySelector(".ins").addEventListener("change", e => { currentRows[getRowIdx()].INSUMO = e.target.value; flushSync(); });
+        tr.querySelector(".und").addEventListener("change", e => { currentRows[getRowIdx()].UNIDAD = e.target.value; flushSync(); });
+        tr.querySelector(".fac").addEventListener("change", e => { currentRows[getRowIdx()]["NÚMERO DE FACTURA"] = e.target.value; flushSync(); });
+        tr.querySelector(".obs").addEventListener("change", e => { currentRows[getRowIdx()].OBSERVACIONES = e.target.value; flushSync(); });
       });
 
       syncBlockVisuals();
@@ -345,7 +372,7 @@
         }
         clearFillPreview();
         dragColFill = null;
-        scheduleSync(100);
+        flushSync();
       }
     });
 
@@ -359,7 +386,7 @@
           ? Array.from(selectedRows).filter(k => k !== idx)
           : (idx + 1 < currentRows.length ? [idx + 1] : []);
         targets.forEach(k => setFieldValue(k, field, val));
-        scheduleSync(100);
+        flushSync();
       }
     });
 
@@ -380,7 +407,7 @@
       selectedRows.clear();
       anchorRow = null;
       reindexDomRows();
-      sendToStreamlit(currentRows);
+      flushSync();
     });
 
     window.addEventListener("message", (event) => {
@@ -388,10 +415,18 @@
         const args = event.data.args || {};
         const incomingRows = args.rows || [];
         const sig = String(args.render_id ?? "");
-        if (!initialized || (sig && sig !== lastSignature)) {
+        const incomingSnap = snapshotRows(incomingRows);
+
+        if (!initialized || (sig && sig !== lastSignature && incomingSnap !== lastSentSnapshot)) {
           initialized = true;
           lastSignature = sig;
-          render(incomingRows, args.exonerados || [], args.proveedores || [], args.rubros || [], args.metodos || []);
+          render(
+            incomingRows,
+            args.exonerados || [],
+            args.proveedores || [],
+            args.rubros || [],
+            args.metodos || []
+          );
         } else {
           setHeight(520);
         }
