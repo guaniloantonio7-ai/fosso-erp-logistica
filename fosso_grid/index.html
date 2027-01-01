@@ -55,6 +55,9 @@
     const FILL_FIELDS = ["PROVEEDOR", "RUBRO", "ESTADO", "METODO"];
     let currentRows = [];
     let exonerados = new Set(["verduras", "frutas"]);
+    let provsCache = [];
+    let rubrosCache = [];
+    let metodosCache = [];
     let adjuntosSet = new Set();
     let selectedRows = new Set();
     let anchorRow = null;
@@ -95,6 +98,43 @@
 
     function escAttr(v) {
       return String(v ?? "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+    }
+
+    function makeBlankRow(templateRow) {
+      const base = templateRow || currentRows[currentRows.length - 1] || {};
+      return {
+        ORDEN: String(base.ORDEN || "").trim().toUpperCase(),
+        AÑO: String(base["AÑO"] || "2027").trim(),
+        OP: String(base.OP || "ACP").trim().toUpperCase(),
+        SEM: String(base.SEM || "0").trim(),
+        FECHA_PEDIDO: String(base.FECHA_PEDIDO || "").trim(),
+        PROVEEDOR: "",
+        RUBRO: String(base.RUBRO || "Abarrotes").trim(),
+        INSUMO: "",
+        UNIDAD: "und",
+        CANTIDAD: 0,
+        PRECIO: 0,
+        DESCUENTO: 0,
+        TOTAL: 0,
+        TOTAL_MANUAL: false,
+        "COSTO SIN IGV": 0,
+        "NÚMERO DE FACTURA": "",
+        CANCELADO: false,
+        "ESTADO PAGO": "🔴 Pendiente",
+        "MÉTODO PAGO": "",
+        OBSERVACIONES: "",
+      };
+    }
+
+    function ensureTrailingBlankRow(templateRow) {
+      const last = currentRows[currentRows.length - 1];
+      if (!last) {
+        currentRows.push(makeBlankRow(templateRow));
+        return;
+      }
+      if (String(last.INSUMO || "").trim() !== "") {
+        currentRows.push(makeBlankRow(templateRow || last));
+      }
     }
 
     function syncFolderBadge(tr, ordVal) {
@@ -292,7 +332,11 @@
 
     function render(rows, exoList, provs, rubros, metodos) {
       currentRows = cloneRows(rows);
+      ensureTrailingBlankRow();
       exonerados = new Set((exoList || ["verduras", "frutas"]).map(s => String(s).toLowerCase()));
+      provsCache = Array.isArray(provs) ? provs : provsCache;
+      rubrosCache = Array.isArray(rubros) ? rubros : rubrosCache;
+      metodosCache = Array.isArray(metodos) ? metodos : metodosCache;
       selectedRows.clear();
       anchorRow = null;
       activeCell = null;
@@ -300,7 +344,7 @@
 
       const tbody = document.querySelector("#t tbody");
       tbody.innerHTML = "";
-      const provList = [""].concat((provs || []).filter(p => String(p || "").trim() !== ""));
+      const provList = [""].concat((provsCache || []).filter(p => String(p || "").trim() !== ""));
 
       currentRows.forEach((r, idx) => {
         const tr = document.createElement("tr");
@@ -311,9 +355,9 @@
         const isCanc = r.CANCELADO === true || estRaw.toLowerCase().includes("canc");
         const provVal = String(r.PROVEEDOR || "").trim().toUpperCase();
         const provOpts = provList.map(p => `<option value="${escAttr(p)}" ${p === provVal ? "selected" : ""}>${escAttr(p)}</option>`).join("");
-        const rubOpts = (rubros || []).map(rb => `<option value="${escAttr(rb)}" ${rb === r.RUBRO ? "selected" : ""}>${escAttr(rb)}</option>`).join("");
+        const rubOpts = (rubrosCache || []).map(rb => `<option value="${escAttr(rb)}" ${rb === r.RUBRO ? "selected" : ""}>${escAttr(rb)}</option>`).join("");
         const metVal = String(r["MÉTODO PAGO"] || "").trim();
-        const metOpts = [""].concat(metodos || []).map(m => `<option value="${escAttr(m)}" ${m === metVal ? "selected" : ""}>${escAttr(m)}</option>`).join("");
+        const metOpts = [""].concat(metodosCache || []).map(m => `<option value="${escAttr(m)}" ${m === metVal ? "selected" : ""}>${escAttr(m)}</option>`).join("");
 
         tr.innerHTML = `
           <td class="sel-gutter"><input type="checkbox" class="row-chk" style="display:none;" />${idx + 1}</td>
@@ -325,7 +369,7 @@
           </td>
           <td><select class="prov" data-field="PROVEEDOR" style="width:145px;">${provOpts}</select></td>
           <td><select class="rub" data-field="RUBRO" style="width:135px;">${rubOpts}</select></td>
-          <td><input class="ins" value="${escAttr(r.INSUMO || "")}" style="width:210px;"></td>
+          <td><input class="ins" value="${escAttr(r.INSUMO || "")}" placeholder="Nuevo insumo..." style="width:210px;"></td>
           <td><input class="und" value="${escAttr(r.UNIDAD || "und")}" style="width:60px;"></td>
           <td><input class="cant num" type="number" step="0.5" value="${r.CANTIDAD ?? 0}" style="width:74px;"></td>
           <td><input class="prec num" type="number" step="0.01" value="${r.PRECIO ?? 0}" style="width:80px;"></td>
@@ -448,7 +492,24 @@
           syncFolderBadge(tr, e.target.value);
           flushSync();
         });
-        tr.querySelector(".ins").addEventListener("change", e => { currentRows[getRowIdx()].INSUMO = e.target.value; flushSync(); });
+        tr.querySelector(".ins").addEventListener("input", e => {
+          const curIdx = getRowIdx();
+          currentRows[curIdx].INSUMO = e.target.value;
+          if (curIdx === currentRows.length - 1 && e.target.value.trim() !== "") {
+            ensureTrailingBlankRow(currentRows[curIdx]);
+            render(currentRows, Array.from(exonerados), provsCache, rubrosCache, metodosCache);
+            const nextInput = document.querySelector(`#t tbody tr[data-idx="${curIdx}"] .ins`);
+            if (nextInput) {
+              nextInput.focus();
+              nextInput.setSelectionRange(nextInput.value.length, nextInput.value.length);
+            }
+          }
+          scheduleSync(250);
+        });
+        tr.querySelector(".ins").addEventListener("change", e => {
+          currentRows[getRowIdx()].INSUMO = e.target.value;
+          flushSync();
+        });
         tr.querySelector(".und").addEventListener("change", e => { currentRows[getRowIdx()].UNIDAD = e.target.value; flushSync(); });
         tr.querySelector(".fac").addEventListener("change", e => { currentRows[getRowIdx()]["NÚMERO DE FACTURA"] = e.target.value; flushSync(); });
         tr.querySelector(".obs").addEventListener("change", e => { currentRows[getRowIdx()].OBSERVACIONES = e.target.value; flushSync(); });
@@ -512,6 +573,7 @@
 
       const delSet = new Set(toDelete);
       currentRows = currentRows.filter((_, i) => !delSet.has(i));
+      ensureTrailingBlankRow();
 
       selectedRows.clear();
       anchorRow = null;
@@ -520,7 +582,7 @@
       const chkAll = document.getElementById("chkAll");
       if (chkAll) chkAll.checked = false;
 
-      reindexDomRows();
+      render(currentRows, Array.from(exonerados), provsCache, rubrosCache, metodosCache);
       flushSync();
     });
 
