@@ -1,148 +1,124 @@
 import hashlib
 import json
 import os
-import secrets
-from typing import Optional
+import re
 
-USUARIOS_LOCAL_PATH = os.path.join(os.path.dirname(__file__), "usuarios_erp.json")
+USUARIOS_FILE = os.path.join(os.path.dirname(__file__), "usuarios_erp.json")
 
-# Base inicial de usuarios (puedes reemplazar/ampliar con los DNIs autorizados)
-USUARIOS_SEMILLA = {
-    "70000000": {
-        "dni": "70000000",
-        "nombres": "Antonio",
-        "apellido_paterno": "Guanilo",
-        "rol": "ADMIN",
+# Lista autorizada inicial (solo estos DNI pueden ingresar; luego agregaremos más)
+USUARIOS_AUTORIZADOS_INICIALES = {
+    "74092145": {
+        "dni": "74092145",
+        "nombre_completo": "ANTONIO GIOVANNI GUANILO GONZALES",
+        "nombre_saludo": "ANTONIO GIOVANNI GUANILO GONZALES",
+        "rol": "ADMIN_LOGISTICA",
         "activo": True,
-        "password_inicial": "Fosso2026*",
+        "password_inicial": "A123FOSSO@",
     },
 }
 
 
-def _hash_password(password: str, salt: Optional[str] = None) -> tuple[str, str]:
-    salt_hex = salt or secrets.token_hex(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt_hex.encode("utf-8"), 120_000).hex()
-    return salt_hex, digest
+def _hash_password(password: str, salt: str) -> str:
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 120_000)
+    return dk.hex()
 
 
-def extraer_nombre_y_apellido(nombre_completo: str) -> str:
-    partes = [p.strip() for p in str(nombre_completo or "").split() if p.strip()]
-    if not partes:
-        return "Usuario"
-    if len(partes) == 1:
-        return partes[0].capitalize()
-    return f"{partes[0].capitalize()} {partes[1].capitalize()}"
+def _crear_registro_usuario(meta: dict, password_plano: str | None = None) -> dict:
+    pwd = password_plano if password_plano is not None else meta["password_inicial"]
+    salt = hashlib.sha256(f"fosso-salt-{meta['dni']}".encode("utf-8")).hexdigest()[:32]
+    return {
+        "dni": meta["dni"],
+        "nombre_completo": meta["nombre_completo"],
+        "nombre_saludo": meta.get("nombre_saludo") or meta["nombre_completo"],
+        "rol": meta.get("rol", "USUARIO"),
+        "activo": bool(meta.get("activo", True)),
+        "salt": salt,
+        "password_hash": _hash_password(pwd, salt),
+    }
 
 
-def _cargar_usuarios_local() -> dict[str, dict]:
-    if os.path.exists(USUARIOS_LOCAL_PATH):
+def _cargar_usuarios_disco() -> dict[str, dict]:
+    usuarios: dict[str, dict] = {}
+    for dni, meta in USUARIOS_AUTORIZADOS_INICIALES.items():
+        usuarios[dni] = _crear_registro_usuario(meta)
+
+    if os.path.exists(USUARIOS_FILE):
         try:
-            with open(USUARIOS_LOCAL_PATH, "r", encoding="utf-8") as f:
+            with open(USUARIOS_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                if isinstance(data, dict) and data:
-                    return data
+            if isinstance(data, dict):
+                for dni_raw, rec in data.items():
+                    dni = re.sub(r"\D", "", str(dni_raw or ""))
+                    # Solo se permiten DNI autorizados en la lista inicial
+                    if dni in USUARIOS_AUTORIZADOS_INICIALES and isinstance(rec, dict):
+                        base = usuarios[dni].copy()
+                        if rec.get("salt") and rec.get("password_hash"):
+                            base["salt"] = rec["salt"]
+                            base["password_hash"] = rec["password_hash"]
+                        if rec.get("nombre_completo"):
+                            base["nombre_completo"] = rec["nombre_completo"]
+                            base["nombre_saludo"] = rec.get("nombre_saludo") or rec["nombre_completo"]
+                        if "activo" in rec:
+                            base["activo"] = bool(rec["activo"])
+                        usuarios[dni] = base
         except Exception:
             pass
-
-    creados: dict[str, dict] = {}
-    for dni, info in USUARIOS_SEMILLA.items():
-        salt, pwd_hash = _hash_password(info["password_inicial"])
-        creados[dni] = {
-            "dni": dni,
-            "nombres": info["nombres"],
-            "apellido_paterno": info["apellido_paterno"],
-            "rol": info.get("rol", "LOGISTICA"),
-            "activo": bool(info.get("activo", True)),
-            "salt": salt,
-            "password_hash": pwd_hash,
-        }
-    _guardar_usuarios_local(creados)
-    return creados
+    return usuarios
 
 
-def _guardar_usuarios_local(usuarios: dict[str, dict]) -> None:
+def _guardar_usuarios_disco(usuarios: dict[str, dict]) -> None:
     try:
-        with open(USUARIOS_LOCAL_PATH, "w", encoding="utf-8") as f:
+        with open(USUARIOS_FILE, "w", encoding="utf-8") as f:
             json.dump(usuarios, f, ensure_ascii=False, indent=2)
     except Exception:
         pass
 
 
-def obtener_usuario_por_dni(dni: str, db_module=None) -> Optional[dict]:
-    dni_limpio = "".join(ch for ch in str(dni or "") if ch.isdigit())
-    if not dni_limpio:
-        return None
+def verificar_credenciales(dni: str, password: str, db_module=None):
+    dni_limpio = re.sub(r"\D", "", str(dni or ""))
+    pwd = str(password or "")
 
-    # 1) Intentar Supabase si db.py expone helpers de usuarios
-    if db_module is not None:
-        fn_get = getattr(db_module, "obtener_usuario_erp_bd", None)
-        if callable(fn_get):
-            try:
-                rec = fn_get(dni_limpio)
-                if isinstance(rec, dict) and rec.get("dni"):
-                    return rec
-            except Exception:
-                pass
+    if not dni_limpio or not pwd:
+        return False, "Ingresa tu DNI y contraseña.", None
 
-    # 2) Fallback local / semilla
-    usuarios = _cargar_usuarios_local()
-    return usuarios.get(dni_limpio)
+    usuarios = _cargar_usuarios_disco()
+    usr = usuarios.get(dni_limpio)
+    if not usr or not usr.get("activo", True):
+        return False, "DNI no autorizado en el sistema FOSSO ERP.", None
 
-
-def verificar_credenciales(dni: str, password: str, db_module=None) -> tuple[bool, str, Optional[dict]]:
-    dni_limpio = "".join(ch for ch in str(dni or "") if ch.isdigit())
-    if len(dni_limpio) < 8:
-        return False, "Ingresa un DNI válido de 8 dígitos.", None
-    if not password:
-        return False, "Ingresa tu contraseña.", None
-
-    user = obtener_usuario_por_dni(dni_limpio, db_module=db_module)
-    if not user:
-        return False, "DNI no autorizado en el sistema.", None
-    if not user.get("activo", True):
-        return False, "Este usuario se encuentra inactivo.", None
-
-    salt = user.get("salt", "")
-    expected = user.get("password_hash", "")
-    _, calc = _hash_password(password, salt=salt)
-    if not secrets.compare_digest(calc, expected):
+    hash_calc = _hash_password(pwd, usr["salt"])
+    if hash_calc != usr.get("password_hash"):
         return False, "Contraseña incorrecta.", None
 
-    display_name = f"{str(user.get('nombres', '')).strip()} {str(user.get('apellido_paterno', '')).strip()}".strip()
-    user_out = dict(user)
-    user_out["nombre_saludo"] = extraer_nombre_y_apellido(display_name)
-    return True, "OK", user_out
+    sesion_usr = {
+        "dni": usr["dni"],
+        "nombre_completo": usr["nombre_completo"],
+        "nombre_saludo": usr.get("nombre_saludo") or usr["nombre_completo"],
+        "rol": usr.get("rol", "USUARIO"),
+    }
+    return True, "Acceso autorizado.", sesion_usr
 
 
-def cambiar_password_usuario(dni: str, password_actual: str, password_nueva: str, db_module=None) -> tuple[bool, str]:
-    ok, msg, user = verificar_credenciales(dni, password_actual, db_module=db_module)
-    if not ok or not user:
-        return False, msg
+def cambiar_password_usuario(dni: str, password_actual: str, password_nueva: str, db_module=None):
+    dni_limpio = re.sub(r"\D", "", str(dni or ""))
+    pwd_act = str(password_actual or "")
+    pwd_new = str(password_nueva or "")
 
-    if len(password_nueva or "") < 6:
+    if not dni_limpio or not pwd_act or not pwd_new:
+        return False, "Completa DNI, contraseña actual y nueva contraseña."
+
+    if len(pwd_new) < 6:
         return False, "La nueva contraseña debe tener al menos 6 caracteres."
-    if password_nueva == password_actual:
-        return False, "La nueva contraseña debe ser diferente a la actual."
 
-    dni_limpio = "".join(ch for ch in str(dni or "") if ch.isdigit())
-    new_salt, new_hash = _hash_password(password_nueva)
+    usuarios = _cargar_usuarios_disco()
+    usr = usuarios.get(dni_limpio)
+    if not usr or not usr.get("activo", True):
+        return False, "DNI no autorizado en el sistema FOSSO ERP."
 
-    # 1) Actualizar en Supabase si existe helper
-    if db_module is not None:
-        fn_upd = getattr(db_module, "actualizar_password_usuario_erp_bd", None)
-        if callable(fn_upd):
-            try:
-                if fn_upd(dni_limpio, new_salt, new_hash):
-                    return True, "Contraseña actualizada correctamente."
-            except Exception:
-                pass
+    if _hash_password(pwd_act, usr["salt"]) != usr.get("password_hash"):
+        return False, "La contraseña actual es incorrecta."
 
-    # 2) Actualizar en archivo local
-    usuarios = _cargar_usuarios_local()
-    if dni_limpio in usuarios:
-        usuarios[dni_limpio]["salt"] = new_salt
-        usuarios[dni_limpio]["password_hash"] = new_hash
-        _guardar_usuarios_local(usuarios)
-        return True, "Contraseña actualizada correctamente."
-
-    return False, "No se pudo actualizar la contraseña."
+    meta = USUARIOS_AUTORIZADOS_INICIALES[dni_limpio]
+    usuarios[dni_limpio] = _crear_registro_usuario(meta, password_plano=pwd_new)
+    _guardar_usuarios_disco(usuarios)
+    return True, "Contraseña actualizada correctamente."
