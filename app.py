@@ -241,6 +241,41 @@ def _predecir_rubro(insumo: str, proveedor: str) -> str:
     return "Insumos menores"
 
 
+def _mapa_historico_proveedores_insumo(op_preferida: str = "") -> dict[str, str]:
+    """Busca en cierres y presupuestos guardados el último proveedor asignado a cada insumo."""
+    mapa_global: dict[str, str] = {}
+    mapa_op: dict[str, str] = {}
+
+    def _norm_ins(txt: str) -> str:
+        return re.sub(r"\s+", " ", str(txt or "").strip().upper())
+
+    def _registrar(filas: list[dict] | None) -> None:
+        if not isinstance(filas, list):
+            return
+        for f in filas:
+            ins = _norm_ins(_obtener_insumo(f))
+            prov = re.sub(r"\s+", " ", str(f.get("PROVEEDOR") or "").strip().upper())
+            if not ins or not prov or prov in {"SIN PROVEEDOR", "NONE", ""}:
+                continue
+            op_f = str(f.get("OP") or "").strip().upper()
+            mapa_global[ins] = prov
+            if op_preferida and op_f == op_preferida.strip().upper():
+                mapa_op[ins] = prov
+
+    cerrados = _cached_cerrados()
+    for clave in sorted(cerrados.keys()):
+        _registrar((cerrados.get(clave) or {}).get("filas"))
+
+    guardados = st.session_state.get("presupuestos_guardados_bd") or {}
+    for k, filas in guardados.items():
+        if k != "ACTIVO":
+            _registrar(filas)
+
+    merged = dict(mapa_global)
+    merged.update(mapa_op)
+    return merged
+
+
 def _mapa_facturas_presupuesto() -> dict[str, str]:
     mapa: dict[str, list[str]] = {}
     guardados = st.session_state.get("presupuestos_guardados_bd") or {}
@@ -825,7 +860,7 @@ if modulo == "Orden de pedido":
         placeholder="Arroz superior\tbolsa\t10\nCamote morado\tkg\t120",
         key="txt_pega_ord",
     )
-    if st.button("Ordenar y cargar copia y pega", type="primary"):
+    if st.button("Subir", type="primary"):
         nuevas = _parsear_copia_pega_orden(txt_pega)
         base_actual = _normalizar_filas_borrador(st.session_state.borrador_orden_items)
         st.session_state.borrador_orden_items = base_actual + nuevas
@@ -854,10 +889,20 @@ if modulo == "Orden de pedido":
     @st.fragment
     def _render_bloque_orden():
         editor_key = f"editor_orden_secuencial_{st.session_state['_ord_editor_nonce']}"
+        base_rows = _normalizar_filas_borrador(st.session_state.borrador_orden_items)
         df_ord_base = pd.DataFrame(
-            st.session_state.borrador_orden_items,
-            columns=["INSUMO", "UNIDAD", "CANTIDAD", "PROVEEDOR"],
-        ).fillna({"PROVEEDOR": ""})
+            [
+                {
+                    "SEL": False,
+                    "INSUMO": r["INSUMO"],
+                    "UNIDAD": r["UNIDAD"],
+                    "CANTIDAD": r["CANTIDAD"],
+                    "PROVEEDOR": r["PROVEEDOR"],
+                }
+                for r in base_rows
+            ],
+            columns=["SEL", "INSUMO", "UNIDAD", "CANTIDAD", "PROVEEDOR"],
+        )
 
         df_ord_actual = st.data_editor(
             df_ord_base,
@@ -866,6 +911,7 @@ if modulo == "Orden de pedido":
             hide_index=True,
             height=460,
             column_config={
+                "SEL": st.column_config.CheckboxColumn("Sel.", default=False, width="small"),
                 "INSUMO": st.column_config.TextColumn("INSUMO", width="large"),
                 "UNIDAD": st.column_config.TextColumn("UNIDAD", width="small"),
                 "CANTIDAD": st.column_config.NumberColumn("CANTIDAD", step=0.5, width="small"),
@@ -878,35 +924,68 @@ if modulo == "Orden de pedido":
             key=editor_key,
         )
 
-        st.subheader("ASIGNAR PROVEEDOR")
-        total_filas = len(df_ord_actual)
-        max_idx = max(0, total_filas - 1)
-        a1, a2, a3, a4, a5 = st.columns([2.0, 1.4, 0.8, 0.8, 1.3])
-        prov_bloque = a1.selectbox("PROVEEDOR", [""] + proveedores_opts, key="sel_prov_bloque_ord")
-        modo_asig = a2.selectbox(
-            "APLICAR A",
-            ["RANGO DE FILAS", "FILAS SIN PROVEEDOR", "TODAS LAS FILAS"],
-            key="modo_asig_ord",
-        )
-        fila_ini = a3.number_input("DESDE", min_value=0, max_value=max_idx, value=0, step=1, key="fila_ini_ord")
-        fila_fin = a4.number_input("HASTA", min_value=0, max_value=max_idx, value=max_idx, step=1, key="fila_fin_ord")
+        filas_edit = []
+        sel_indices = []
+        for r in df_ord_actual.to_dict("records"):
+            ins = str(r.get("INSUMO") or "").strip().upper()
+            und = str(r.get("UNIDAD") or "und").strip() or "und"
+            try:
+                cant = float(r.get("CANTIDAD") if r.get("CANTIDAD") is not None else 0.0)
+            except (ValueError, TypeError):
+                cant = 0.0
+            raw_prov = r.get("PROVEEDOR")
+            prov = (
+                ""
+                if raw_prov is None or str(raw_prov).strip().lower() == "none"
+                else re.sub(r"\s+", " ", str(raw_prov).strip().upper())
+            )
+            if ins or und != "und" or cant or prov:
+                filas_edit.append({"INSUMO": ins, "UNIDAD": und, "CANTIDAD": cant, "PROVEEDOR": prov})
+                if bool(r.get("SEL", False)):
+                    sel_indices.append(len(filas_edit) - 1)
 
-        if a5.button("ASIGNAR PROVEEDOR", type="primary", use_container_width=True) and prov_bloque:
-            filas_edit = _normalizar_filas_borrador(df_ord_actual)
-            prov_limpio = prov_bloque.strip().upper()
-            for idx, row in enumerate(filas_edit):
-                if modo_asig == "TODAS LAS FILAS":
-                    row["PROVEEDOR"] = prov_limpio
-                elif modo_asig == "FILAS SIN PROVEEDOR" and not row.get("PROVEEDOR"):
-                    row["PROVEEDOR"] = prov_limpio
-                elif modo_asig == "RANGO DE FILAS" and int(fila_ini) <= idx <= int(fila_fin):
-                    row["PROVEEDOR"] = prov_limpio
+        st.subheader("PROVEEDORES")
+        p1, p2, p3 = st.columns([1.8, 2.0, 1.4])
+
+        if p1.button("Asignar proveedor automáticamente", use_container_width=True, key="btn_auto_prov_ord"):
+            hist = _mapa_historico_proveedores_insumo(op_preferida=str(op_ord))
+            asignados = 0
+            nuevos = 0
+            for fila in filas_edit:
+                ins = fila.get("INSUMO", "")
+                if not ins:
+                    continue
+                if ins in hist:
+                    fila["PROVEEDOR"] = hist[ins]
+                    asignados += 1
+                elif not fila.get("PROVEEDOR"):
+                    nuevos += 1
             st.session_state.borrador_orden_items = filas_edit
             st.session_state["_ord_editor_nonce"] += 1
+            st.toast(f"Auto-asignados: {asignados} | Nuevos sin proveedor: {nuevos}", icon="🟢")
             st.rerun(scope="fragment")
 
-        filas_actuales = _normalizar_filas_borrador(df_ord_actual)
-        filas_validas = [r for r in filas_actuales if r.get("INSUMO")]
+        prov_sel = p2.selectbox("Aplicar a (proveedor)", [""] + proveedores_opts, key="sel_prov_manual_ord")
+        solo_vacios = p3.checkbox("Solo espacios en blanco", value=True, key="chk_solo_vacios_ord")
+
+        if st.button(
+            "Aplicar a selección",
+            type="primary",
+            disabled=(not prov_sel or not sel_indices),
+            key="btn_aplicar_sel_prov_ord",
+        ):
+            prov_limpio = prov_sel.strip().upper()
+            aplicados = 0
+            for idx in sel_indices:
+                if not solo_vacios or not filas_edit[idx].get("PROVEEDOR"):
+                    filas_edit[idx]["PROVEEDOR"] = prov_limpio
+                    aplicados += 1
+            st.session_state.borrador_orden_items = filas_edit
+            st.session_state["_ord_editor_nonce"] += 1
+            st.toast(f"Proveedor {prov_limpio} aplicado a {aplicados} fila(s).", icon="🟢")
+            st.rerun(scope="fragment")
+
+        filas_validas = [r for r in filas_edit if r.get("INSUMO")]
         resumen_bloques = {}
         for r in filas_validas:
             p = r.get("PROVEEDOR") or "SIN PROVEEDOR"
@@ -1115,7 +1194,7 @@ elif modulo == "Presupuestos":
                         "filas": grp,
                     }
                     if callable(fn_save_c):
-                        fn_save_c(clave_c, paquete)
+                        fn_save_c(clave_c, paq_upd := paquete)
                 _limpiar_cache_bd()
                 st.session_state.modulo_activo = "Cerrar presupuestos"
                 st.session_state.pendiente_modulo = "Cerrar presupuestos"
