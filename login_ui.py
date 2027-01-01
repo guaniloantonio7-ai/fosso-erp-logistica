@@ -25,6 +25,7 @@ def _ocultar_chrome_streamlit() -> None:
         .stApp,
         section.main {
             background-color: #005B29 !important;
+            overflow: hidden !important;
         }
         [data-testid="stHeader"],
         [data-testid="stSidebar"],
@@ -37,9 +38,16 @@ def _ocultar_chrome_streamlit() -> None:
             padding: 0 !important;
             margin: 0 !important;
             max-width: 100% !important;
+            height: 100vh !important;
         }
+        div[data-testid="stIFrame"],
+        div[data-testid="stIFrame"] > iframe,
         iframe {
             border: none !important;
+            width: 100vw !important;
+            height: 100vh !important;
+            min-height: 100vh !important;
+            display: block !important;
         }
         </style>
         """,
@@ -155,7 +163,7 @@ def render_auth_screen(logo_path: str | None, auth_mod, db_mod) -> None:
           margin: 0;
           padding: 0;
           width: 100%;
-          height: 100%;
+          min-height: 100vh;
           background: #005B29;
           display: flex;
           align-items: center;
@@ -163,60 +171,62 @@ def render_auth_screen(logo_path: str | None, auth_mod, db_mod) -> None:
           font-family: 'League Spartan', sans-serif;
         }}
         .card {{
-          width: 480px;
-          max-width: calc(100vw - 32px);
+          width: 600px;
+          max-width: calc(100vw - 40px);
           background: #FFFFFF;
-          border-radius: 56px;
-          padding: 36px 48px 42px 48px;
-          box-shadow: 0 24px 44px rgba(0, 0, 0, 0.45);
+          border-radius: 64px;
+          padding: 46px 60px 54px 60px;
+          box-shadow: 0 26px 52px rgba(0, 0, 0, 0.48);
+          transform: translateY(10px);
         }}
         .logo-wrap {{
           display: flex;
           justify-content: center;
           align-items: center;
-          margin-bottom: 6px;
+          margin-bottom: 10px;
         }}
         .logo-img {{
-          width: 265px;
+          width: 335px;
           max-width: 100%;
           height: auto;
           object-fit: contain;
           display: block;
         }}
         .logo-fallback {{
-          font-size: 36px;
+          font-size: 42px;
           font-weight: 800;
           color: #005B29;
         }}
         .title-erp {{
           text-align: center;
           color: #005B29;
-          font-size: 32px;
+          font-size: 40px;
           font-weight: 800;
-          letter-spacing: -0.6px;
+          letter-spacing: -0.7px;
           line-height: 1.1;
-          margin: 6px 0 26px 0;
+          white-space: nowrap;
+          margin: 10px 0 34px 0;
         }}
         .form-box {{
-          width: 320px;
+          width: 390px;
           max-width: 100%;
           margin: 0 auto;
         }}
         .lbl {{
           display: block;
           color: #005B29;
-          font-size: 13.5px;
+          font-size: 15px;
           font-weight: 700;
           text-transform: uppercase;
-          margin: 12px 0 5px 2px;
+          margin: 14px 0 6px 4px;
         }}
         .inp {{
           width: 100%;
-          height: 36px;
-          border: 1.2px solid #222222;
+          height: 44px;
+          border: 1.4px solid #222222;
           border-radius: 999px;
-          padding: 0 14px;
-          font-size: 14px;
+          padding: 0 18px;
+          font-size: 15.5px;
           color: #111111;
           background: #FFFFFF;
           outline: none;
@@ -224,13 +234,13 @@ def render_auth_screen(logo_path: str | None, auth_mod, db_mod) -> None:
         .link-btn {{
           background: none;
           border: none;
-          padding: 4px 0 0 2px;
-          margin: 2px 0 18px 0;
+          padding: 6px 0 0 4px;
+          margin: 2px 0 24px 0;
           color: #B83A43;
           font-family: 'League Spartan', sans-serif;
-          font-size: 10px;
+          font-size: 11.5px;
           font-weight: 700;
-          letter-spacing: 0.4px;
+          letter-spacing: 0.45px;
           text-transform: uppercase;
           cursor: pointer;
           display: block;
@@ -238,42 +248,42 @@ def render_auth_screen(logo_path: str | None, auth_mod, db_mod) -> None:
         .link-btn:hover {{ text-decoration: underline; }}
         .submit-btn {{
           width: 100%;
-          height: 48px;
+          height: 54px;
           border: none;
           border-radius: 999px;
           background: #C93B4B;
           color: #FFFFFF;
           font-family: 'League Spartan', sans-serif;
-          font-size: 16px;
+          font-size: 18px;
           font-weight: 700;
-          letter-spacing: 0.4px;
+          letter-spacing: 0.5px;
           cursor: pointer;
         }}
         .submit-btn:hover {{ background: #A92E3C; }}
         .msg-err {{
           color: #B83A43;
-          font-size: 12.5px;
+          font-size: 13.5px;
           font-weight: 700;
-          margin-bottom: 10px;
+          margin-bottom: 12px;
           text-align: center;
         }}
         .msg-ok {{
           color: #005B29;
-          font-size: 12.5px;
+          font-size: 13.5px;
           font-weight: 700;
-          margin-bottom: 10px;
+          margin-bottom: 12px;
           text-align: center;
         }}
         .welcome-title {{
           text-align: center;
           color: #005B29;
-          font-size: 26px;
+          font-size: 32px;
           font-weight: 800;
-          margin: 14px 0 16px 0;
+          margin: 16px 0 18px 0;
         }}
         .spinner {{
-          width: 30px;
-          height: 30px;
+          width: 34px;
+          height: 34px;
           margin: 0 auto;
           border: 4px solid #E2E8F0;
           border-top: 4px solid #475569;
@@ -282,6 +292,16 @@ def render_auth_screen(logo_path: str | None, auth_mod, db_mod) -> None:
         }}
         @keyframes spin {{
           to {{ transform: rotate(360deg); }}
+        }}
+        @media (max-width: 640px) {{
+          .card {{
+            padding: 36px 28px 42px 28px;
+            border-radius: 44px;
+          }}
+          .title-erp {{
+            font-size: 27px;
+            white-space: normal;
+          }}
         }}
       </style>
     </head>
@@ -320,7 +340,7 @@ def render_auth_screen(logo_path: str | None, auth_mod, db_mod) -> None:
     </html>
     """
 
-    components.html(html_doc, height=760, scrolling=False)
+    components.html(html_doc, height=920, scrolling=False)
 
     if vista == "bienvenida":
         time.sleep(1.2)
