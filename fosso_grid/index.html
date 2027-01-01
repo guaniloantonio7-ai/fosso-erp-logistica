@@ -56,27 +56,30 @@
     let dragColFill = null;
     let syncTimer = null;
     let initialized = false;
-    let lastSignature = "";
-    let lastSentSnapshot = "";
+    let lastRenderId = null;
+    let localVersion = 0;
 
-    function snapshotRows(rows) {
-      try { return JSON.stringify(rows); } catch (_) { return ""; }
+    function cloneRows(rows) {
+      return (rows || []).map(r => ({ ...r }));
     }
 
     function sendToStreamlit(value) {
-      const snap = snapshotRows(value);
-      lastSentSnapshot = snap;
-      window.parent.postMessage({ isStreamlitMessage: true, type: "streamlit:setComponentValue", value }, "*");
+      const payload = cloneRows(value);
+      window.parent.postMessage({ isStreamlitMessage: true, type: "streamlit:setComponentValue", value: payload }, "*");
     }
 
     function flushSync() {
       clearTimeout(syncTimer);
+      localVersion += 1;
       sendToStreamlit(currentRows);
     }
 
-    function scheduleSync(delay = 180) {
+    function scheduleSync(delay = 140) {
       clearTimeout(syncTimer);
-      syncTimer = setTimeout(() => sendToStreamlit(currentRows), delay);
+      syncTimer = setTimeout(() => {
+        localVersion += 1;
+        sendToStreamlit(currentRows);
+      }, delay);
     }
 
     function setHeight(h) {
@@ -147,7 +150,7 @@
     function applyToSelectedBlock(sourceIdx, field, val) {
       if (selectedRows.size <= 1 || !selectedRows.has(sourceIdx)) return;
       selectedRows.forEach(k => {
-        if (k !== sourceIdx) setFieldValue(k, field, val);
+        setFieldValue(k, field, val);
       });
     }
 
@@ -219,7 +222,7 @@
     }
 
     function render(rows, exoList, provs, rubros, metodos) {
-      currentRows = (rows || []).map(r => ({ ...r }));
+      currentRows = cloneRows(rows);
       exonerados = new Set((exoList || ["verduras", "frutas"]).map(s => String(s).toLowerCase()));
       selectedRows.clear();
       anchorRow = null;
@@ -321,30 +324,28 @@
         tr.querySelector(".prov").addEventListener("change", e => {
           const curIdx = getRowIdx();
           const val = String(e.target.value || "").trim().toUpperCase();
-          currentRows[curIdx].PROVEEDOR = val;
+          setFieldValue(curIdx, "PROVEEDOR", val);
           applyToSelectedBlock(curIdx, "PROVEEDOR", val);
           flushSync();
         });
         tr.querySelector(".rub").addEventListener("change", e => {
           const curIdx = getRowIdx();
           const val = String(e.target.value || "").trim();
-          currentRows[curIdx].RUBRO = val;
-          recalcRow(tr, curIdx, "RUBRO");
+          setFieldValue(curIdx, "RUBRO", val);
           applyToSelectedBlock(curIdx, "RUBRO", val);
           flushSync();
         });
         tr.querySelector(".est").addEventListener("change", e => {
           const curIdx = getRowIdx();
-          const isCanc = e.target.value === "Cancelado";
-          currentRows[curIdx].CANCELADO = isCanc;
-          currentRows[curIdx]["ESTADO PAGO"] = isCanc ? "🟢 Cancelado" : "🔴 Pendiente";
-          applyToSelectedBlock(curIdx, "ESTADO", e.target.value);
+          const val = e.target.value;
+          setFieldValue(curIdx, "ESTADO", val);
+          applyToSelectedBlock(curIdx, "ESTADO", val);
           flushSync();
         });
         tr.querySelector(".met").addEventListener("change", e => {
           const curIdx = getRowIdx();
           const val = String(e.target.value || "").trim();
-          currentRows[curIdx]["MÉTODO PAGO"] = val;
+          setFieldValue(curIdx, "METODO", val);
           applyToSelectedBlock(curIdx, "METODO", val);
           flushSync();
         });
@@ -413,15 +414,12 @@
     window.addEventListener("message", (event) => {
       if (event.data && event.data.type === "streamlit:render") {
         const args = event.data.args || {};
-        const incomingRows = args.rows || [];
-        const sig = String(args.render_id ?? "");
-        const incomingSnap = snapshotRows(incomingRows);
-
-        if (!initialized || (sig && sig !== lastSignature && incomingSnap !== lastSentSnapshot)) {
+        const renderId = args.render_id ?? 0;
+        if (!initialized || renderId !== lastRenderId) {
           initialized = true;
-          lastSignature = sig;
+          lastRenderId = renderId;
           render(
-            incomingRows,
+            args.rows || [],
             args.exonerados || [],
             args.proveedores || [],
             args.rubros || [],
