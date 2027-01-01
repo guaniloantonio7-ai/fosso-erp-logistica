@@ -1481,7 +1481,7 @@ elif modulo == "Presupuestos":
 
                 cant = round(_num_seguro(r.get("CANTIDAD"), 0.0), 2)
                 prec = round(_num_seguro(r.get("PRECIO"), 0.0), 2)
-                desc = round(_num_seguro(r.get("DESCUENTO"), 0.0), 2)
+                desc = round(abs(_num_seguro(r.get("DESCUENTO"), 0.0)), 2)
                 manual_total = bool(r.get("TOTAL_MANUAL", False))
 
                 if manual_total and r.get("TOTAL") not in (None, ""):
@@ -1596,6 +1596,36 @@ elif modulo == "Presupuestos":
                         st.toast(f"Adjuntos eliminados de {ord_clr}.", icon="🗑️")
                         st.rerun()
                     filas_recalc = filas_norm
+                elif isinstance(res_grid, dict) and res_grid.get("__action") == "add_row":
+                    base_rows = res_grid.get("rows") if isinstance(res_grid.get("rows"), list) else filas_norm
+                    filas_base = [_norm_fila_pres(r) for r in base_rows]
+                    ref = filas_base[-1] if filas_base else {}
+                    nueva_fila = _norm_fila_pres({
+                        "ORDEN": ref.get("ORDEN") or "",
+                        "AÑO": ref.get("AÑO") or "2026",
+                        "OP": ref.get("OP") or "ACP",
+                        "SEM": ref.get("SEM") or "0",
+                        "FECHA_PEDIDO": ref.get("FECHA_PEDIDO") or fallback_fecha,
+                        "PROVEEDOR": ref.get("PROVEEDOR") or "",
+                        "RUBRO": ref.get("RUBRO") or "Abarrotes",
+                        "INSUMO": "",
+                        "UNIDAD": ref.get("UNIDAD") or "UND",
+                        "CANTIDAD": 0.0,
+                        "PRECIO": 0.0,
+                        "DESCUENTO": 0.0,
+                        "TOTAL": 0.0,
+                        "TOTAL_MANUAL": False,
+                        "COSTO SIN IGV": 0.0,
+                        "NÚMERO DE FACTURA": ref.get("NÚMERO DE FACTURA") or "",
+                        "CANCELADO": False,
+                        "ESTADO PAGO": "🔴 Pendiente",
+                        "MÉTODO PAGO": ref.get("MÉTODO PAGO") or "",
+                        "OBSERVACIONES": "",
+                    })
+                    filas_base.append(nueva_fila)
+                    st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_base
+                    st.session_state["_pres_grid_nonce"] = st.session_state.get("_pres_grid_nonce", 0) + 1
+                    st.rerun()
                 elif isinstance(res_grid, list):
                     if len(res_grid) == 0 and len(filas_norm) > 0:
                         st.session_state.presupuestos_guardados_bd["ACTIVO"] = []
@@ -1620,6 +1650,26 @@ elif modulo == "Presupuestos":
                 else:
                     filas_recalc = filas_norm
             else:
+                if st.button("+ Agregar fila", key="btn_add_row_fallback"):
+                    ref = filas_norm[-1] if filas_norm else {}
+                    filas_norm.append(_norm_fila_pres({
+                        "ORDEN": ref.get("ORDEN") or "",
+                        "AÑO": ref.get("AÑO") or "2026",
+                        "OP": ref.get("OP") or "ACP",
+                        "SEM": ref.get("SEM") or "0",
+                        "FECHA_PEDIDO": ref.get("FECHA_PEDIDO") or fallback_fecha,
+                        "PROVEEDOR": ref.get("PROVEEDOR") or "",
+                        "RUBRO": ref.get("RUBRO") or "Abarrotes",
+                        "INSUMO": "",
+                        "UNIDAD": ref.get("UNIDAD") or "UND",
+                        "CANTIDAD": 0.0,
+                        "PRECIO": 0.0,
+                        "DESCUENTO": 0.0,
+                        "TOTAL": 0.0,
+                        "NÚMERO DE FACTURA": ref.get("NÚMERO DE FACTURA") or "",
+                    }))
+                    st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_norm
+                    st.rerun()
                 cols_show = [
                     "ORDEN", "PROVEEDOR", "RUBRO", "INSUMO", "UNIDAD",
                     "CANTIDAD", "PRECIO", "DESCUENTO", "TOTAL", "COSTO SIN IGV",
