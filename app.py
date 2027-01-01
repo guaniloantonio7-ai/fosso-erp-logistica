@@ -97,6 +97,7 @@ st.session_state.setdefault("operaciones_extra", [])
 st.session_state.setdefault("borrador_orden_items", [])
 st.session_state.setdefault("ordenes_en_curso", {})
 st.session_state.setdefault("presupuestos_guardados_bd", {})
+st.session_state.setdefault("ordenes_con_adjuntos", [])
 st.session_state.setdefault("_cxp_force_reload", True)
 st.session_state.setdefault("_cxp_editor_nonce", 0)
 st.session_state.setdefault("_ord_editor_nonce", 0)
@@ -1297,6 +1298,20 @@ elif modulo == "Presupuestos":
             else:
                 st.success("Todas las órdenes tienen precio unitario asignado.")
 
+            adjuntos_set = {
+                str(x).strip().upper()
+                for x in (st.session_state.get("ordenes_con_adjuntos") or [])
+                if str(x).strip()
+            }
+            fn_list_ev = getattr(db, "listar_evidencias_orden_bd", None)
+            if callable(fn_list_ev):
+                for cod_o in sorted({f["ORDEN"] for f in filas_norm if f.get("ORDEN")}):
+                    try:
+                        if fn_list_ev(cod_o):
+                            adjuntos_set.add(cod_o)
+                    except Exception:
+                        pass
+
             grid_key = f"fosso_grid_pres_activo_{st.session_state.get('_pres_grid_nonce', 0)}"
             if _fosso_grid is not None:
                 res_grid = _fosso_grid(
@@ -1305,6 +1320,7 @@ elif modulo == "Presupuestos":
                     proveedores=proveedores_opts,
                     rubros=rubros_opts,
                     metodos=metodos_opts,
+                    adjuntos_ordenes=sorted(adjuntos_set),
                     render_id=st.session_state.get("_pres_grid_nonce", 0),
                     key=grid_key,
                 )
@@ -1394,8 +1410,14 @@ elif modulo == "Presupuestos":
                             if str(f.get("ORDEN") or "").strip().upper() == str(ord_adj).strip().upper():
                                 f["NÚMERO DE FACTURA"] = texto_fac
 
-                    if arch_adj is not None and callable(fn_ev):
-                        fn_ev(ord_adj, "ADJ_PRES", arch_adj.name, arch_adj.getvalue(), arch_adj.type or "application/octet-stream")
+                    if arch_adj is not None:
+                        ord_clean = str(ord_adj).strip().upper()
+                        adj_list = list(st.session_state.get("ordenes_con_adjuntos") or [])
+                        if ord_clean and ord_clean not in adj_list:
+                            adj_list.append(ord_clean)
+                        st.session_state["ordenes_con_adjuntos"] = adj_list
+                        if callable(fn_ev):
+                            fn_ev(ord_adj, "ADJ_PRES", arch_adj.name, arch_adj.getvalue(), arch_adj.type or "application/octet-stream")
 
                     st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_recalc
                     st.session_state["_pres_grid_nonce"] = st.session_state.get("_pres_grid_nonce", 0) + 1
