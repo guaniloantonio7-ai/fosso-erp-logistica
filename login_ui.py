@@ -171,62 +171,62 @@ def render_auth_screen(logo_path: str | None, auth_mod, db_mod) -> None:
           font-family: 'League Spartan', sans-serif;
         }}
         .card {{
-          width: 600px;
-          max-width: calc(100vw - 40px);
+          width: 720px;
+          max-width: calc(100vw - 48px);
           background: #FFFFFF;
-          border-radius: 64px;
-          padding: 46px 60px 54px 60px;
-          box-shadow: 0 26px 52px rgba(0, 0, 0, 0.48);
-          transform: translateY(10px);
+          border-radius: 76px;
+          padding: 54px 72px 62px 72px;
+          box-shadow: 0 28px 56px rgba(0, 0, 0, 0.5);
+          transform: translateY(0);
         }}
         .logo-wrap {{
           display: flex;
           justify-content: center;
           align-items: center;
-          margin-bottom: 10px;
+          margin-bottom: 12px;
         }}
         .logo-img {{
-          width: 335px;
+          width: 410px;
           max-width: 100%;
           height: auto;
           object-fit: contain;
           display: block;
         }}
         .logo-fallback {{
-          font-size: 42px;
+          font-size: 48px;
           font-weight: 800;
           color: #005B29;
         }}
         .title-erp {{
           text-align: center;
           color: #005B29;
-          font-size: 40px;
+          font-size: 48px;
           font-weight: 800;
-          letter-spacing: -0.7px;
+          letter-spacing: -0.8px;
           line-height: 1.1;
           white-space: nowrap;
-          margin: 10px 0 34px 0;
+          margin: 12px 0 38px 0;
         }}
         .form-box {{
-          width: 390px;
+          width: 470px;
           max-width: 100%;
           margin: 0 auto;
         }}
         .lbl {{
           display: block;
           color: #005B29;
-          font-size: 15px;
+          font-size: 17px;
           font-weight: 700;
           text-transform: uppercase;
-          margin: 14px 0 6px 4px;
+          margin: 16px 0 7px 4px;
         }}
         .inp {{
           width: 100%;
-          height: 44px;
-          border: 1.4px solid #222222;
+          height: 52px;
+          border: 1.5px solid #222222;
           border-radius: 999px;
-          padding: 0 18px;
-          font-size: 15.5px;
+          padding: 0 20px;
+          font-size: 17px;
           color: #111111;
           background: #FFFFFF;
           outline: none;
@@ -234,13 +234,13 @@ def render_auth_screen(logo_path: str | None, auth_mod, db_mod) -> None:
         .link-btn {{
           background: none;
           border: none;
-          padding: 6px 0 0 4px;
-          margin: 2px 0 24px 0;
+          padding: 7px 0 0 4px;
+          margin: 2px 0 28px 0;
           color: #B83A43;
           font-family: 'League Spartan', sans-serif;
-          font-size: 11.5px;
+          font-size: 13px;
           font-weight: 700;
-          letter-spacing: 0.45px;
+          letter-spacing: 0.5px;
           text-transform: uppercase;
           cursor: pointer;
           display: block;
@@ -248,13 +248,13 @@ def render_auth_screen(logo_path: str | None, auth_mod, db_mod) -> None:
         .link-btn:hover {{ text-decoration: underline; }}
         .submit-btn {{
           width: 100%;
-          height: 54px;
+          height: 62px;
           border: none;
           border-radius: 999px;
           background: #C93B4B;
           color: #FFFFFF;
           font-family: 'League Spartan', sans-serif;
-          font-size: 18px;
+          font-size: 20px;
           font-weight: 700;
           letter-spacing: 0.5px;
           cursor: pointer;
@@ -262,14 +262,14 @@ def render_auth_screen(logo_path: str | None, auth_mod, db_mod) -> None:
         .submit-btn:hover {{ background: #A92E3C; }}
         .msg-err {{
           color: #B83A43;
-          font-size: 13.5px;
+          font-size: 14px;
           font-weight: 700;
           margin-bottom: 12px;
           text-align: center;
         }}
         .msg-ok {{
           color: #005B29;
-          font-size: 13.5px;
+          font-size: 14px;
           font-weight: 700;
           margin-bottom: 12px;
           text-align: center;
@@ -277,13 +277,13 @@ def render_auth_screen(logo_path: str | None, auth_mod, db_mod) -> None:
         .welcome-title {{
           text-align: center;
           color: #005B29;
-          font-size: 32px;
+          font-size: 36px;
           font-weight: 800;
-          margin: 16px 0 18px 0;
+          margin: 18px 0 20px 0;
         }}
         .spinner {{
-          width: 34px;
-          height: 34px;
+          width: 38px;
+          height: 38px;
           margin: 0 auto;
           border: 4px solid #E2E8F0;
           border-top: 4px solid #475569;
@@ -293,13 +293,13 @@ def render_auth_screen(logo_path: str | None, auth_mod, db_mod) -> None:
         @keyframes spin {{
           to {{ transform: rotate(360deg); }}
         }}
-        @media (max-width: 640px) {{
+        @media (max-width: 760px) {{
           .card {{
-            padding: 36px 28px 42px 28px;
-            border-radius: 44px;
+            padding: 40px 28px 46px 28px;
+            border-radius: 48px;
           }}
           .title-erp {{
-            font-size: 27px;
+            font-size: 30px;
             white-space: normal;
           }}
         }}
@@ -340,7 +340,7 @@ def render_auth_screen(logo_path: str | None, auth_mod, db_mod) -> None:
     </html>
     """
 
-    components.html(html_doc, height=920, scrolling=False)
+    components.html(html_doc, height=960, scrolling=False)
 
     if vista == "bienvenida":
         time.sleep(1.2)
