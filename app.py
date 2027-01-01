@@ -104,7 +104,6 @@ st.session_state.setdefault("_pres_grid_nonce", 0)
 st.session_state.setdefault("_pres_fecha_ref", str(date.today()))
 
 
-# ---------- CACHÉ DE LECTURA (FLUIDEZ) ----------
 @st.cache_data(ttl=300, show_spinner=False)
 def _cached_cerrados() -> dict[str, dict]:
     fn = getattr(db, "cargar_cerrados_bd", None)
@@ -130,7 +129,6 @@ def _limpiar_cache_bd():
     st.session_state["_cxp_force_reload"] = True
 
 
-# ---------- UTILIDADES ----------
 def _limpiar_prov(val) -> str:
     if val is None:
         return ""
@@ -487,7 +485,6 @@ def _fusionar_estado_editor_orden(base_rows: list[dict], df_actual: pd.DataFrame
     return limpias, sel_indices
 
 
-# ---------- EXPORTADORES FORMATO FOSSO ----------
 def _generar_excel_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedido: str, observaciones: str = "—") -> bytes:
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -923,7 +920,6 @@ def _evaluar_observaciones_cierre(filas: list[dict], evidencias_count: int) -> l
     return faltantes
 
 
-# ---------------- PORTADA / LOGIN ----------------
 if not st.session_state.entro_erp:
     login_ui.render_auth_screen(LOGO_PATH, auth, db)
     st.stop()
@@ -934,7 +930,6 @@ if st.session_state.get("pendiente_modulo"):
     st.session_state.nav_modulo_radio = destino
     st.session_state.pendiente_modulo = None
 
-# ---------------- SIDEBAR ----------------
 with st.sidebar:
     if LOGO_PATH:
         st.image(LOGO_PATH, use_container_width=True)
@@ -996,9 +991,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# =========================================================
 # 1. ORDEN DE PEDIDO
-# =========================================================
 if modulo == "Orden de pedido":
     c1, c2, c3, c4 = st.columns(4)
     anio_ord = c1.selectbox("Año", ["2026", "2027", "2028"], key="ord_anio")
@@ -1204,9 +1197,7 @@ if modulo == "Orden de pedido":
 
     _render_bloque_orden()
 
-# =========================================================
 # 2. PRESUPUESTOS
-# =========================================================
 elif modulo == "Presupuestos":
     tab_edit, tab_guard = st.tabs(["Editar presupuesto activo", "Presupuestos guardados (OP y SEM)"])
 
@@ -1450,9 +1441,7 @@ elif modulo == "Presupuestos":
                 del st.session_state.presupuestos_guardados_bd[sel_g]
                 st.rerun()
 
-# =========================================================
 # 3. CUENTAS POR PAGAR
-# =========================================================
 elif modulo == "Cuentas por pagar":
     if "cxp_rows_cache" not in st.session_state or st.session_state.get("_cxp_force_reload", True):
         st.session_state["cxp_rows_cache"] = _cached_cuentas()
@@ -1771,9 +1760,7 @@ elif modulo == "Cuentas por pagar":
             st.toast("Deuda manual registrada.", icon="🟢")
             st.rerun()
 
-# =========================================================
 # 4. CERRAR PRESUPUESTOS
-# =========================================================
 elif modulo == "Cerrar presupuestos":
     cerrados = _cached_cerrados()
     if not cerrados:
@@ -1862,9 +1849,7 @@ elif modulo == "Cerrar presupuestos":
                 st.success("Documento anexado.")
                 st.rerun()
 
-# =========================================================
 # 5. CONTROL DE PRECIOS
-# =========================================================
 elif modulo == "Control de precios":
     cerrados = _cached_cerrados()
     registros = []
