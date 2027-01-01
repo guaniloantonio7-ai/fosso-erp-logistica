@@ -752,10 +752,13 @@ def _generar_excel_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedi
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Orden de Pedido"
+    ws.views.sheetView[0].showGridLines = True
+
     thin = Side(style="thin", color="BFBFBF")
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
     green_fill = PatternFill("solid", fgColor="1B6B3A")
     zebra_fill = PatternFill("solid", fgColor="F2F7F4")
+
     if LOGO_PATH and os.path.exists(LOGO_PATH):
         try:
             img = XLImage(LOGO_PATH)
@@ -763,10 +766,12 @@ def _generar_excel_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedi
             ws.add_image(img, "A1")
         except Exception:
             pass
+
     ws.merge_cells("A3:E3")
     ws["A3"] = "ORDEN DE PEDIDO - FOSSO"
     ws["A3"].font = Font(name="Calibri", size=14, bold=True)
     ws["A3"].alignment = Alignment(horizontal="center", vertical="center")
+
     for i, (k, v) in enumerate([("OP", op), ("FECHA PEDIDO", fecha_pedido), ("SEM", sem), ("OBSERVACIONES", observaciones or "—")], start=4):
         ws[f"A{i}"] = k
         ws[f"A{i}"].font = Font(name="Calibri", size=10, bold=True, color="1B6B3A")
@@ -774,6 +779,7 @@ def _generar_excel_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedi
         ws[f"B{i}"] = v
         for col in ("A", "B", "C", "D", "E"):
             ws[f"{col}{i}"].border = border
+
     headers = ["PROVEEDOR", "INSUMO", "UNIDAD", "CANTIDAD", "OBSERVACIONES"]
     for idx, h in enumerate(headers, start=1):
         c = ws.cell(row=9, column=idx, value=h)
@@ -781,7 +787,9 @@ def _generar_excel_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedi
         c.fill = green_fill
         c.alignment = Alignment(horizontal="center", vertical="center")
         c.border = border
-    for r_i, f in enumerate(filas, start=10):
+
+    start_row = 10
+    for r_i, f in enumerate(filas, start=start_row):
         vals = [
             _limpiar_prov(f.get("PROVEEDOR")),
             _obtener_insumo(f),
@@ -795,8 +803,13 @@ def _generar_excel_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedi
             cell.border = border
             if fill:
                 cell.fill = fill
+
+    last_row = max(start_row, start_row + len(filas) - 1)
+    ws.auto_filter.ref = f"A9:E{last_row}"
+
     for i, w in enumerate([22, 44, 14, 14, 26], start=1):
         ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
+
     bio = io.BytesIO()
     wb.save(bio)
     return bio.getvalue()
@@ -807,17 +820,27 @@ def _generar_pdf_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedido
         from reportlab.lib import colors
         from reportlab.lib.pagesizes import A4, landscape
         from reportlab.lib.styles import getSampleStyleSheet
-        from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+        from reportlab.platypus import Image as RLImage, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
     except Exception:
         return None
     bio = io.BytesIO()
-    doc = SimpleDocTemplate(bio, pagesize=landscape(A4), leftMargin=18, rightMargin=18, topMargin=18, bottomMargin=18)
+    doc = SimpleDocTemplate(bio, pagesize=landscape(A4), leftMargin=18, rightMargin=18, topMargin=16, bottomMargin=18)
     styles = getSampleStyleSheet()
-    elems = [
-        Paragraph("<b>ORDEN DE PEDIDO - FOSSO</b>", styles["Title"]),
-        Paragraph(f"<b>OP:</b> {op} | <b>FECHA PEDIDO:</b> {fecha_pedido} | <b>SEM:</b> {sem} | <b>OBS:</b> {observaciones}", styles["Normal"]),
-        Spacer(1, 10),
-    ]
+    elems = []
+
+    if LOGO_PATH and os.path.exists(LOGO_PATH):
+        try:
+            logo = RLImage(LOGO_PATH, width=120, height=38)
+            logo.hAlign = "LEFT"
+            elems.append(logo)
+            elems.append(Spacer(1, 4))
+        except Exception:
+            pass
+
+    elems.append(Paragraph("<b>ORDEN DE PEDIDO - FOSSO</b>", styles["Title"]))
+    elems.append(Paragraph(f"<b>OP:</b> {op} | <b>FECHA PEDIDO:</b> {fecha_pedido} | <b>SEM:</b> {sem} | <b>OBS:</b> {observaciones}", styles["Normal"]))
+    elems.append(Spacer(1, 10))
+
     data = [["PROVEEDOR", "INSUMO", "UNIDAD", "CANTIDAD", "OBSERVACIONES"]] + [
         [_limpiar_prov(f.get("PROVEEDOR")), _obtener_insumo(f), _obtener_um(f), f"{_obtener_cant(f):.2f}", _limpiar_txt_ui(f.get("OBSERVACIONES"), "")]
         for f in filas
@@ -828,6 +851,7 @@ def _generar_pdf_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedido
         ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
         ("FONTSIZE", (0, 0), (-1, -1), 8.5),
         ("GRID", (0, 0), (-1, -1), 0.3, colors.grey),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F2F7F4")]),
     ]))
     elems.append(t)
     doc.build(elems)
@@ -1013,42 +1037,104 @@ def _generar_pdf_reporte_presupuesto(filas: list[dict], anio: str, sem: str, op:
     except Exception:
         return None
     bio = io.BytesIO()
-    doc = SimpleDocTemplate(bio, pagesize=landscape(A4), leftMargin=16, rightMargin=16, topMargin=16, bottomMargin=16)
+    doc = SimpleDocTemplate(bio, pagesize=landscape(A4), leftMargin=10, rightMargin=10, topMargin=12, bottomMargin=12)
     styles = getSampleStyleSheet()
     elems = []
+
     if LOGO_PATH and os.path.exists(LOGO_PATH):
         try:
-            elems.append(RLImage(LOGO_PATH, width=110, height=34))
-            elems.append(Spacer(1, 4))
+            logo = RLImage(LOGO_PATH, width=105, height=32)
+            logo.hAlign = "LEFT"
+            elems.append(logo)
+            elems.append(Spacer(1, 3))
         except Exception:
             pass
+
+    provs = sorted({_limpiar_prov(f.get("PROVEEDOR")) for f in filas if _limpiar_prov(f.get("PROVEEDOR"))})
+    rubs = sorted({_limpiar_txt_ui(f.get("RUBRO")) for f in filas if _limpiar_txt_ui(f.get("RUBRO"))})
     elems.append(Paragraph("<b>Reporte de presupuestos - FOSSO</b>", styles["Title"]))
-    elems.append(Paragraph(f"<b>AÑO:</b> {anio} | <b>SEM:</b> {sem} | <b>OP:</b> {op}", styles["Normal"]))
-    elems.append(Spacer(1, 8))
-    data = [["ORDEN", "PROVEEDOR", "RUBRO", "INSUMO", "UM", "CANT", "PRECIO", "DESC", "TOTAL", "FACTURA", "ESTADO"]] + [
-        [
+    elems.append(Paragraph(
+        f"AÑO: {anio} | SEM: {sem} | OP: {op} | PROVEEDOR: {', '.join(provs) or 'Todos'} | RUBRO: {', '.join(rubs) or 'Todos'}",
+        styles["Normal"],
+    ))
+    elems.append(Spacer(1, 6))
+
+    headers = [
+        "AÑO", "SEM", "OP", "ORDEN", "PROVEEDOR", "RUBRO", "INSUMO", "UM",
+        "CANT", "P. S/IGV", "PRECIO", "DESC", "TOTAL", "FACTURA", "ESTADO", "MÉTODO", "EERR",
+    ]
+    fn_eerr = getattr(db, "obtener_eerr", None)
+    totales_por_rubro: dict[str, float] = {}
+    rows_pdf = [headers]
+
+    for f in filas:
+        rub = _limpiar_txt_ui(f.get("RUBRO"), "Insumos menores")
+        cant = round(float(f.get("CANTIDAD") or 0.0), 2)
+        prec = round(float(f.get("PRECIO") or 0.0), 2)
+        desc = round(float(f.get("DESCUENTO") or 0.0), 2)
+        tot = round(max(0.0, (cant * prec) - desc), 2)
+        p_sin_igv = _calc_sin_igv(prec, rub)
+        totales_por_rubro[rub] = round(totales_por_rubro.get(rub, 0.0) + tot, 2)
+        est = _limpiar_txt_ui(f.get("ESTADO PAGO") or ("Cancelado" if f.get("CANCELADO") else "Pendiente"), "Pendiente").replace("🟢", "").replace("🔴", "").strip()
+        eerr = _limpiar_txt_ui(f.get("EERR") or (fn_eerr(rub) if callable(fn_eerr) else "Costo de ventas - Materia prima"), "Costo de ventas - Materia prima")
+
+        rows_pdf.append([
+            _limpiar_txt_ui(f.get("AÑO"), anio),
+            _limpiar_txt_ui(f.get("SEM"), sem),
+            _limpiar_txt_ui(f.get("OP"), op),
             _limpiar_txt_ui(_obtener_orden(f)),
             _limpiar_prov(f.get("PROVEEDOR")),
-            _limpiar_txt_ui(f.get("RUBRO")),
-            _limpiar_txt_ui(_obtener_insumo(f))[:30],
+            rub,
+            _limpiar_txt_ui(_obtener_insumo(f))[:26],
             _limpiar_txt_ui(_obtener_um(f), "und"),
-            f"{float(f.get('CANTIDAD') or 0.0):.2f}",
-            f"{float(f.get('PRECIO') or 0.0):.2f}",
-            f"{float(f.get('DESCUENTO') or 0.0):.2f}",
-            f"{float(f.get('TOTAL') or 0.0):.2f}",
+            f"{cant:.2f}",
+            f"S/ {p_sin_igv:.2f}",
+            f"S/ {prec:.2f}",
+            f"S/ {desc:.2f}",
+            f"S/ {tot:.2f}",
             _limpiar_txt_ui(f.get("NÚMERO DE FACTURA")),
-            _limpiar_txt_ui(f.get("ESTADO PAGO") or "Pendiente").replace("🟢", "").replace("🔴", "").strip(),
-        ]
-        for f in filas
-    ]
-    t = Table(data, repeatRows=1)
-    t.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1B6B3A")),
+            est,
+            _limpiar_txt_ui(f.get("MÉTODO PAGO")),
+            eerr[:24],
+        ])
+
+    col_widths = [30, 26, 42, 54, 58, 54, 96, 30, 34, 44, 40, 36, 46, 56, 42, 46, 76]
+    t = Table(rows_pdf, repeatRows=1, colWidths=col_widths)
+    green_c = colors.HexColor("#1B6B3A")
+    red_c = colors.HexColor("#C0392B")
+    blue_c = colors.HexColor("#00B0F0")
+
+    style_cmds = [
         ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-        ("FONTSIZE", (0, 0), (-1, -1), 7.2),
+        ("FONTSIZE", (0, 0), (-1, 0), 6.2),
+        ("FONTSIZE", (0, 1), (-1, -1), 6.0),
         ("GRID", (0, 0), (-1, -1), 0.25, colors.grey),
-    ]))
+        ("BACKGROUND", (12, 1), (12, -1), blue_c),
+        ("ALIGN", (8, 1), (12, -1), "RIGHT"),
+    ]
+    for col_i in (0, 1, 2, 3, 14, 15, 16):
+        style_cmds.append(("BACKGROUND", (col_i, 0), (col_i, 0), green_c))
+    for col_i in (4, 5, 6, 7, 8, 9, 10, 11, 12, 13):
+        style_cmds.append(("BACKGROUND", (col_i, 0), (col_i, 0), red_c))
+    t.setStyle(TableStyle(style_cmds))
     elems.append(t)
+    elems.append(Spacer(1, 10))
+
+    res_rows = [["RUBRO", "TOTAL POR RUBRO"]] + [
+        [rb, f"S/ {mt:,.2f}"] for rb, mt in sorted(totales_por_rubro.items(), key=lambda x: -x[1])
+    ]
+    t_res = Table(res_rows, colWidths=[120, 95], hAlign="LEFT")
+    t_res.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (0, 0), red_c),
+        ("BACKGROUND", (1, 0), (1, 0), green_c),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTSIZE", (0, 0), (-1, -1), 7.0),
+        ("GRID", (0, 0), (-1, -1), 0.25, colors.grey),
+        ("BACKGROUND", (1, 1), (1, -1), blue_c),
+        ("ALIGN", (1, 1), (1, -1), "RIGHT"),
+    ]))
+    elems.append(t_res)
+
     doc.build(elems)
     return bio.getvalue()
 
@@ -1812,6 +1898,36 @@ elif modulo == "Presupuestos":
                     disabled=(not filas_exp_guard),
                     key=f"btn_dl_guard_pdf_{sel_g}",
                 )
+
+            st.divider()
+            with st.expander(f"🗑️ Eliminar presupuesto guardado ({sel_g})", expanded=False):
+                st.warning(
+                    f"Esta acción eliminará por completo el presupuesto **{sel_g}** "
+                    f"({len(filas_exp_guard)} fila(s)) de esta sesión y, si existe en la base de datos de cerrados, "
+                    f"intentará borrarlo también."
+                )
+                confirm_del = st.checkbox(
+                    f"Confirmo que deseo eliminar **{sel_g}**",
+                    key=f"chk_del_guard_{sel_g}",
+                )
+                if st.button(
+                    "Eliminar presupuesto completo",
+                    type="primary",
+                    disabled=not confirm_del,
+                    use_container_width=True,
+                    key=f"btn_del_guard_{sel_g}",
+                ):
+                    st.session_state.presupuestos_guardados_bd.pop(sel_g, None)
+                    st.session_state.pop(f"_guard_nonce_{sel_g}", None)
+                    fn_del_c = getattr(db, "eliminar_cerrado_bd", None)
+                    if callable(fn_del_c):
+                        try:
+                            fn_del_c(f"{anio_def}|{op_def} {sem_def}")
+                        except Exception:
+                            pass
+                    _limpiar_cache_bd()
+                    st.success(f"Presupuesto **{sel_g}** eliminado.")
+                    st.rerun()
 
 # 3. CUENTAS POR PAGAR
 elif modulo == "Cuentas por pagar":
