@@ -98,6 +98,17 @@ st.session_state.setdefault("_ia_factura_firma", "")
 st.session_state.setdefault("_draft_last_sig", "")
 
 
+def _limpiar_txt_ui(val, default: str = "") -> str:
+    if val is None:
+        return default
+    if isinstance(val, float) and math.isnan(val):
+        return default
+    txt = str(val).strip()
+    if txt.upper() in {"NAN", "NONE", "NULL", "<NA>"}:
+        return default
+    return txt
+
+
 def _guardar_borrador_activo_disco(filas: list[dict]):
     try:
         sig = json.dumps(filas, sort_keys=True, ensure_ascii=False)
@@ -236,12 +247,11 @@ def _limpiar_cache_bd():
 
 
 def _limpiar_prov(val) -> str:
-    if val is None:
+    txt = _limpiar_txt_ui(val, "")
+    if not txt:
         return ""
-    if isinstance(val, float) and math.isnan(val):
-        return ""
-    txt = re.sub(r"\s+", " ", str(val).strip().upper())
-    if txt in {"", "NONE", "NAN", "NULL", "SIN PROVEEDOR"}:
+    txt = re.sub(r"\s+", " ", txt.upper())
+    if txt in {"SIN PROVEEDOR"}:
         return ""
     return txt
 
@@ -272,11 +282,11 @@ def _parse_cancelado(val, fallback: bool = False) -> bool:
 
 
 def _obtener_insumo(row: dict) -> str:
-    return str(row.get("INSUMO") or row.get("Insumo") or row.get("insumo") or "").strip().upper()
+    return _limpiar_txt_ui(row.get("INSUMO") or row.get("Insumo") or row.get("insumo"), "").upper()
 
 
 def _obtener_um(row: dict) -> str:
-    return str(row.get("UNIDAD") or row.get("UM") or row.get("unidad") or "und").strip()
+    return _limpiar_txt_ui(row.get("UNIDAD") or row.get("UM") or row.get("unidad"), "und")
 
 
 def _obtener_cant(row: dict) -> float:
@@ -284,9 +294,9 @@ def _obtener_cant(row: dict) -> float:
 
 
 def _obtener_orden(row: dict) -> str:
-    return str(
-        row.get("ORDEN") or row.get("ORDEN DE PEDIDO") or row.get("codigo_orden") or row.get("ORDEN_ORIGEN") or ""
-    ).strip().upper()
+    return _limpiar_txt_ui(
+        row.get("ORDEN") or row.get("ORDEN DE PEDIDO") or row.get("codigo_orden") or row.get("ORDEN_ORIGEN"), ""
+    ).upper()
 
 
 def _lista_proveedores() -> list[str]:
@@ -309,7 +319,7 @@ def _lista_rubros() -> list[str]:
     base = list(base_db or DEFAULT_RUBROS) + list(st.session_state.rubros_extra)
     out = []
     for r in base:
-        limpio = str(r or "").strip()
+        limpio = _limpiar_txt_ui(r, "")
         if limpio and limpio not in out:
             out.append(limpio)
     return out
@@ -320,7 +330,7 @@ def _lista_operaciones() -> list[str]:
     base = list(base_db or DEFAULT_OPERACIONES) + list(st.session_state.operaciones_extra)
     out = []
     for op in base:
-        limpio = str(op or "").strip().upper()
+        limpio = _limpiar_txt_ui(op, "").upper()
         if limpio and limpio not in out:
             out.append(limpio)
     return out
@@ -430,10 +440,8 @@ def _normalizar_filas_borrador(df_or_rows) -> list[dict]:
     records = df_or_rows.to_dict("records") if isinstance(df_or_rows, pd.DataFrame) else list(df_or_rows or [])
     out = []
     for r in records:
-        ins = str(r.get("INSUMO") or "").strip().upper()
-        if ins in {"NONE", "NAN"}:
-            ins = ""
-        und = str(r.get("UNIDAD") or "und").strip() or "und"
+        ins = _limpiar_txt_ui(r.get("INSUMO"), "").upper()
+        und = _limpiar_txt_ui(r.get("UNIDAD"), "und")
         try:
             cant = float(r.get("CANTIDAD") if r.get("CANTIDAD") is not None else 0.0)
             if math.isnan(cant):
@@ -458,8 +466,8 @@ def _fusionar_estado_editor_orden(base_rows: list[dict], df_actual: pd.DataFrame
             if isinstance(row_add, dict):
                 filas.append({
                     "SEL": bool(row_add.get("SEL", False)),
-                    "INSUMO": str(row_add.get("INSUMO") or "").strip().upper(),
-                    "UNIDAD": str(row_add.get("UNIDAD") or "und").strip() or "und",
+                    "INSUMO": _limpiar_txt_ui(row_add.get("INSUMO"), "").upper(),
+                    "UNIDAD": _limpiar_txt_ui(row_add.get("UNIDAD"), "und"),
                     "CANTIDAD": float(row_add.get("CANTIDAD") or 0.0),
                     "PROVEEDOR": _limpiar_prov(row_add.get("PROVEEDOR")),
                 })
@@ -470,8 +478,8 @@ def _fusionar_estado_editor_orden(base_rows: list[dict], df_actual: pd.DataFrame
         filas = [
             {
                 "SEL": bool(r.get("SEL", False)),
-                "INSUMO": str(r.get("INSUMO") or "").strip().upper(),
-                "UNIDAD": str(r.get("UNIDAD") or "und").strip() or "und",
+                "INSUMO": _limpiar_txt_ui(r.get("INSUMO"), "").upper(),
+                "UNIDAD": _limpiar_txt_ui(r.get("UNIDAD"), "und"),
                 "CANTIDAD": float(r.get("CANTIDAD") or 0.0),
                 "PROVEEDOR": _limpiar_prov(r.get("PROVEEDOR")),
             }
@@ -480,10 +488,8 @@ def _fusionar_estado_editor_orden(base_rows: list[dict], df_actual: pd.DataFrame
 
     limpias, sel_indices = [], []
     for r in filas:
-        ins = str(r.get("INSUMO") or "").strip().upper()
-        if ins in {"NONE", "NAN"}:
-            ins = ""
-        und = str(r.get("UNIDAD") or "und").strip() or "und"
+        ins = _limpiar_txt_ui(r.get("INSUMO"), "").upper()
+        und = _limpiar_txt_ui(r.get("UNIDAD"), "und")
         try:
             cant = float(r.get("CANTIDAD") if r.get("CANTIDAD") is not None else 0.0)
             if math.isnan(cant):
@@ -569,7 +575,7 @@ def _analizar_factura_con_ia(archivo_bytes: bytes, mime_type: str, filas_ref: li
 def _aplicar_factura_ia_a_filas(resultado_ia: dict, filas: list[dict], proveedores_opts: list[str]) -> tuple[list[dict], dict]:
     actualizadas = [dict(f) for f in filas]
     items_ia = resultado_ia.get("items") or []
-    num_fac = str(resultado_ia.get("numero_factura") or "").strip().upper()
+    num_fac = _limpiar_txt_ui(resultado_ia.get("numero_factura"), "").upper()
     prov_raw = _limpiar_prov(resultado_ia.get("proveedor"))
     prov_match = prov_raw
     if prov_raw:
@@ -625,14 +631,14 @@ def _aplicar_factura_ia_a_filas(resultado_ia: dict, filas: list[dict], proveedor
 
     if num_fac and ordenes_tocadas:
         for fila in actualizadas:
-            if str(fila.get("ORDEN") or "").strip().upper() in ordenes_tocadas and not str(fila.get("NÚMERO DE FACTURA") or "").strip():
+            if str(fila.get("ORDEN") or "").strip().upper() in ordenes_tocadas and not _limpiar_txt_ui(fila.get("NÚMERO DE FACTURA"), ""):
                 fila["NÚMERO DE FACTURA"] = num_fac
 
     return actualizadas, {"proveedor": prov_match, "numero_factura": num_fac, "matches": matches, "total_items_ia": len(items_ia), "ordenes": sorted(ordenes_tocadas)}
 
 
 def _parsear_num_pegado(val) -> float:
-    txt = re.sub(r"S/\s*", "", str(val or ""), flags=re.IGNORECASE).strip()
+    txt = re.sub(r"S/\s*", "", _limpiar_txt_ui(val, ""), flags=re.IGNORECASE).strip()
     if not txt:
         return 0.0
     if "," in txt and "." in txt:
@@ -656,7 +662,6 @@ def _aplicar_pegado_precios_a_filas(texto: str, filas: list[dict], rubros_opts: 
         if not linea:
             continue
         partes = [p.strip() for p in re.split(r"\t+|\s{2,}|[|;]", linea) if p.strip()]
-        # Soporte si pegaron con un solo espacio: ej. "Zanahoria und 2 15 30" o "Zanahoria 2 15 30"
         if len(partes) < 3:
             tokens_sp = linea.split()
             nums_idx = [i for i, t in enumerate(tokens_sp) if re.match(r"^(?:S/)?[\d.,]+$", t, flags=re.IGNORECASE)]
@@ -680,7 +685,6 @@ def _aplicar_pegado_precios_a_filas(texto: str, filas: list[dict], rubros_opts: 
             continue
 
         insumo = partes[0].upper()
-        # Extrae precio y total ignorando unidad y cantidad para no alterar tu tabla
         if len(partes) >= 5 and re.search(r"[a-zA-Z]", partes[1]):
             prec = abs(_parsear_num_pegado(partes[3]))
             tot = abs(_parsear_num_pegado(partes[4]))
@@ -733,10 +737,9 @@ def _aplicar_pegado_precios_a_filas(texto: str, filas: list[dict], rubros_opts: 
             elif tot <= 0 and cant_tabla > 0 and prec > 0:
                 tot = round(max(0.0, (cant_tabla * prec) - desc_tabla), 2)
 
-            # Solo transcribe PRECIO y TOTAL (y actualiza COSTO SIN IGV)
             fila["PRECIO"] = round(prec, 2)
             fila["TOTAL"] = round(tot, 2)
-            rub = str(fila.get("RUBRO") or "").strip() or _clasificar_rubro_inteligente(nom, fila.get("PROVEEDOR") or "", rubros_opts)
+            rub = _limpiar_txt_ui(fila.get("RUBRO"), "") or _clasificar_rubro_inteligente(nom, fila.get("PROVEEDOR") or "", rubros_opts)
             fila["RUBRO"] = rub
             fila["COSTO SIN IGV"] = _calc_sin_igv(fila["TOTAL"], rub)
         else:
@@ -779,7 +782,13 @@ def _generar_excel_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedi
         c.alignment = Alignment(horizontal="center", vertical="center")
         c.border = border
     for r_i, f in enumerate(filas, start=10):
-        vals = [_limpiar_prov(f.get("PROVEEDOR")), _obtener_insumo(f), _obtener_um(f), _obtener_cant(f), str(f.get("OBSERVACIONES") or "")]
+        vals = [
+            _limpiar_prov(f.get("PROVEEDOR")),
+            _obtener_insumo(f),
+            _obtener_um(f),
+            _obtener_cant(f),
+            _limpiar_txt_ui(f.get("OBSERVACIONES"), ""),
+        ]
         fill = zebra_fill if r_i % 2 == 0 else None
         for c_i, val in enumerate(vals, start=1):
             cell = ws.cell(row=r_i, column=c_i, value=val)
@@ -810,7 +819,7 @@ def _generar_pdf_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedido
         Spacer(1, 10),
     ]
     data = [["PROVEEDOR", "INSUMO", "UNIDAD", "CANTIDAD", "OBSERVACIONES"]] + [
-        [_limpiar_prov(f.get("PROVEEDOR")), _obtener_insumo(f), _obtener_um(f), f"{_obtener_cant(f):.2f}", str(f.get("OBSERVACIONES") or "")]
+        [_limpiar_prov(f.get("PROVEEDOR")), _obtener_insumo(f), _obtener_um(f), f"{_obtener_cant(f):.2f}", _limpiar_txt_ui(f.get("OBSERVACIONES"), "")]
         for f in filas
     ]
     t = Table(data, repeatRows=1, colWidths=[150, 340, 80, 85, 145])
@@ -845,11 +854,11 @@ def _generar_excel_cxp_por_proveedor(df_cxp: pd.DataFrame) -> bytes:
             cancelado = str(r.get("estado_pago") or "").upper() == "CANCELADO"
             monto = float(r.get("monto_total") or 0.0)
             ws.append([
-                str(r.get("codigo_orden") or ""), str(r.get("fecha_pedido") or ""),
-                str(r.get("fecha_pago") or "") if cancelado else "", str(r.get("sem") or ""),
-                str(r.get("op") or ""), str(r.get("proveedor") or ""), round(monto, 2),
+                _limpiar_txt_ui(r.get("codigo_orden"), ""), _limpiar_txt_ui(r.get("fecha_pedido"), ""),
+                _limpiar_txt_ui(r.get("fecha_pago"), "") if cancelado else "", _limpiar_txt_ui(r.get("sem"), ""),
+                _limpiar_txt_ui(r.get("op"), ""), _limpiar_prov(r.get("proveedor")), round(monto, 2),
                 "CANCELADO" if cancelado else "PENDIENTE", 0.0 if cancelado else round(monto, 2),
-                str(r.get("facturas_texto") or ""),
+                _limpiar_txt_ui(r.get("facturas_texto"), ""),
             ])
             curr_r = ws.max_row
             for c_i in range(1, 11):
@@ -874,11 +883,36 @@ def _generar_excel_reporte_presupuesto(filas: list[dict], anio: str, sem: str, o
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "ReportePresupuestos"
+    ws.views.sheetView[0].showGridLines = True
+
     thin = Side(style="thin", color="BFBFBF")
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
     green_fill = PatternFill("solid", fgColor="1B6B3A")
     red_fill = PatternFill("solid", fgColor="C0392B")
     blue_fill = PatternFill("solid", fgColor="00B0F0")
+
+    if LOGO_PATH and os.path.exists(LOGO_PATH):
+        try:
+            img = XLImage(LOGO_PATH)
+            img.height, img.width = 38, 122
+            ws.add_image(img, "A1")
+        except Exception:
+            pass
+
+    ws.merge_cells("A4:Q4")
+    ws["A4"] = "Reporte de presupuestos - FOSSO"
+    ws["A4"].font = Font(name="Calibri", size=13, bold=True)
+    ws["A4"].alignment = Alignment(horizontal="center", vertical="center")
+
+    provs = sorted({_limpiar_prov(f.get("PROVEEDOR")) for f in filas if _limpiar_prov(f.get("PROVEEDOR"))})
+    rubs = sorted({_limpiar_txt_ui(f.get("RUBRO")) for f in filas if _limpiar_txt_ui(f.get("RUBRO"))})
+    prov_txt = ", ".join(provs) if provs else "Todos"
+    rub_txt = ", ".join(rubs) if rubs else "Todos"
+    ws.merge_cells("A5:Q5")
+    ws["A5"] = f"AÑO: {anio} | SEM: {sem} | OP: {op} | PROVEEDOR: {prov_txt} | RUBRO: {rub_txt}"
+    ws["A5"].font = Font(name="Calibri", size=9, italic=True)
+    ws["A5"].alignment = Alignment(horizontal="left", vertical="center")
+
     headers = [
         ("AÑO", green_fill), ("SEM", green_fill), ("OP", green_fill), ("ORDEN", green_fill),
         ("PROVEEDOR", red_fill), ("RUBRO", red_fill), ("Insumo", red_fill), ("UM", red_fill),
@@ -888,29 +922,83 @@ def _generar_excel_reporte_presupuesto(filas: list[dict], anio: str, sem: str, o
     ]
     for i, (h, fill) in enumerate(headers, start=1):
         c = ws.cell(row=7, column=i, value=h)
-        c.font, c.fill, c.border = Font(name="Calibri", size=9, bold=True, color="FFFFFF"), fill, border
+        c.font = Font(name="Calibri", size=9, bold=True, color="FFFFFF")
+        c.fill = fill
+        c.alignment = Alignment(horizontal="center", vertical="center")
+        c.border = border
+
     fn_eerr = getattr(db, "obtener_eerr", None)
-    for idx, f in enumerate(filas, start=8):
-        rub = str(f.get("RUBRO") or "Insumos menores")
-        cant = _obtener_cant(f)
-        prec = float(f.get("PRECIO") or 0.0)
-        desc = float(f.get("DESCUENTO") or 0.0)
-        est = str(f.get("ESTADO PAGO") or ("Cancelado" if f.get("CANCELADO") else "Pendiente")).replace("🟢 ", "").replace("🔴 ", "")
-        eerr = str(f.get("EERR") or (fn_eerr(rub) if callable(fn_eerr) else "Costo de ventas - Materia prima"))
+    totales_por_rubro: dict[str, float] = {}
+    start_row = 8
+
+    for idx, f in enumerate(filas, start=start_row):
+        rub = _limpiar_txt_ui(f.get("RUBRO"), "Insumos menores")
+        cant = round(float(f.get("CANTIDAD") or 0.0), 2)
+        prec = round(float(f.get("PRECIO") or 0.0), 2)
+        desc = round(float(f.get("DESCUENTO") or 0.0), 2)
+        tot_num = round(max(0.0, (cant * prec) - desc), 2)
+        totales_por_rubro[rub] = round(totales_por_rubro.get(rub, 0.0) + tot_num, 2)
+
+        est_raw = _limpiar_txt_ui(f.get("ESTADO PAGO") or ("Cancelado" if f.get("CANCELADO") else "Pendiente"), "Pendiente")
+        est = est_raw.replace("🟢", "").replace("🔴", "").strip()
+        eerr = _limpiar_txt_ui(f.get("EERR") or (fn_eerr(rub) if callable(fn_eerr) else "Costo de ventas - Materia prima"), "Costo de ventas - Materia prima")
+
         vals = [
-            str(f.get("AÑO") or anio), str(f.get("SEM") or sem), str(f.get("OP") or op), _obtener_orden(f),
-            str(f.get("PROVEEDOR") or ""), rub, _obtener_insumo(f), _obtener_um(f), cant,
+            _limpiar_txt_ui(f.get("AÑO"), anio),
+            _limpiar_txt_ui(f.get("SEM"), sem),
+            _limpiar_txt_ui(f.get("OP"), op),
+            _limpiar_txt_ui(_obtener_orden(f)),
+            _limpiar_prov(f.get("PROVEEDOR")),
+            rub,
+            _limpiar_txt_ui(_obtener_insumo(f)),
+            _limpiar_txt_ui(_obtener_um(f), "und"),
+            cant,
             f'=IF(OR(LOWER(F{idx})="verduras",LOWER(F{idx})="frutas"),K{idx},ROUND(K{idx}/1.18,2))',
-            prec, desc, f"=ROUND((I{idx}*K{idx})-L{idx},2)", str(f.get("NÚMERO DE FACTURA") or ""),
-            est, str(f.get("MÉTODO PAGO") or ""), eerr,
+            prec,
+            desc,
+            f"=ROUND((I{idx}*K{idx})-L{idx},2)",
+            _limpiar_txt_ui(f.get("NÚMERO DE FACTURA")),
+            est,
+            _limpiar_txt_ui(f.get("MÉTODO PAGO")),
+            eerr,
         ]
         for c_i, val in enumerate(vals, start=1):
             cell = ws.cell(row=idx, column=c_i, value=val)
             cell.border = border
-            if c_i in (10, 11, 12, 13):
-                cell.number_format = '"S/ "#,##0.00'
+            cell.font = Font(name="Calibri", size=9)
+            if c_i in (9, 10, 11, 12, 13):
+                cell.number_format = '"S/ "#,##0.00' if c_i != 9 else "#,##0.00"
             if c_i == 13:
                 cell.fill = blue_fill
+                cell.font = Font(name="Calibri", size=9, bold=True)
+
+    last_row = max(start_row, start_row + len(filas) - 1)
+    ws.auto_filter.ref = f"A7:Q{last_row}"
+
+    res_start = last_row + 3
+    ws.cell(row=res_start, column=6, value="RUBRO").fill = red_fill
+    ws.cell(row=res_start, column=6).font = Font(name="Calibri", size=9, bold=True, color="FFFFFF")
+    ws.cell(row=res_start, column=6).border = border
+    ws.cell(row=res_start, column=7, value="TOTAL POR RUBRO").fill = green_fill
+    ws.cell(row=res_start, column=7).font = Font(name="Calibri", size=9, bold=True, color="FFFFFF")
+    ws.cell(row=res_start, column=7).border = border
+
+    r_ptr = res_start + 1
+    for rb, _mt in sorted(totales_por_rubro.items(), key=lambda x: -x[1]):
+        c_rb = ws.cell(row=r_ptr, column=6, value=rb)
+        c_rb.border = border
+        c_rb.font = Font(name="Calibri", size=9)
+        c_mt = ws.cell(row=r_ptr, column=7, value=f'=SUMIF($F${start_row}:$F${last_row},F{r_ptr},$M${start_row}:$M${last_row})')
+        c_mt.border = border
+        c_mt.fill = blue_fill
+        c_mt.font = Font(name="Calibri", size=9, bold=True)
+        c_mt.number_format = '"S/ "#,##0.00'
+        r_ptr += 1
+
+    anchos = [8, 7, 13, 14, 18, 16, 32, 10, 10, 14, 12, 12, 14, 18, 13, 16, 28]
+    for i, w in enumerate(anchos, start=1):
+        ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
+
     bio = io.BytesIO()
     wb.save(bio)
     return bio.getvalue()
@@ -921,19 +1009,45 @@ def _generar_pdf_reporte_presupuesto(filas: list[dict], anio: str, sem: str, op:
         from reportlab.lib import colors
         from reportlab.lib.pagesizes import A4, landscape
         from reportlab.lib.styles import getSampleStyleSheet
-        from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+        from reportlab.platypus import Image as RLImage, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
     except Exception:
         return None
     bio = io.BytesIO()
-    doc = SimpleDocTemplate(bio, pagesize=landscape(A4), leftMargin=18, rightMargin=18, topMargin=18, bottomMargin=18)
+    doc = SimpleDocTemplate(bio, pagesize=landscape(A4), leftMargin=16, rightMargin=16, topMargin=16, bottomMargin=16)
     styles = getSampleStyleSheet()
-    elems = [Paragraph("<b>Reporte de presupuestos - FOSSO</b>", styles["Title"]), Spacer(1, 8)]
-    data = [["ORDEN", "PROVEEDOR", "RUBRO", "INSUMO", "UM", "CANT", "PRECIO", "TOTAL", "FACTURA", "ESTADO"]] + [
-        [_obtener_orden(f), str(f.get("PROVEEDOR") or ""), str(f.get("RUBRO") or ""), _obtener_insumo(f)[:26], _obtener_um(f), f"{_obtener_cant(f):.2f}", f"{float(f.get('PRECIO') or 0.0):.2f}", f"{float(f.get('TOTAL') or 0.0):.2f}", str(f.get("NÚMERO DE FACTURA") or ""), str(f.get("ESTADO PAGO") or "Pendiente").replace("🟢 ", "").replace("🔴 ", "")]
+    elems = []
+    if LOGO_PATH and os.path.exists(LOGO_PATH):
+        try:
+            elems.append(RLImage(LOGO_PATH, width=110, height=34))
+            elems.append(Spacer(1, 4))
+        except Exception:
+            pass
+    elems.append(Paragraph("<b>Reporte de presupuestos - FOSSO</b>", styles["Title"]))
+    elems.append(Paragraph(f"<b>AÑO:</b> {anio} | <b>SEM:</b> {sem} | <b>OP:</b> {op}", styles["Normal"]))
+    elems.append(Spacer(1, 8))
+    data = [["ORDEN", "PROVEEDOR", "RUBRO", "INSUMO", "UM", "CANT", "PRECIO", "DESC", "TOTAL", "FACTURA", "ESTADO"]] + [
+        [
+            _limpiar_txt_ui(_obtener_orden(f)),
+            _limpiar_prov(f.get("PROVEEDOR")),
+            _limpiar_txt_ui(f.get("RUBRO")),
+            _limpiar_txt_ui(_obtener_insumo(f))[:30],
+            _limpiar_txt_ui(_obtener_um(f), "und"),
+            f"{float(f.get('CANTIDAD') or 0.0):.2f}",
+            f"{float(f.get('PRECIO') or 0.0):.2f}",
+            f"{float(f.get('DESCUENTO') or 0.0):.2f}",
+            f"{float(f.get('TOTAL') or 0.0):.2f}",
+            _limpiar_txt_ui(f.get("NÚMERO DE FACTURA")),
+            _limpiar_txt_ui(f.get("ESTADO PAGO") or "Pendiente").replace("🟢", "").replace("🔴", "").strip(),
+        ]
         for f in filas
     ]
     t = Table(data, repeatRows=1)
-    t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1B6B3A")), ("TEXTCOLOR", (0, 0), (-1, 0), colors.white), ("FONTSIZE", (0, 0), (-1, -1), 7.2), ("GRID", (0, 0), (-1, -1), 0.25, colors.grey)]))
+    t.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1B6B3A")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTSIZE", (0, 0), (-1, -1), 7.2),
+        ("GRID", (0, 0), (-1, -1), 0.25, colors.grey),
+    ]))
     elems.append(t)
     doc.build(elems)
     return bio.getvalue()
@@ -1025,14 +1139,14 @@ with st.sidebar:
     with st.expander("Agregar rubro"):
         nuevo_rub = st.text_input("Nombre rubro", key="txt_nuevo_rub_global")
         if st.button("Guardar rubro", use_container_width=True):
-            limpio = nuevo_rub.strip()
+            limpio = _limpiar_txt_ui(nuevo_rub, "")
             if limpio and limpio not in st.session_state.rubros_extra:
                 st.session_state.rubros_extra.append(limpio)
                 st.toast(f"Rubro {limpio} agregado.", icon="🟢")
     with st.expander("Agregar Operacion"):
         nueva_op = st.text_input("Nombre operación (OP)", key="txt_nueva_op_global")
         if st.button("Guardar operación", use_container_width=True):
-            limpio = nueva_op.strip().upper()
+            limpio = _limpiar_txt_ui(nueva_op, "").upper()
             if limpio and limpio not in st.session_state.operaciones_extra:
                 st.session_state.operaciones_extra.append(limpio)
                 st.toast(f"Operación {limpio} agregado.", icon="🟢")
@@ -1186,10 +1300,9 @@ elif modulo == "Presupuestos":
                     return default
 
             def _norm_fila_pres(r: dict) -> dict:
-                prov_raw = r.get("PROVEEDOR")
-                prov_limpio = "" if str(prov_raw or "").strip().upper() in {"", "NONE", "NAN", "NULL", "SIN PROVEEDOR"} else _limpiar_prov(prov_raw)
-                ins = str(r.get("INSUMO") or "").strip().upper()
-                rub_actual = str(r.get("RUBRO") or "").strip()
+                prov_limpio = _limpiar_prov(r.get("PROVEEDOR"))
+                ins = _limpiar_txt_ui(r.get("INSUMO"), "").upper()
+                rub_actual = _limpiar_txt_ui(r.get("RUBRO"), "")
                 if not rub_actual or rub_actual.lower() == "insumos menores":
                     rub_actual = _clasificar_rubro_inteligente(ins, prov_limpio, rubros_opts)
                 cant = round(_num_seguro(r.get("CANTIDAD"), 0.0), 2)
@@ -1205,14 +1318,26 @@ elif modulo == "Presupuestos":
                 sin_igv = _calc_sin_igv(tot, rub_actual)
                 cancelado = _parse_cancelado(r.get("ESTADO PAGO") or r.get("ESTADO") or ("Cancelado" if r.get("CANCELADO") else "Pendiente"), fallback=bool(r.get("CANCELADO", False)))
                 return {
-                    "ORDEN": str(r.get("ORDEN") or "").strip().upper(), "AÑO": str(r.get("AÑO") or "2027").strip(),
-                    "OP": str(r.get("OP") or "ACP").strip().upper(), "SEM": _norm_sem(r.get("SEM")) or "0",
-                    "FECHA_PEDIDO": str(r.get("FECHA_PEDIDO") or fallback_fecha), "PROVEEDOR": prov_limpio,
-                    "RUBRO": rub_actual, "INSUMO": ins, "UNIDAD": str(r.get("UNIDAD") or "und").strip() or "und",
-                    "CANTIDAD": cant, "PRECIO": prec, "DESCUENTO": desc, "TOTAL": tot, "TOTAL_MANUAL": manual_total,
-                    "COSTO SIN IGV": sin_igv, "NÚMERO DE FACTURA": str(r.get("NÚMERO DE FACTURA") or "").strip().upper(),
-                    "CANCELADO": cancelado, "ESTADO PAGO": "🟢 Cancelado" if cancelado else "🔴 Pendiente",
-                    "MÉTODO PAGO": str(r.get("MÉTODO PAGO") or "").strip(), "OBSERVACIONES": str(r.get("OBSERVACIONES") or "").strip(),
+                    "ORDEN": _limpiar_txt_ui(r.get("ORDEN"), "").upper(),
+                    "AÑO": _limpiar_txt_ui(r.get("AÑO"), "2027"),
+                    "OP": _limpiar_txt_ui(r.get("OP"), "ACP").upper(),
+                    "SEM": _norm_sem(r.get("SEM")) or "0",
+                    "FECHA_PEDIDO": _limpiar_txt_ui(r.get("FECHA_PEDIDO"), fallback_fecha),
+                    "PROVEEDOR": prov_limpio,
+                    "RUBRO": rub_actual,
+                    "INSUMO": ins,
+                    "UNIDAD": _limpiar_txt_ui(r.get("UNIDAD"), "und"),
+                    "CANTIDAD": cant,
+                    "PRECIO": prec,
+                    "DESCUENTO": desc,
+                    "TOTAL": tot,
+                    "TOTAL_MANUAL": manual_total,
+                    "COSTO SIN IGV": sin_igv,
+                    "NÚMERO DE FACTURA": _limpiar_txt_ui(r.get("NÚMERO DE FACTURA"), "").upper(),
+                    "CANCELADO": cancelado,
+                    "ESTADO PAGO": "🟢 Cancelado" if cancelado else "🔴 Pendiente",
+                    "MÉTODO PAGO": _limpiar_txt_ui(r.get("MÉTODO PAGO"), ""),
+                    "OBSERVACIONES": _limpiar_txt_ui(r.get("OBSERVACIONES"), ""),
                 }
 
             filas_norm = [_norm_fila_pres(r) for r in filas_activas]
@@ -1459,6 +1584,34 @@ elif modulo == "Presupuestos":
                 st.session_state.pendiente_modulo = "Cerrar presupuestos"
                 st.rerun()
 
+            filas_ord_export = [f for f in filas_con_insumo if _limpiar_txt_ui(_obtener_insumo(f))]
+            obs_ord_export = " | ".join(sorted({_limpiar_txt_ui(f.get("OBSERVACIONES")) for f in filas_ord_export if _limpiar_txt_ui(f.get("OBSERVACIONES"))})) or "—"
+            op_exp = op_txt if op_txt != "—" else "ACP"
+            sem_exp = sems_act[0] if sems_act else "0"
+            fecha_exp = fechas_act[0] if fechas_act else fallback_fecha
+
+            eo1, eo2 = st.columns(2)
+            eo1.download_button(
+                "📥 Descargar Orden de pedido (Excel)",
+                data=_generar_excel_orden_pedido(filas_ord_export, op_exp, sem_exp, fecha_exp, observaciones=obs_ord_export),
+                file_name=f"Orden_Pedido_{op_exp}_Sem{sem_exp}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+                disabled=(not filas_ord_export),
+                key="btn_dl_ord_pres_xlsx",
+            )
+            pdf_ord_pres = _generar_pdf_orden_pedido(filas_ord_export, op_exp, sem_exp, fecha_exp, observaciones=obs_ord_export)
+            if pdf_ord_pres:
+                eo2.download_button(
+                    "📄 Descargar Orden de pedido (PDF)",
+                    data=pdf_ord_pres,
+                    file_name=f"Orden_Pedido_{op_exp}_Sem{sem_exp}.pdf",
+                    mime="application/pdf",
+                    use_container_width=True,
+                    disabled=(not filas_ord_export),
+                    key="btn_dl_ord_pres_pdf",
+                )
+
     with tab_guard:
         claves_g = sorted(k for k in st.session_state.presupuestos_guardados_bd.keys() if k != "ACTIVO")
         if not claves_g:
@@ -1492,23 +1645,23 @@ elif modulo == "Presupuestos":
             anio_def = partes_sel[0].strip() if len(partes_sel) > 0 else "2027"
             op_def = partes_sel[1].strip().upper() if len(partes_sel) > 1 else "ACP"
             sem_def = _norm_sem(partes_sel[2]) if len(partes_sel) > 2 else "0"
-            fecha_def = str((filas_grp[0] if filas_grp else {}).get("FECHA_PEDIDO") or date.today())
+            fecha_def = _limpiar_txt_ui((filas_grp[0] if filas_grp else {}).get("FECHA_PEDIDO"), str(date.today()))
 
             def _normalizar_y_calcular_guardado(records: list[dict]) -> list[dict]:
                 out = []
                 for r in records:
-                    ins = str(r.get("INSUMO") or "").strip().upper()
+                    ins = _limpiar_txt_ui(r.get("INSUMO"), "").upper()
                     cant = round(_parsear_num_pegado(r.get("CANTIDAD")), 2)
                     if not ins and cant <= 0:
                         continue
-                    rub = str(r.get("RUBRO") or "Insumos menores").strip()
+                    rub = _limpiar_txt_ui(r.get("RUBRO"), "Insumos menores")
                     prec = round(_parsear_num_pegado(r.get("PRECIO")), 2)
                     desc = round(_parsear_num_pegado(r.get("DESCUENTO")), 2)
                     tot_calc = round(max(0.0, (cant * prec) - desc), 2)
                     sin_igv = _calc_sin_igv(tot_calc, rub)
                     canc = _parse_cancelado(r.get("ESTADO PAGO"), fallback=False)
                     out.append({
-                        "ORDEN": str(r.get("ORDEN") or "").strip().upper(),
+                        "ORDEN": _limpiar_txt_ui(r.get("ORDEN"), "").upper(),
                         "AÑO": anio_def,
                         "OP": op_def,
                         "SEM": sem_def,
@@ -1516,17 +1669,17 @@ elif modulo == "Presupuestos":
                         "PROVEEDOR": _limpiar_prov(r.get("PROVEEDOR")),
                         "RUBRO": rub,
                         "INSUMO": ins,
-                        "UNIDAD": str(r.get("UNIDAD") or "und").strip() or "und",
+                        "UNIDAD": _limpiar_txt_ui(r.get("UNIDAD"), "und"),
                         "CANTIDAD": cant,
                         "PRECIO": prec,
                         "DESCUENTO": desc,
                         "TOTAL": tot_calc,
                         "COSTO SIN IGV": sin_igv,
-                        "NÚMERO DE FACTURA": str(r.get("NÚMERO DE FACTURA") or "").strip().upper(),
+                        "NÚMERO DE FACTURA": _limpiar_txt_ui(r.get("NÚMERO DE FACTURA"), "").upper(),
                         "CANCELADO": canc,
                         "ESTADO PAGO": "🟢 Cancelado" if canc else "🔴 Pendiente",
-                        "MÉTODO PAGO": str(r.get("MÉTODO PAGO") or "").strip(),
-                        "OBSERVACIONES": str(r.get("OBSERVACIONES") or "").strip(),
+                        "MÉTODO PAGO": _limpiar_txt_ui(r.get("MÉTODO PAGO"), ""),
+                        "OBSERVACIONES": _limpiar_txt_ui(r.get("OBSERVACIONES"), ""),
                     })
                 return out
 
@@ -1543,7 +1696,7 @@ elif modulo == "Presupuestos":
 
             filas_df = []
             for f in filas_grp:
-                rub = str(f.get("RUBRO") or "Insumos menores").strip()
+                rub = _limpiar_txt_ui(f.get("RUBRO"), "Insumos menores")
                 cant = round(float(f.get("CANTIDAD") or 0.0), 2)
                 prec = round(float(f.get("PRECIO") or 0.0), 2)
                 desc = round(float(f.get("DESCUENTO") or 0.0), 2)
@@ -1551,7 +1704,7 @@ elif modulo == "Presupuestos":
                 sin_igv = _calc_sin_igv(tot, rub)
                 canc = _parse_cancelado(f.get("ESTADO PAGO"), fallback=bool(f.get("CANCELADO", False)))
                 filas_df.append({
-                    "ORDEN": str(f.get("ORDEN") or "").strip().upper(),
+                    "ORDEN": _limpiar_txt_ui(f.get("ORDEN"), "").upper(),
                     "PROVEEDOR": _limpiar_prov(f.get("PROVEEDOR")),
                     "RUBRO": rub,
                     "INSUMO": _obtener_insumo(f),
@@ -1561,10 +1714,10 @@ elif modulo == "Presupuestos":
                     "DESCUENTO": desc,
                     "TOTAL": tot,
                     "COSTO SIN IGV": sin_igv,
-                    "NÚMERO DE FACTURA": str(f.get("NÚMERO DE FACTURA") or "").strip().upper(),
+                    "NÚMERO DE FACTURA": _limpiar_txt_ui(f.get("NÚMERO DE FACTURA"), "").upper(),
                     "ESTADO PAGO": "🟢 Cancelado" if canc else "🔴 Pendiente",
-                    "MÉTODO PAGO": str(f.get("MÉTODO PAGO") or "").strip(),
-                    "OBSERVACIONES": str(f.get("OBSERVACIONES") or "").strip(),
+                    "MÉTODO PAGO": _limpiar_txt_ui(f.get("MÉTODO PAGO"), ""),
+                    "OBSERVACIONES": _limpiar_txt_ui(f.get("OBSERVACIONES"), ""),
                 })
 
             df_edit_g = st.data_editor(
@@ -1588,7 +1741,6 @@ elif modulo == "Presupuestos":
                 key=f"editor_guard_{sel_g}_{nonce_g}",
             )
 
-            # Si pulsa "Subir" en Rellenar precios: conserva las filas recién editadas/agregadas en df_edit_g
             if btn_subir_precios:
                 filas_base = _normalizar_y_calcular_guardado(df_edit_g.to_dict("records"))
                 filas_upd, res_p = _aplicar_pegado_precios_a_filas(txt_pegado_precios, filas_base, rubros_opts)
@@ -1637,6 +1789,29 @@ elif modulo == "Presupuestos":
                 st.session_state.modulo_activo = "Cerrar presupuestos"
                 st.session_state.pendiente_modulo = "Cerrar presupuestos"
                 st.rerun()
+
+            filas_exp_guard = _normalizar_y_calcular_guardado(df_edit_g.to_dict("records"))
+            eg1, eg2 = st.columns(2)
+            eg1.download_button(
+                "📥 Descargar presupuesto (Excel)",
+                data=_generar_excel_reporte_presupuesto(filas_exp_guard, anio_def, sem_def, op_def),
+                file_name=f"Presupuesto_{op_def}_Sem{sem_def}_{anio_def}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+                disabled=(not filas_exp_guard),
+                key=f"btn_dl_guard_xlsx_{sel_g}",
+            )
+            pdf_guard = _generar_pdf_reporte_presupuesto(filas_exp_guard, anio_def, sem_def, op_def)
+            if pdf_guard:
+                eg2.download_button(
+                    "📄 Descargar presupuesto (PDF)",
+                    data=pdf_guard,
+                    file_name=f"Presupuesto_{op_def}_Sem{sem_def}_{anio_def}.pdf",
+                    mime="application/pdf",
+                    use_container_width=True,
+                    disabled=(not filas_exp_guard),
+                    key=f"btn_dl_guard_pdf_{sel_g}",
+                )
 
 # 3. CUENTAS POR PAGAR
 elif modulo == "Cuentas por pagar":
