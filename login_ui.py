@@ -1,5 +1,4 @@
 import base64
-import html
 import os
 import time
 import streamlit as st
@@ -16,7 +15,28 @@ def _logo_data_uri(path: str | None) -> str:
     return f"data:{mime};base64,{b64}"
 
 
-def _ocultar_chrome_streamlit() -> None:
+def _cargar_fuente_spartan() -> None:
+    components.html(
+        """
+        <script>
+        (function() {
+            const doc = window.parent.document;
+            if (!doc.getElementById("fosso-spartan-font")) {
+                const link = doc.createElement("link");
+                link.id = "fosso-spartan-font";
+                link.rel = "stylesheet";
+                link.href = "https://fonts.googleapis.com/css2?family=League+Spartan:wght@600;700;800&display=swap";
+                doc.head.appendChild(link);
+            }
+        })();
+        </script>
+        """,
+        height=0,
+        width=0,
+    )
+
+
+def _inyectar_css_auth() -> None:
     st.markdown(
         """
         <style>
@@ -25,7 +45,6 @@ def _ocultar_chrome_streamlit() -> None:
         .stApp,
         section.main {
             background-color: #005B29 !important;
-            overflow: hidden !important;
         }
         [data-testid="stHeader"],
         [data-testid="stSidebar"],
@@ -35,19 +54,125 @@ def _ocultar_chrome_streamlit() -> None:
             display: none !important;
         }
         .block-container {
-            padding: 0 !important;
-            margin: 0 !important;
-            max-width: 100% !important;
-            height: 100vh !important;
+            max-width: 760px !important;
+            padding-top: 3.5rem !important;
+            padding-bottom: 3.5rem !important;
+            margin: 0 auto !important;
         }
-        div[data-testid="stIFrame"],
-        div[data-testid="stIFrame"] > iframe,
-        iframe {
+        div[data-testid="stIFrame"]:has(iframe[height="0"]) {
+            display: none !important;
+            height: 0 !important;
+        }
+
+        /* Tarjeta blanca principal */
+        div[data-testid="stVerticalBlockBorderWrapper"] {
+            background-color: #FFFFFF !important;
             border: none !important;
-            width: 100vw !important;
-            height: 100vh !important;
-            min-height: 100vh !important;
-            display: block !important;
+            border-radius: 68px !important;
+            padding: 46px 64px 54px 64px !important;
+            box-shadow: 0 28px 56px rgba(0, 0, 0, 0.48) !important;
+        }
+
+        .fosso-logo-center {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            margin-bottom: 10px;
+        }
+        .fosso-logo-center img {
+            width: 360px;
+            max-width: 100%;
+            height: auto;
+            object-fit: contain;
+        }
+        .fosso-erp-heading {
+            font-family: 'League Spartan', sans-serif !important;
+            color: #005B29 !important;
+            font-size: 42px !important;
+            font-weight: 800 !important;
+            text-align: center !important;
+            letter-spacing: -0.6px !important;
+            line-height: 1.12 !important;
+            margin: 8px 0 28px 0 !important;
+        }
+        .fosso-input-label {
+            font-family: 'League Spartan', sans-serif !important;
+            color: #005B29 !important;
+            font-size: 16px !important;
+            font-weight: 700 !important;
+            margin: 12px 0 6px 4px !important;
+        }
+
+        /* Inputs en cápsula */
+        div[data-testid="stTextInput"] > div > div {
+            border: 1.5px solid #222222 !important;
+            border-radius: 999px !important;
+            background-color: #FFFFFF !important;
+            overflow: hidden !important;
+        }
+        div[data-testid="stTextInput"] input {
+            background-color: #FFFFFF !important;
+            color: #111111 !important;
+            height: 46px !important;
+            padding: 0 18px !important;
+            font-size: 16px !important;
+        }
+
+        /* Enlace rojo CAMBIAR CONTRASEÑA */
+        div[data-testid="stButton"] > button[kind="secondary"] {
+            background: transparent !important;
+            border: none !important;
+            box-shadow: none !important;
+            color: #B83A43 !important;
+            font-family: 'League Spartan', sans-serif !important;
+            font-size: 12px !important;
+            font-weight: 700 !important;
+            letter-spacing: 0.4px !important;
+            padding: 2px 0 14px 4px !important;
+            min-height: 0 !important;
+            height: auto !important;
+        }
+        div[data-testid="stButton"] > button[kind="secondary"]:hover {
+            text-decoration: underline !important;
+            background: transparent !important;
+        }
+
+        /* Botón rojo principal */
+        div[data-testid="stButton"] > button[kind="primary"] {
+            background-color: #C93B4B !important;
+            color: #FFFFFF !important;
+            border: none !important;
+            border-radius: 999px !important;
+            height: 56px !important;
+            margin-top: 10px !important;
+            font-family: 'League Spartan', sans-serif !important;
+            font-size: 18px !important;
+            font-weight: 700 !important;
+            letter-spacing: 0.5px !important;
+        }
+        div[data-testid="stButton"] > button[kind="primary"]:hover {
+            background-color: #A92E3C !important;
+        }
+
+        .fosso-welcome-heading {
+            font-family: 'League Spartan', sans-serif !important;
+            color: #005B29 !important;
+            font-size: 30px !important;
+            font-weight: 800 !important;
+            text-align: center !important;
+            margin: 14px 0 18px 0 !important;
+        }
+        .fosso-spinner {
+            width: 34px;
+            height: 34px;
+            margin: 0 auto;
+            border: 4px solid #E2E8F0;
+            border-top: 4px solid #475569;
+            border-radius: 50%;
+            animation: fosso-spin 0.85s linear infinite;
+        }
+        @keyframes fosso-spin {
+            to { transform: rotate(360deg); }
         }
         </style>
         """,
@@ -56,294 +181,81 @@ def _ocultar_chrome_streamlit() -> None:
 
 
 def render_auth_screen(logo_path: str | None, auth_mod, db_mod) -> None:
-    _ocultar_chrome_streamlit()
+    _cargar_fuente_spartan()
+    _inyectar_css_auth()
 
-    params = st.query_params
-    accion = str(params.get("auth_action") or "").strip()
-    vista = str(params.get("auth_view") or st.session_state.get("auth_vista") or "login").strip()
-
-    if accion == "login":
-        dni_in = str(params.get("dni") or "").strip()
-        pass_in = str(params.get("pwd") or "")
-        st.query_params.clear()
-        ok, msg, usr = auth_mod.verificar_credenciales(dni_in, pass_in, db_module=db_mod)
-        if ok and usr:
-            st.session_state.usuario_autenticado = usr
-            st.session_state.auth_vista = "bienvenida"
-            st.session_state["auth_error"] = ""
-            st.rerun()
-        else:
-            st.session_state["auth_error"] = msg or "Credenciales inválidas."
-            st.session_state.auth_vista = "login"
-            st.rerun()
-
-    elif accion == "change_pwd":
-        dni_chg = str(params.get("dni") or "").strip()
-        pass_act = str(params.get("pwd_old") or "")
-        pass_new = str(params.get("pwd_new") or "")
-        st.query_params.clear()
-        ok_chg, msg_chg = auth_mod.cambiar_password_usuario(dni_chg, pass_act, pass_new, db_module=db_mod)
-        if ok_chg:
-            st.session_state["auth_ok"] = msg_chg or "Contraseña actualizada."
-            st.session_state["auth_error"] = ""
-            st.session_state.auth_vista = "login"
-        else:
-            st.session_state["auth_error"] = msg_chg or "No se pudo cambiar la contraseña."
-            st.session_state.auth_vista = "cambiar_pass"
-        st.rerun()
-
+    vista = st.session_state.get("auth_vista", "login")
     logo_uri = _logo_data_uri(logo_path)
-    logo_img = (
-        f'<img src="{logo_uri}" class="logo-img" alt="FOSSO"/>'
+    logo_html = (
+        f'<img src="{logo_uri}" alt="FOSSO"/>'
         if logo_uri
-        else '<div class="logo-fallback">FOSSO</div>'
+        else '<div class="fosso-erp-heading">FOSSO</div>'
     )
 
-    err_msg = html.escape(str(st.session_state.get("auth_error") or ""))
-    ok_msg = html.escape(str(st.session_state.get("auth_ok") or ""))
-    st.session_state["auth_error"] = ""
-    st.session_state["auth_ok"] = ""
+    _, col_card, _ = st.columns([0.12, 1.0, 0.12])
+    with col_card:
+        with st.container(border=True):
+            st.markdown(f'<div class="fosso-logo-center">{logo_html}</div>', unsafe_allow_html=True)
 
-    if vista == "bienvenida":
-        usr = st.session_state.get("usuario_autenticado") or {}
-        nombre = html.escape(str(usr.get("nombre_saludo") or "ANTONIO GIOVANNI GUANILO GONZALES"))
-        body_html = f"""
-            <div class="logo-wrap">{logo_img}</div>
-            <div class="welcome-title">Bienvenid@: {nombre}</div>
-            <div class="spinner"></div>
-        """
-    elif vista == "cambiar_pass":
-        body_html = f"""
-            <div class="logo-wrap">{logo_img}</div>
-            <div class="title-erp">Enterprise Resource Planning</div>
-            <form id="fossoForm" class="form-box" onsubmit="return enviarCambio(event);">
-                <label class="lbl" for="dni">DNI:</label>
-                <input id="dni" class="inp" type="text" required autocomplete="username" />
+            if vista == "bienvenida":
+                usr = st.session_state.get("usuario_autenticado") or {}
+                nombre = usr.get("nombre_saludo") or "ANTONIO GIOVANNI GUANILO GONZALES"
+                st.markdown(
+                    f'<div class="fosso-welcome-heading">Bienvenid@: {nombre}</div>'
+                    '<div class="fosso-spinner"></div>',
+                    unsafe_allow_html=True,
+                )
+                time.sleep(1.2)
+                st.session_state.entro_erp = True
+                st.session_state.auth_vista = "login"
+                st.rerun()
 
-                <label class="lbl" for="pwdOld">Contraseña:</label>
-                <input id="pwdOld" class="inp" type="password" required autocomplete="current-password" />
+            elif vista == "cambiar_pass":
+                st.markdown('<div class="fosso-erp-heading">Enterprise Resource Planning</div>', unsafe_allow_html=True)
 
-                <label class="lbl" for="pwdNew">Ingresa la nueva contraseña:</label>
-                <input id="pwdNew" class="inp" type="password" required autocomplete="new-password" />
+                st.markdown('<div class="fosso-input-label">DNI:</div>', unsafe_allow_html=True)
+                dni_chg = st.text_input("DNI cambio", label_visibility="collapsed", key="chg_dni_native")
 
-                <button type="button" class="link-btn" onclick="irVista('login')">VOLVER A INICIAR SESIÓN</button>
-                {f'<div class="msg-err">{err_msg}</div>' if err_msg else ''}
-                <button type="submit" class="submit-btn">GUARDAR CAMBIOS</button>
-            </form>
-        """
-    else:
-        body_html = f"""
-            <div class="logo-wrap">{logo_img}</div>
-            <div class="title-erp">Enterprise Resource Planning</div>
-            <form id="fossoForm" class="form-box" onsubmit="return enviarLogin(event);">
-                <label class="lbl" for="dni">DNI:</label>
-                <input id="dni" class="inp" type="text" required autocomplete="username" />
+                st.markdown('<div class="fosso-input-label">Contraseña:</div>', unsafe_allow_html=True)
+                pass_act = st.text_input("Contraseña actual", type="password", label_visibility="collapsed", key="chg_act_native")
 
-                <label class="lbl" for="pwd">CONTRASEÑA:</label>
-                <input id="pwd" class="inp" type="password" required autocomplete="current-password" />
+                st.markdown('<div class="fosso-input-label">Ingresa la nueva contraseña:</div>', unsafe_allow_html=True)
+                pass_new = st.text_input("Nueva contraseña", type="password", label_visibility="collapsed", key="chg_new_native")
 
-                <button type="button" class="link-btn" onclick="irVista('cambiar_pass')">CAMBIAR CONTRASEÑA</button>
-                {f'<div class="msg-ok">{ok_msg}</div>' if ok_msg else ''}
-                {f'<div class="msg-err">{err_msg}</div>' if err_msg else ''}
-                <button type="submit" class="submit-btn">INGRESA AL ERP</button>
-            </form>
-        """
+                if st.button("VOLVER A INICIAR SESIÓN", type="secondary", key="btn_volver_login_native"):
+                    st.session_state.auth_vista = "login"
+                    st.rerun()
 
-    html_doc = f"""
-    <!DOCTYPE html>
-    <html>
-    <head>
-      <meta charset="utf-8" />
-      <link rel="preconnect" href="https://fonts.googleapis.com" />
-      <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-      <link href="https://fonts.googleapis.com/css2?family=League+Spartan:wght@600;700;800&display=swap" rel="stylesheet" />
-      <style>
-        * {{ box-sizing: border-box; }}
-        html, body {{
-          margin: 0;
-          padding: 0;
-          width: 100%;
-          min-height: 100vh;
-          background: #005B29;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          font-family: 'League Spartan', sans-serif;
-        }}
-        .card {{
-          width: 720px;
-          max-width: calc(100vw - 48px);
-          background: #FFFFFF;
-          border-radius: 76px;
-          padding: 54px 72px 62px 72px;
-          box-shadow: 0 28px 56px rgba(0, 0, 0, 0.5);
-          transform: translateY(0);
-        }}
-        .logo-wrap {{
-          display: flex;
-          justify-content: center;
-          align-items: center;
-          margin-bottom: 12px;
-        }}
-        .logo-img {{
-          width: 410px;
-          max-width: 100%;
-          height: auto;
-          object-fit: contain;
-          display: block;
-        }}
-        .logo-fallback {{
-          font-size: 48px;
-          font-weight: 800;
-          color: #005B29;
-        }}
-        .title-erp {{
-          text-align: center;
-          color: #005B29;
-          font-size: 48px;
-          font-weight: 800;
-          letter-spacing: -0.8px;
-          line-height: 1.1;
-          white-space: nowrap;
-          margin: 12px 0 38px 0;
-        }}
-        .form-box {{
-          width: 470px;
-          max-width: 100%;
-          margin: 0 auto;
-        }}
-        .lbl {{
-          display: block;
-          color: #005B29;
-          font-size: 17px;
-          font-weight: 700;
-          margin: 16px 0 7px 4px;
-        }}
-        .inp {{
-          width: 100%;
-          height: 52px;
-          border: 1.5px solid #222222;
-          border-radius: 999px;
-          padding: 0 20px;
-          font-size: 17px;
-          color: #111111;
-          background: #FFFFFF;
-          outline: none;
-        }}
-        .link-btn {{
-          background: none;
-          border: none;
-          padding: 7px 0 0 4px;
-          margin: 4px 0 22px 0;
-          color: #B83A43;
-          font-family: 'League Spartan', sans-serif;
-          font-size: 12.5px;
-          font-weight: 700;
-          letter-spacing: 0.5px;
-          text-transform: uppercase;
-          cursor: pointer;
-          display: block;
-        }}
-        .link-btn:hover {{ text-decoration: underline; }}
-        .submit-btn {{
-          width: 100%;
-          height: 62px;
-          border: none;
-          border-radius: 999px;
-          background: #C93B4B;
-          color: #FFFFFF;
-          font-family: 'League Spartan', sans-serif;
-          font-size: 20px;
-          font-weight: 700;
-          letter-spacing: 0.5px;
-          cursor: pointer;
-        }}
-        .submit-btn:hover {{ background: #A92E3C; }}
-        .msg-err {{
-          color: #B83A43;
-          font-size: 14px;
-          font-weight: 700;
-          margin-bottom: 12px;
-          text-align: center;
-        }}
-        .msg-ok {{
-          color: #005B29;
-          font-size: 14px;
-          font-weight: 700;
-          margin-bottom: 12px;
-          text-align: center;
-        }}
-        .welcome-title {{
-          text-align: center;
-          color: #005B29;
-          font-size: 32px;
-          font-weight: 800;
-          margin: 18px 0 20px 0;
-        }}
-        .spinner {{
-          width: 38px;
-          height: 38px;
-          margin: 0 auto;
-          border: 4px solid #E2E8F0;
-          border-top: 4px solid #475569;
-          border-radius: 50%;
-          animation: spin 0.85s linear infinite;
-        }}
-        @keyframes spin {{
-          to {{ transform: rotate(360deg); }}
-        }}
-        @media (max-width: 760px) {{
-          .card {{
-            padding: 40px 28px 46px 28px;
-            border-radius: 48px;
-          }}
-          .title-erp {{
-            font-size: 30px;
-            white-space: normal;
-          }}
-        }}
-      </style>
-    </head>
-    <body>
-      <div class="card">{body_html}</div>
-      <script>
-        function navigateParent(urlObj) {{
-          window.top.location.href = urlObj.toString();
-        }}
-        function irVista(vista) {{
-          const u = new URL(window.top.location.href);
-          u.searchParams.set("auth_view", vista);
-          navigateParent(u);
-        }}
-        function enviarLogin(e) {{
-          e.preventDefault();
-          const u = new URL(window.top.location.href);
-          u.searchParams.set("auth_action", "login");
-          u.searchParams.set("dni", document.getElementById("dni").value.trim());
-          u.searchParams.set("pwd", document.getElementById("pwd").value);
-          navigateParent(u);
-          return false;
-        }}
-        function enviarCambio(e) {{
-          e.preventDefault();
-          const u = new URL(window.top.location.href);
-          u.searchParams.set("auth_action", "change_pwd");
-          u.searchParams.set("dni", document.getElementById("dni").value.trim());
-          u.searchParams.set("pwd_old", document.getElementById("pwdOld").value);
-          u.searchParams.set("pwd_new", document.getElementById("pwdNew").value);
-          navigateParent(u);
-          return false;
-        }}
-      </script>
-    </body>
-    </html>
-    """
+                if st.button("GUARDAR CAMBIOS", type="primary", use_container_width=True, key="btn_guardar_pass_native"):
+                    ok_chg, msg_chg = auth_mod.cambiar_password_usuario(dni_chg, pass_act, pass_new, db_module=db_mod)
+                    if ok_chg:
+                        st.session_state["auth_ok_msg"] = msg_chg
+                        st.session_state.auth_vista = "login"
+                        st.rerun()
+                    else:
+                        st.error(msg_chg)
 
-    components.html(html_doc, height=960, scrolling=False)
+            else:
+                st.markdown('<div class="fosso-erp-heading">Enterprise Resource Planning</div>', unsafe_allow_html=True)
 
-    if vista == "bienvenida":
-        time.sleep(1.2)
-        st.session_state.entro_erp = True
-        st.session_state.auth_vista = "login"
-        st.query_params.clear()
-        st.rerun()
+                if st.session_state.get("auth_ok_msg"):
+                    st.success(st.session_state.pop("auth_ok_msg"))
+
+                st.markdown('<div class="fosso-input-label">DNI:</div>', unsafe_allow_html=True)
+                dni_in = st.text_input("DNI", label_visibility="collapsed", key="login_dni_native")
+
+                st.markdown('<div class="fosso-input-label">CONTRASEÑA:</div>', unsafe_allow_html=True)
+                pass_in = st.text_input("CONTRASEÑA", type="password", label_visibility="collapsed", key="login_pass_native")
+
+                if st.button("CAMBIAR CONTRASEÑA", type="secondary", key="btn_ir_cambiar_pass_native"):
+                    st.session_state.auth_vista = "cambiar_pass"
+                    st.rerun()
+
+                if st.button("INGRESA AL ERP", type="primary", use_container_width=True, key="btn_ingresar_erp_native"):
+                    ok, msg, usr = auth_mod.verificar_credenciales(dni_in, pass_in, db_module=db_mod)
+                    if ok and usr:
+                        st.session_state.usuario_autenticado = usr
+                        st.session_state.auth_vista = "bienvenida"
+                        st.rerun()
+                    else:
+                        st.error(msg)
