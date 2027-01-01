@@ -98,6 +98,10 @@ st.session_state.setdefault("borrador_orden_items", [])
 st.session_state.setdefault("ordenes_en_curso", {})
 st.session_state.setdefault("presupuestos_guardados_bd", {})
 st.session_state.setdefault("ordenes_con_adjuntos", [])
+st.session_state.setdefault("adjuntos_por_orden", {})
+st.session_state.setdefault("_adj_up_nonce", 0)
+st.session_state.setdefault("_adj_last_ord", "")
+st.session_state.setdefault("_adj_bd_checked_sig", "")
 st.session_state.setdefault("_cxp_force_reload", True)
 st.session_state.setdefault("_cxp_editor_nonce", 0)
 st.session_state.setdefault("_ord_editor_nonce", 0)
@@ -128,6 +132,7 @@ def _limpiar_cache_bd():
     _cached_cuentas.clear()
     _cached_proveedores_bd.clear()
     st.session_state["_cxp_force_reload"] = True
+    st.session_state["_adj_bd_checked_sig"] = ""
 
 
 def _limpiar_prov(val) -> str:
@@ -1166,6 +1171,7 @@ if modulo == "Orden de pedido":
             st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_sinc
             st.session_state["_pres_fecha_ref"] = str(fecha_ord)
             st.session_state["_pres_grid_nonce"] += 1
+            st.session_state["_adj_bd_checked_sig"] = ""
             st.session_state.borrador_orden_items = []
             st.session_state["_ord_editor_nonce"] += 1
             st.session_state.modulo_activo = "Presupuestos"
@@ -1298,19 +1304,28 @@ elif modulo == "Presupuestos":
             else:
                 st.success("Todas las órdenes tienen precio unitario asignado.")
 
+            ords_norm_sorted = tuple(sorted({f["ORDEN"] for f in filas_norm if f.get("ORDEN")}))
+            sig_adj = "|".join(ords_norm_sorted)
             adjuntos_set = {
                 str(x).strip().upper()
                 for x in (st.session_state.get("ordenes_con_adjuntos") or [])
                 if str(x).strip()
             }
-            fn_list_ev = getattr(db, "listar_evidencias_orden_bd", None)
-            if callable(fn_list_ev):
-                for cod_o in sorted({f["ORDEN"] for f in filas_norm if f.get("ORDEN")}):
-                    try:
-                        if fn_list_ev(cod_o):
-                            adjuntos_set.add(cod_o)
-                    except Exception:
-                        pass
+            for k_ord, v_list in (st.session_state.get("adjuntos_por_orden") or {}).items():
+                if v_list:
+                    adjuntos_set.add(str(k_ord).strip().upper())
+
+            if st.session_state.get("_adj_bd_checked_sig") != sig_adj:
+                fn_list_ev = getattr(db, "listar_evidencias_orden_bd", None)
+                if callable(fn_list_ev):
+                    for cod_o in ords_norm_sorted:
+                        try:
+                            if fn_list_ev(cod_o):
+                                adjuntos_set.add(cod_o)
+                        except Exception:
+                            pass
+                st.session_state["ordenes_con_adjuntos"] = sorted(adjuntos_set)
+                st.session_state["_adj_bd_checked_sig"] = sig_adj
 
             grid_key = f"fosso_grid_pres_activo_{st.session_state.get('_pres_grid_nonce', 0)}"
             if _fosso_grid is not None:
@@ -1324,7 +1339,28 @@ elif modulo == "Presupuestos":
                     render_id=st.session_state.get("_pres_grid_nonce", 0),
                     key=grid_key,
                 )
-                if isinstance(res_grid, list):
+                if isinstance(res_grid, dict) and res_grid.get("__action") == "clear_attachments":
+                    ord_clr = str(res_grid.get("orden") or "").strip().upper()
+                    if ord_clr:
+                        st.session_state["ordenes_con_adjuntos"] = [
+                            x for x in (st.session_state.get("ordenes_con_adjuntos") or [])
+                            if str(x).strip().upper() != ord_clr
+                        ]
+                        adj_map = dict(st.session_state.get("adjuntos_por_orden") or {})
+                        adj_map.pop(ord_clr, None)
+                        st.session_state["adjuntos_por_orden"] = adj_map
+                        fn_del_ev = getattr(db, "eliminar_evidencias_orden_bd", None)
+                        if callable(fn_del_ev):
+                            try:
+                                fn_del_ev(ord_clr)
+                            except Exception:
+                                pass
+                        st.session_state["_adj_up_nonce"] = st.session_state.get("_adj_up_nonce", 0) + 1
+                        st.session_state["_pres_grid_nonce"] = st.session_state.get("_pres_grid_nonce", 0) + 1
+                        st.toast(f"Adjuntos eliminados de {ord_clr}.", icon="🗑️")
+                        st.rerun()
+                    filas_recalc = filas_norm
+                elif isinstance(res_grid, list):
                     if len(res_grid) == 0 and len(filas_norm) > 0:
                         st.session_state.presupuestos_guardados_bd["ACTIVO"] = []
                         filas_recalc = []
@@ -1376,17 +1412,60 @@ elif modulo == "Presupuestos":
             )
             st.markdown(f"<div style='display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 12px 0;'>{chips_rubro}</div>", unsafe_allow_html=True)
 
-            st.markdown("### ADJUNTAR COMPROBANTES")
             ordenes_disp = sorted({f["ORDEN"] for f in filas_recalc if f.get("ORDEN")})
-            if ordenes_disp:
+
+            @st.fragment
+            def _render_adjuntar_comprobantes(ord_opts: list[str]):
+                st.markdown("### ADJUNTAR COMPROBANTES")
+                if not ord_opts:
+                    return
+
+                filas_curr = list(st.session_state.presupuestos_guardados_bd.get("ACTIVO") or [])
+
+                def _on_change_ord_adj():
+                    nueva_ord = str(st.session_state.get("sel_ord_adj_pres") or "").strip().upper()
+                    fac_actual = next(
+                        (str(f.get("NÚMERO DE FACTURA") or "").strip().upper() for f in filas_curr if str(f.get("ORDEN") or "").strip().upper() == nueva_ord),
+                        "",
+                    )
+                    st.session_state["txt_facs_extra_pres"] = fac_actual
+                    st.session_state["_adj_last_ord"] = nueva_ord
+
+                if st.session_state.get("_adj_last_ord") not in ord_opts:
+                    st.session_state["_adj_last_ord"] = ord_opts[0]
+                    fac_init = next(
+                        (str(f.get("NÚMERO DE FACTURA") or "").strip().upper() for f in filas_curr if str(f.get("ORDEN") or "").strip().upper() == ord_opts[0]),
+                        "",
+                    )
+                    st.session_state.setdefault("txt_facs_extra_pres", fac_init)
+
                 ad1, ad2, ad3 = st.columns([1.4, 2.6, 1.8], vertical_alignment="bottom")
-                ord_adj = ad1.selectbox("Orden", ordenes_disp, key="sel_ord_adj_pres")
-                facs_extra = ad2.text_input("Asignar Facturas", key="txt_facs_extra_pres", placeholder="Ej: F001-120, F001-121")
-                arch_adj = ad3.file_uploader("Adjuntar archivo", type=["pdf", "png", "jpg", "jpeg", "xlsx"], key="up_adj_pres")
+                ord_adj = ad1.selectbox(
+                    "Orden",
+                    ord_opts,
+                    key="sel_ord_adj_pres",
+                    on_change=_on_change_ord_adj,
+                )
+                facs_extra = ad2.text_input(
+                    "Asignar Facturas",
+                    key="txt_facs_extra_pres",
+                    placeholder="Ej: F001-120, F001-121",
+                )
+                up_key = f"up_adj_pres_{ord_adj}_{st.session_state.get('_adj_up_nonce', 0)}"
+                arch_adj = ad3.file_uploader(
+                    "Adjuntar archivo",
+                    type=["pdf", "png", "jpg", "jpeg", "xlsx"],
+                    key=up_key,
+                )
+
+                ord_clean = str(ord_adj).strip().upper()
+                adj_guardados = (st.session_state.get("adjuntos_por_orden") or {}).get(ord_clean) or []
+                if adj_guardados:
+                    st.caption(f"📁 Archivos en {ord_clean}: " + ", ".join(a.get("name", "") for a in adj_guardados))
 
                 g_col, _ = st.columns([1.4, 4.4])
-                if g_col.button("Guardar cambios", type="primary", use_container_width=True):
-                    prov_ord = next((f["PROVEEDOR"] for f in filas_recalc if f["ORDEN"] == ord_adj), "")
+                if g_col.button("Guardar cambios", type="primary", use_container_width=True, key="btn_guardar_adj_pres"):
+                    prov_ord = next((f.get("PROVEEDOR", "") for f in filas_curr if str(f.get("ORDEN") or "").strip().upper() == ord_clean), "")
                     fn_sync_fac = getattr(db, "sincronizar_factura_bidireccional", None)
                     fn_ev = getattr(db, "guardar_evidencia_orden_bd", None)
 
@@ -1400,30 +1479,46 @@ elif modulo == "Presupuestos":
                         todas_f = list(facs_limpias)
                         if callable(fn_sync_fac):
                             try:
-                                res_f = fn_sync_fac(ord_adj, prov_ord, ", ".join(facs_limpias), origen="PRESUPUESTOS")
+                                res_f = fn_sync_fac(ord_clean, prov_ord, ", ".join(facs_limpias), origen="PRESUPUESTOS")
                                 if isinstance(res_f, (list, tuple)) and res_f:
                                     todas_f = [str(x).strip().upper() for x in res_f if str(x).strip()]
                             except Exception:
                                 pass
                         texto_fac = ", ".join(dict.fromkeys(todas_f))
-                        for f in filas_recalc:
-                            if str(f.get("ORDEN") or "").strip().upper() == str(ord_adj).strip().upper():
+                        for f in filas_curr:
+                            if str(f.get("ORDEN") or "").strip().upper() == ord_clean:
                                 f["NÚMERO DE FACTURA"] = texto_fac
 
                     if arch_adj is not None:
-                        ord_clean = str(ord_adj).strip().upper()
+                        adj_map = dict(st.session_state.get("adjuntos_por_orden") or {})
+                        lista_ord = list(adj_map.get(ord_clean) or [])
+                        lista_ord.append({
+                            "name": arch_adj.name,
+                            "data": arch_adj.getvalue(),
+                            "type": arch_adj.type or "application/octet-stream",
+                        })
+                        adj_map[ord_clean] = lista_ord
+                        st.session_state["adjuntos_por_orden"] = adj_map
+
                         adj_list = list(st.session_state.get("ordenes_con_adjuntos") or [])
-                        if ord_clean and ord_clean not in adj_list:
+                        if ord_clean not in adj_list:
                             adj_list.append(ord_clean)
                         st.session_state["ordenes_con_adjuntos"] = adj_list
-                        if callable(fn_ev):
-                            fn_ev(ord_adj, "ADJ_PRES", arch_adj.name, arch_adj.getvalue(), arch_adj.type or "application/octet-stream")
 
-                    st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_recalc
+                        if callable(fn_ev):
+                            try:
+                                fn_ev(ord_clean, "ADJ_PRES", arch_adj.name, arch_adj.getvalue(), arch_adj.type or "application/octet-stream")
+                            except Exception:
+                                pass
+
+                    st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_curr
+                    st.session_state["_adj_up_nonce"] = st.session_state.get("_adj_up_nonce", 0) + 1
                     st.session_state["_pres_grid_nonce"] = st.session_state.get("_pres_grid_nonce", 0) + 1
-                    _limpiar_cache_bd()
-                    st.success(f"Actualizada {ord_adj} y sincronizada con Cuentas por pagar.")
+                    _cached_cuentas.clear()
+                    st.toast(f"Actualizada {ord_clean}.", icon="🟢")
                     st.rerun()
+
+            _render_adjuntar_comprobantes(ordenes_disp)
 
             ac1, ac2 = st.columns([2.2, 1.8])
             if ac1.button("Guardar presupuesto", use_container_width=True):
