@@ -1,7 +1,12 @@
+import base64
+import difflib
 import io
+import json
 import math
 import os
 import re
+import urllib.error
+import urllib.request
 from datetime import date
 
 import openpyxl
@@ -107,6 +112,8 @@ st.session_state.setdefault("_cxp_editor_nonce", 0)
 st.session_state.setdefault("_ord_editor_nonce", 0)
 st.session_state.setdefault("_pres_grid_nonce", 0)
 st.session_state.setdefault("_pres_fecha_ref", str(date.today()))
+st.session_state.setdefault("_ia_factura_abierta", False)
+st.session_state.setdefault("_ia_factura_resumen", None)
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -489,6 +496,140 @@ def _fusionar_estado_editor_orden(base_rows: list[dict], df_actual: pd.DataFrame
             if bool(r.get("SEL", False)):
                 sel_indices.append(len(limpias) - 1)
     return limpias, sel_indices
+
+
+def _analizar_factura_con_ia(imagen_bytes: bytes, mime_type: str, filas_ref: list[dict], proveedores_ref: list[str]) -> dict:
+    api_key = (
+        st.secrets.get("GEMINI_API_KEY", "")
+        if hasattr(st, "secrets")
+        else ""
+    ) or os.getenv("GEMINI_API_KEY", "")
+    if not api_key:
+        return {"error": "Falta GEMINI_API_KEY en secrets o variables de entorno."}
+
+    resumen_filas = [
+        {
+            "idx": i,
+            "orden": str(f.get("ORDEN") or ""),
+            "insumo": str(f.get("INSUMO") or ""),
+            "unidad": str(f.get("UNIDAD") or ""),
+            "cantidad": float(f.get("CANTIDAD") or 0.0),
+        }
+        for i, f in enumerate(filas_ref)
+    ]
+
+    prompt = (
+        "Analiza esta foto de factura o boleta comercial peruana (incluye logo o membrete del proveedor). "
+        "Devuelve SOLO un JSON válido (sin markdown) con esta estructura exacta:\n"
+        '{"proveedor": "STRING", "numero_factura": "STRING", "items": ['
+        '{"insumo_factura": "STRING", "precio_unitario": 0.0, "descuento": 0.0, "total_linea": 0.0}'
+        "]}\n"
+        f"Proveedores conocidos: {json.dumps(proveedores_ref, ensure_ascii=False)}\n"
+        f"Insumos del presupuesto actual para referencia: {json.dumps(resumen_filas, ensure_ascii=False)}\n"
+        "Si un campo no es visible, usa '' o 0.0. Usa punto decimal."
+    )
+
+    b64_img = base64.b64encode(imagen_bytes).decode("utf-8")
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+    payload = {
+        "contents": [{
+            "parts": [
+                {"text": prompt},
+                {"inline_data": {"mime_type": mime_type or "image/jpeg", "data": b64_img}},
+            ]
+        }],
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
+    }
+
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        return {"error": f"Error al consultar Gemini: {exc}"}
+
+    try:
+        texto = data["candidates"][0]["content"]["parts"][0]["text"]
+        parsed = json.loads(texto)
+        return parsed if isinstance(parsed, dict) else {"error": "Respuesta IA inválida."}
+    except Exception as exc:
+        return {"error": f"No se pudo interpretar el JSON de la factura: {exc}"}
+
+
+def _aplicar_factura_ia_a_filas(resultado_ia: dict, filas: list[dict], proveedores_opts: list[str]) -> tuple[list[dict], dict]:
+    actualizadas = [dict(f) for f in filas]
+    items_ia = resultado_ia.get("items") or []
+    num_fac = str(resultado_ia.get("numero_factura") or "").strip().upper()
+    prov_raw = _limpiar_prov(resultado_ia.get("proveedor"))
+
+    prov_match = ""
+    if prov_raw:
+        prov_match = prov_raw
+        candidatos = difflib.get_close_matches(prov_raw, proveedores_opts, n=1, cutoff=0.65)
+        if candidatos:
+            prov_match = candidatos[0]
+
+    nombres_filas = [str(f.get("INSUMO") or "").strip().upper() for f in actualizadas]
+    usados = set()
+    matches = 0
+    ordenes_tocadas = set()
+
+    for it in items_ia:
+        nom_ia = str(it.get("insumo_factura") or "").strip().upper()
+        if not nom_ia:
+            continue
+
+        best_idx = -1
+        best_ratio = 0.0
+        for i, nom_f in enumerate(nombres_filas):
+            if i in usados or not nom_f:
+                continue
+            if nom_ia == nom_f or nom_f in nom_ia or nom_ia in nom_f:
+                best_idx, best_ratio = i, 1.0
+                break
+            ratio = difflib.SequenceMatcher(None, nom_ia, nom_f).ratio()
+            if ratio > best_ratio:
+                best_ratio, best_idx = ratio, i
+
+        if best_idx >= 0 and best_ratio >= 0.45:
+            usados.add(best_idx)
+            matches += 1
+            fila = actualizadas[best_idx]
+
+            cant = float(fila.get("CANTIDAD") or 0.0)
+            prec_ia = float(it.get("precio_unitario") or 0.0)
+            desc_ia = float(it.get("descuento") or 0.0)
+            tot_ia = float(it.get("total_linea") or 0.0)
+
+            if prec_ia <= 0 and tot_ia > 0 and cant > 0:
+                prec_ia = round((tot_ia + desc_ia) / cant, 2)
+            if tot_ia <= 0 and (cant > 0 or prec_ia > 0):
+                tot_ia = round((cant * prec_ia) - desc_ia, 2)
+
+            fila["PRECIO"] = round(prec_ia, 2)
+            fila["DESCUENTO"] = round(desc_ia, 2)
+            fila["TOTAL"] = round(tot_ia, 2)
+            fila["TOTAL_MANUAL"] = tot_ia > 0
+            fila["COSTO SIN IGV"] = _calc_sin_igv(fila["TOTAL"], fila.get("RUBRO") or "")
+            if num_fac:
+                fila["NÚMERO DE FACTURA"] = num_fac
+            if prov_match and not _limpiar_prov(fila.get("PROVEEDOR")):
+                fila["PROVEEDOR"] = prov_match
+            if fila.get("ORDEN"):
+                ordenes_tocadas.add(str(fila["ORDEN"]).strip().upper())
+
+    return actualizadas, {
+        "proveedor": prov_match,
+        "numero_factura": num_fac,
+        "matches": matches,
+        "total_items_ia": len(items_ia),
+        "ordenes": sorted(ordenes_tocadas),
+    }
 
 
 def _generar_excel_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedido: str, observaciones: str = "—") -> bytes:
@@ -1411,6 +1552,42 @@ elif modulo == "Presupuestos":
                 for rb, mt in sorted(por_rubro.items(), key=lambda x: -x[1])
             )
             st.markdown(f"<div style='display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 12px 0;'>{chips_rubro}</div>", unsafe_allow_html=True)
+
+            # Botón Analizar factura con IA
+            if st.button("Analizar factura", key="btn_abrir_analizar_factura"):
+                st.session_state["_ia_factura_abierta"] = not st.session_state["_ia_factura_abierta"]
+
+            if st.session_state["_ia_factura_abierta"]:
+                with st.container(border=True):
+                    foto_fac = st.file_uploader(
+                        "Sube la foto de la factura física",
+                        type=["jpg", "jpeg", "png", "webp"],
+                        key="up_foto_factura_ia",
+                    )
+                    if foto_fac is not None and st.button("Procesar imagen con IA", type="primary", key="btn_ejecutar_ia_factura"):
+                        with st.spinner("Analizando factura, proveedor e insumos..."):
+                            res_ia = _analizar_factura_con_ia(
+                                foto_fac.getvalue(),
+                                foto_fac.type or "image/jpeg",
+                                filas_recalc,
+                                proveedores_opts,
+                            )
+                        if "error" in res_ia:
+                            st.error(res_ia["error"])
+                        else:
+                            filas_ia, info_ia = _aplicar_factura_ia_a_filas(res_ia, filas_recalc, proveedores_opts)
+                            st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_ia
+                            st.session_state["_ia_factura_resumen"] = info_ia
+                            st.session_state["_pres_grid_nonce"] = st.session_state.get("_pres_grid_nonce", 0) + 1
+                            st.rerun()
+
+                    info_prev = st.session_state.get("_ia_factura_resumen")
+                    if info_prev:
+                        st.success(
+                            f"Factura **{info_prev.get('numero_factura') or '—'}** · "
+                            f"Proveedor: **{info_prev.get('proveedor') or '—'}** · "
+                            f"Emparejados: **{info_prev.get('matches')}/{info_prev.get('total_items_ia')}**"
+                        )
 
             ordenes_disp = sorted({f["ORDEN"] for f in filas_recalc if f.get("ORDEN")})
 
