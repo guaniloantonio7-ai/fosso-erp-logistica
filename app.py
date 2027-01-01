@@ -662,7 +662,7 @@ def _aplicar_pegado_precios_a_filas(texto: str, filas: list[dict], rubros_opts: 
         if not linea:
             continue
         partes = [p.strip() for p in re.split(r"\t+|\s{2,}|[|;]", linea) if p.strip()]
-        if len(partes) < 3:
+        if len(partes) < 2:
             tokens_sp = linea.split()
             nums_idx = [i for i, t in enumerate(tokens_sp) if re.match(r"^(?:S/)?[\d.,]+$", t, flags=re.IGNORECASE)]
             if len(nums_idx) >= 2:
@@ -678,19 +678,28 @@ def _aplicar_pegado_precios_a_filas(texto: str, filas: list[dict], rubros_opts: 
                 if insumo_txt and len(nums) >= 2:
                     partes = [insumo_txt] + ([posible_und] if posible_und else []) + nums
 
-        if len(partes) < 3:
+        if len(partes) < 2:
             continue
         cab = " ".join(partes[:3]).lower()
         if "insumo" in cab and ("precio" in " ".join(partes).lower() or "total" in " ".join(partes).lower()):
             continue
 
         insumo = partes[0].upper()
-        if len(partes) >= 5 and re.search(r"[a-zA-Z]", partes[1]):
+        prec = 0.0
+        tot = 0.0
+
+        if len(partes) == 2:
+            prec = abs(_parsear_num_pegado(partes[1]))
+        elif len(partes) == 3:
+            # INSUMO  PRECIO  TOTAL (ej. MAIZ MORADO  2  12)
+            prec = abs(_parsear_num_pegado(partes[1]))
+            tot = abs(_parsear_num_pegado(partes[2]))
+        elif len(partes) >= 5 and re.search(r"[a-zA-Z]", partes[1]):
             prec = abs(_parsear_num_pegado(partes[3]))
             tot = abs(_parsear_num_pegado(partes[4]))
         else:
             prec = abs(_parsear_num_pegado(partes[2]))
-            tot = abs(_parsear_num_pegado(partes[3])) if len(partes) >= 4 else 0.0
+            tot = abs(_parsear_num_pegado(partes[3]))
 
         if insumo:
             lineas_parsed.append({"insumo": insumo, "prec": prec, "tot": tot})
@@ -732,13 +741,15 @@ def _aplicar_pegado_precios_a_filas(texto: str, filas: list[dict], rubros_opts: 
             prec = item["prec"]
             tot = item["tot"]
 
-            if prec <= 0 and tot > 0 and cant_tabla > 0:
-                prec = round((tot + desc_tabla) / cant_tabla, 2)
-            elif tot <= 0 and cant_tabla > 0 and prec > 0:
-                tot = round(max(0.0, (cant_tabla * prec) - desc_tabla), 2)
+            if tot > 0:
+                fila["TOTAL"] = round(tot, 2)
+                fila["TOTAL_MANUAL"] = True
+                fila["PRECIO"] = round(prec, 2) if prec > 0 else (round((tot + desc_tabla) / cant_tabla, 2) if cant_tabla > 0 else 0.0)
+            else:
+                fila["PRECIO"] = round(prec, 2)
+                fila["TOTAL"] = round(max(0.0, (cant_tabla * prec) - desc_tabla), 2) if cant_tabla > 0 else 0.0
+                fila["TOTAL_MANUAL"] = False
 
-            fila["PRECIO"] = round(prec, 2)
-            fila["TOTAL"] = round(tot, 2)
             rub = _limpiar_txt_ui(fila.get("RUBRO"), "") or _clasificar_rubro_inteligente(nom, fila.get("PROVEEDOR") or "", rubros_opts)
             fila["RUBRO"] = rub
             fila["COSTO SIN IGV"] = _calc_sin_igv(fila["TOTAL"], rub)
@@ -1766,8 +1777,13 @@ elif modulo == "Presupuestos":
                     rub = _limpiar_txt_ui(r.get("RUBRO"), "Insumos menores")
                     prec = round(_parsear_num_pegado(r.get("PRECIO")), 2)
                     desc = round(_parsear_num_pegado(r.get("DESCUENTO")), 2)
+                    tot_prev = round(_parsear_num_pegado(r.get("TOTAL")), 2)
                     tot_calc = round(max(0.0, (cant * prec) - desc), 2)
-                    sin_igv = _calc_sin_igv(tot_calc, rub)
+                    es_manual = bool(r.get("TOTAL_MANUAL", False)) or (
+                        tot_prev > 0 and abs(tot_prev - tot_calc) > 0.01 and prec != tot_prev
+                    )
+                    tot_final = tot_prev if es_manual else tot_calc
+                    sin_igv = _calc_sin_igv(tot_final, rub)
                     canc = _parse_cancelado(r.get("ESTADO PAGO"), fallback=False)
                     out.append({
                         "ORDEN": _limpiar_txt_ui(r.get("ORDEN"), "").upper(),
@@ -1782,7 +1798,8 @@ elif modulo == "Presupuestos":
                         "CANTIDAD": cant,
                         "PRECIO": prec,
                         "DESCUENTO": desc,
-                        "TOTAL": tot_calc,
+                        "TOTAL": tot_final,
+                        "TOTAL_MANUAL": es_manual,
                         "COSTO SIN IGV": sin_igv,
                         "NÚMERO DE FACTURA": _limpiar_txt_ui(r.get("NÚMERO DE FACTURA"), "").upper(),
                         "CANCELADO": canc,
@@ -1809,7 +1826,12 @@ elif modulo == "Presupuestos":
                 cant = round(float(f.get("CANTIDAD") or 0.0), 2)
                 prec = round(float(f.get("PRECIO") or 0.0), 2)
                 desc = round(float(f.get("DESCUENTO") or 0.0), 2)
-                tot = round(max(0.0, (cant * prec) - desc), 2)
+                tot_prev = round(float(f.get("TOTAL") or 0.0), 2)
+                tot_calc = round(max(0.0, (cant * prec) - desc), 2)
+                es_manual = bool(f.get("TOTAL_MANUAL", False)) or (
+                    tot_prev > 0 and abs(tot_prev - tot_calc) > 0.01 and prec != tot_prev
+                )
+                tot = tot_prev if es_manual else tot_calc
                 sin_igv = _calc_sin_igv(tot, rub)
                 canc = _parse_cancelado(f.get("ESTADO PAGO"), fallback=bool(f.get("CANCELADO", False)))
                 filas_df.append({
