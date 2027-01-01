@@ -55,6 +55,8 @@
     let activeCell = null;      // { idx, field }
     let dragColFill = null;     // { startIdx, endIdx, field }
     let syncTimer = null;
+    let initialized = false;
+    let lastSignature = "";
 
     function sendToStreamlit(value) {
       window.parent.postMessage({ isStreamlitMessage: true, type: "streamlit:setComponentValue", value }, "*");
@@ -183,6 +185,13 @@
     function reindexDomRows() {
       Array.from(document.querySelectorAll("#t tbody tr")).forEach((tr, i) => {
         tr.dataset.idx = i;
+        const g = tr.querySelector(".sel-gutter");
+        if (g) {
+          const chk = g.querySelector(".row-chk");
+          g.textContent = "";
+          if (chk) g.appendChild(chk);
+          g.appendChild(document.createTextNode(String(i + 1)));
+        }
       });
       syncBlockVisuals();
     }
@@ -235,7 +244,6 @@
 
         const getRowIdx = () => Array.from(tbody.children).indexOf(tr);
 
-        // Selección fluida por bloque (arrastre o Shift+clic) en el número de fila
         const gutter = tr.querySelector(".sel-gutter");
         gutter.addEventListener("mousedown", (e) => {
           e.preventDefault();
@@ -259,7 +267,6 @@
           selectRange(anchorRow, getRowIdx(), false);
         });
 
-        // Arrastre directo por columna con Alt o desde borde inferior
         tr.querySelectorAll("select.prov, select.rub, select.est, select.met").forEach(sel => {
           const field = sel.dataset.field;
           sel.addEventListener("focus", () => { activeCell = { idx: getRowIdx(), field }; });
@@ -379,7 +386,15 @@
     window.addEventListener("message", (event) => {
       if (event.data && event.data.type === "streamlit:render") {
         const args = event.data.args || {};
-        render(args.rows || [], args.exonerados || [], args.proveedores || [], args.rubros || [], args.metodos || []);
+        const incomingRows = args.rows || [];
+        const sig = String(args.render_id ?? "");
+        if (!initialized || (sig && sig !== lastSignature)) {
+          initialized = true;
+          lastSignature = sig;
+          render(incomingRows, args.exonerados || [], args.proveedores || [], args.rubros || [], args.metodos || []);
+        } else {
+          setHeight(520);
+        }
       }
     });
 
