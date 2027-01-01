@@ -5,6 +5,7 @@ import json
 import math
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 from datetime import date
@@ -534,14 +535,26 @@ def _analizar_factura_con_ia(imagen_bytes: bytes, mime_type: str, filas_ref: lis
     if not modelos_disponibles:
         return {"error": "Tu API Key no tiene modelos Gemini con soporte de generateContent."}
 
-    modelos_estables = [
+    modelos_texto_vision = [
         m for m in modelos_disponibles
+        if "gemini" in m.lower()
+        and not any(bad in m.lower() for bad in ("image", "audio", "tts", "live", "embedding", "veo", "imagen"))
+    ]
+
+    modelos_estables = [
+        m for m in modelos_texto_vision
         if "flash" in m.lower() and "preview" not in m.lower() and "exp" not in m.lower()
     ]
     modelos_ordenados = sorted(
-        modelos_estables or modelos_disponibles,
+        modelos_estables or modelos_texto_vision or modelos_disponibles,
         key=lambda n: (
-            0 if "2.5-flash" in n else (1 if "2.0-flash" in n else (2 if "flash" in n.lower() else 3)),
+            0 if n == "gemini-2.5-flash" else (
+                1 if "2.5-flash" in n else (
+                    2 if n == "gemini-2.0-flash" else (
+                        3 if "flash" in n.lower() else 4
+                    )
+                )
+            ),
             n,
         ),
     )
@@ -580,7 +593,10 @@ def _analizar_factura_con_ia(imagen_bytes: bytes, mime_type: str, filas_ref: lis
     }
 
     ultimo_error = ""
-    for modelo in modelos_ordenados[:2]:
+    hubo_429 = False
+    for idx_m, modelo in enumerate(modelos_ordenados[:3]):
+        if idx_m > 0 and hubo_429:
+            time.sleep(2.5)
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent?key={api_key}"
         req = urllib.request.Request(
             url,
@@ -596,7 +612,16 @@ def _analizar_factura_con_ia(imagen_bytes: bytes, mime_type: str, filas_ref: lis
             parsed = json.loads(texto_limpio)
             return parsed if isinstance(parsed, dict) else {"error": "Respuesta IA inválida."}
         except urllib.error.HTTPError as exc:
-            ultimo_error = f"{modelo}: HTTP {exc.code} ({exc.reason})"
+            detalle = ""
+            try:
+                cuerpo = exc.read().decode("utf-8", errors="ignore")
+                err_json = json.loads(cuerpo)
+                detalle = str((err_json.get("error") or {}).get("message") or "")
+            except Exception:
+                detalle = ""
+            if exc.code == 429:
+                hubo_429 = True
+            ultimo_error = f"{modelo}: HTTP {exc.code} ({exc.reason})" + (f" - {detalle[:160]}" if detalle else "")
             continue
         except TimeoutError as exc:
             ultimo_error = f"{modelo}: tiempo de espera agotado ({exc})"
@@ -609,6 +634,13 @@ def _analizar_factura_con_ia(imagen_bytes: bytes, mime_type: str, filas_ref: lis
         except Exception as exc:
             return {"error": f"No se pudo interpretar el JSON de la factura: {exc}"}
 
+    if hubo_429:
+        return {
+            "error": (
+                f"Límite de cuota/solicitudes en Gemini (429). Espera 1 minuto o revisa facturación/cuota "
+                f"de tu API Key en Google AI Studio. Detalle: {ultimo_error}"
+            )
+        }
     return {"error": f"No se pudo analizar con ningún modelo ({ultimo_error})."}
 
 
