@@ -1533,7 +1533,7 @@ elif modulo == "Presupuestos":
             sin_precio_ord = sorted({
                 str(f.get("ORDEN") or "")
                 for f in filas_norm
-                if _num_seguro(f.get("PRECIO"), 0.0) <= 0
+                if str(f.get("INSUMO") or "").strip() and _num_seguro(f.get("PRECIO"), 0.0) <= 0
             })
             if sin_precio_ord:
                 st.warning(f"Aviso: **{len(sin_precio_ord)}** orden(es) sin precio aún → {', '.join(sin_precio_ord)}")
@@ -1636,8 +1636,13 @@ elif modulo == "Presupuestos":
                 )
                 filas_recalc = [_norm_fila_pres(r) for r in edit_fb.to_dict("records")]
 
+            filas_con_insumo = [
+                f for f in filas_recalc
+                if str(f.get("INSUMO") or "").strip() or _num_seguro(f.get("CANTIDAD"), 0.0) > 0
+            ]
+
             por_rubro: dict[str, float] = {}
-            for f in filas_recalc:
+            for f in filas_con_insumo:
                 rb = str(f.get("RUBRO") or "Sin rubro").strip()
                 por_rubro[rb] = round(por_rubro.get(rb, 0.0) + _num_seguro(f.get("TOTAL"), 0.0), 2)
 
@@ -1677,13 +1682,13 @@ elif modulo == "Presupuestos":
                             res_ia = _analizar_factura_con_ia(
                                 foto_fac.getvalue(),
                                 foto_fac.type or "image/jpeg",
-                                filas_recalc,
+                                filas_con_insumo,
                                 proveedores_opts,
                             )
                         if "error" in res_ia:
                             st.session_state["_ia_factura_error"] = res_ia["error"]
                         else:
-                            filas_ia, info_ia = _aplicar_factura_ia_a_filas(res_ia, filas_recalc, proveedores_opts)
+                            filas_ia, info_ia = _aplicar_factura_ia_a_filas(res_ia, filas_con_insumo, proveedores_opts)
                             st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_ia
                             st.session_state["_ia_factura_resumen"] = info_ia
                             st.session_state["_pres_grid_nonce"] = st.session_state.get("_pres_grid_nonce", 0) + 1
@@ -1700,7 +1705,7 @@ elif modulo == "Presupuestos":
                             f"Emparejados: **{info_prev.get('matches')}/{info_prev.get('total_items_ia')}**"
                         )
 
-            ordenes_disp = sorted({f["ORDEN"] for f in filas_recalc if f.get("ORDEN")})
+            ordenes_disp = sorted({f["ORDEN"] for f in filas_con_insumo if f.get("ORDEN")})
 
             @st.fragment
             def _render_adjuntar_comprobantes(ord_opts: list[str]):
@@ -1810,7 +1815,7 @@ elif modulo == "Presupuestos":
 
             ac1, ac2 = st.columns([2.2, 1.8])
             if ac1.button("Guardar presupuesto", use_container_width=True):
-                filas_sinc = _sincronizar_ordenes_y_cuentas(filas_recalc)
+                filas_sinc = _sincronizar_ordenes_y_cuentas(filas_con_insumo)
                 st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_sinc
                 grupos_g = {}
                 for f in filas_sinc:
@@ -1821,7 +1826,7 @@ elif modulo == "Presupuestos":
                 st.rerun()
 
             if ac2.button("CERRAR PRESUPUESTO →", type="primary", use_container_width=True):
-                filas_sinc = _sincronizar_ordenes_y_cuentas(filas_recalc)
+                filas_sinc = _sincronizar_ordenes_y_cuentas(filas_con_insumo)
                 grupos_c = {}
                 for f in filas_sinc:
                     grupos_c.setdefault((f["AÑO"], f["OP"], f["SEM"]), []).append(f)
