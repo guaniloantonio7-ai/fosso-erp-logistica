@@ -1563,12 +1563,10 @@ def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: 
           function syncParent() {{
             refreshRowStyles();
             const out = [];
-            let excesoTotal = 0;
             const trs = tbody.querySelectorAll("tr");
             trs.forEach((tr, i) => {{
               const r = ROWS[i] || {{}};
               const calc = recalcRow(tr, r);
-              excesoTotal = Number((excesoTotal + calc.saldoFavor).toFixed(2));
               out.push({{
                 KEY: r.KEY || "",
                 ORDEN: r.ORDEN || "",
@@ -1591,18 +1589,6 @@ def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: 
             const payload = JSON.stringify(out);
             try {{
               const doc = window.parent.document;
-              const banner = doc.getElementById("cxpCreditoBanner");
-              const prov = (ROWS[0] && ROWS[0].PROVEEDOR) ? ROWS[0].PROVEEDOR : "";
-              if (banner && prov) {{
-                if (excesoTotal > 0) {{
-                  const fmtPE = excesoTotal.toLocaleString("es-PE", {{ minimumFractionDigits: 2, maximumFractionDigits: 2 }});
-                  banner.innerHTML = `Crédito / saldo a favor de <b>${{prov}}</b>: <b>S/ ${{fmtPE}}</b>`;
-                  banner.style.display = "block";
-                }} else {{
-                  banner.innerHTML = "";
-                  banner.style.display = "none";
-                }}
-              }}
               const ta = Array.from(doc.querySelectorAll("textarea")).find(el => el.getAttribute("aria-label") === "__CXP_GRID_SYNC__");
               if (ta) {{
                 const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
@@ -2541,10 +2527,11 @@ elif modulo == "Cuentas por pagar":
         )
 
         nonce_cxp = st.session_state.get("_cxp_editor_nonce", 0)
+        credito_slot = st.empty()
         _render_tabla_cxp_visual(filas_filtradas, metodos_opts, nonce_cxp)
 
         st.markdown("<style>textarea[aria-label='__CXP_GRID_SYNC__']{display:none !important;}</style>", unsafe_allow_html=True)
-        raw_sync = st.text_area("__CXP_GRID_SYNC__", value="", key=f"cxp_sync_ta_{prov_filtro}_{nonce_cxp}", label_visibility="collapsed")
+        raw_sync = st.text_area("__CXP_GRID_SYNC__", value="", key=f"cxp_sync_ta_{nonce_cxp}", label_visibility="collapsed")
 
         filas_para_guardar = filas_filtradas
         if raw_sync.strip():
@@ -2635,16 +2622,15 @@ elif modulo == "Cuentas por pagar":
 
         creditos_activos = {p: round(float(m), 2) for p, m in (st.session_state.get("cxp_credito_prov_map") or {}).items() if float(m or 0.0) > 0}
         credito_prov_val = creditos_activos.get(prov_filtro, 0.0) if prov_filtro != "Todos" else 0.0
-        display_cred = "block" if credito_prov_val > 0 else "none"
-        texto_cred = (
-            f"Crédito / saldo a favor de <b>{prov_filtro}</b>: <b>{_fmt_soles(credito_prov_val)}</b>"
-            if credito_prov_val > 0 else ""
-        )
-        st.markdown(
-            f"<div id='cxpCreditoBanner' style='display:{display_cred};margin-top:6px;font-size:11.5px;color:#15803d;'>"
-            f"{texto_cred}</div>",
-            unsafe_allow_html=True,
-        )
+        if credito_prov_val > 0:
+            credito_slot.markdown(
+                f"<div style='margin-top:6px;font-size:11.5px;color:#15803d;'>"
+                f"Crédito / saldo a favor de <b>{prov_filtro}</b>: <b>{_fmt_soles(credito_prov_val)}</b>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+        else:
+            credito_slot.empty()
 
         pend_por_prov: dict[str, float] = {}
         for f in filas_cxp_all:
