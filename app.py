@@ -509,6 +509,34 @@ def _analizar_factura_con_ia(imagen_bytes: bytes, mime_type: str, filas_ref: lis
     if not api_key:
         return {"error": "Falta GEMINI_API_KEY en secrets o variables de entorno."}
 
+    modelos_disponibles: list[str] = []
+    try:
+        url_list = f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}"
+        with urllib.request.urlopen(url_list, timeout=20) as resp:
+            data_list = json.loads(resp.read().decode("utf-8"))
+        for m in data_list.get("models") or []:
+            metodos = m.get("supportedGenerationMethods") or []
+            nombre = str(m.get("name") or "")
+            if "generateContent" in metodos and "gemini" in nombre.lower():
+                modelos_disponibles.append(nombre.replace("models/", "", 1))
+    except urllib.error.HTTPError as exc:
+        return {
+            "error": (
+                f"No se pudo listar modelos con tu API Key (HTTP {exc.code}: {exc.reason}). "
+                "Verifica que la clave sea válida y tenga habilitada Generative Language API."
+            )
+        }
+    except Exception as exc:
+        return {"error": f"Error al consultar modelos disponibles: {exc}"}
+
+    if not modelos_disponibles:
+        return {"error": "Tu API Key no tiene modelos Gemini con soporte de generateContent."}
+
+    modelos_ordenados = sorted(
+        modelos_disponibles,
+        key=lambda n: (0 if "flash" in n.lower() else 1, 0 if "2.5" in n else (1 if "2.0" in n else 2), n),
+    )
+
     resumen_filas = [
         {
             "idx": i,
@@ -542,10 +570,8 @@ def _analizar_factura_con_ia(imagen_bytes: bytes, mime_type: str, filas_ref: lis
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
     }
 
-    modelos = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
     ultimo_error = ""
-
-    for modelo in modelos:
+    for modelo in modelos_ordenados[:5]:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent?key={api_key}"
         req = urllib.request.Request(
             url,
@@ -561,17 +587,15 @@ def _analizar_factura_con_ia(imagen_bytes: bytes, mime_type: str, filas_ref: lis
             parsed = json.loads(texto_limpio)
             return parsed if isinstance(parsed, dict) else {"error": "Respuesta IA inválida."}
         except urllib.error.HTTPError as exc:
-            ultimo_error = f"{modelo}: HTTP {exc.code}"
-            if exc.code == 404:
-                continue
-            return {"error": f"Error al consultar Gemini ({ultimo_error}): {exc.reason}"}
+            ultimo_error = f"{modelo}: HTTP {exc.code} ({exc.reason})"
+            continue
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
             ultimo_error = f"{modelo}: {exc}"
             continue
         except Exception as exc:
             return {"error": f"No se pudo interpretar el JSON de la factura: {exc}"}
 
-    return {"error": f"No se encontró modelo Gemini disponible ({ultimo_error})."}
+    return {"error": f"No se pudo analizar con ningún modelo ({ultimo_error})."}
 
 
 def _aplicar_factura_ia_a_filas(resultado_ia: dict, filas: list[dict], proveedores_opts: list[str]) -> tuple[list[dict], dict]:
