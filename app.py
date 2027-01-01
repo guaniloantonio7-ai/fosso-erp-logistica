@@ -1760,6 +1760,12 @@ def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: 
             }}
           }}, true);
 
+          try {{
+            window.parent.document.addEventListener("mousedown", () => {{
+              syncParent();
+            }}, true);
+          }} catch (e) {{}}
+
           syncParent();
         }})();
       </script>
@@ -2529,7 +2535,7 @@ elif modulo == "Presupuestos":
                     key=f"btn_dl_guard_pdf_{sel_g}",
                 )
 
-# 3. CUENTAS POR PAGAR (SOLO PRESUPUESTOS GUARDADOS + ESTÉTICA FOTO + EDICIÓN MANUAL Y ABONO RÁPIDO FLUIDOS)
+# 3. CUENTAS POR PAGAR (SOLO PRESUPUESTOS GUARDADOS + ESTÉTICA FOTO + EDICIÓN MANUAL Y ABONO RÁPIDO SIN CRUCES)
 elif modulo == "Cuentas por pagar":
     @st.fragment
     def _render_modulo_cxp():
@@ -2588,8 +2594,6 @@ elif modulo == "Cuentas por pagar":
             except Exception:
                 parsed_sync_ok = None
 
-        filas_para_guardar = parsed_sync_ok if parsed_sync_ok is not None else filas_filtradas
-
         a_col1, a_col2, a_col3 = st.columns([1.8, 1.8, 2.4], vertical_alignment="bottom")
         if a_col1.button("💾 Guardar cambios y sincronizar", type="primary", use_container_width=True, key="btn_save_cxp_fosso"):
             if parsed_sync_ok is None:
@@ -2629,7 +2633,8 @@ elif modulo == "Cuentas por pagar":
                 st.session_state["cxp_cuentas_yape_map"] = cuentas_map
                 st.session_state["cxp_credito_prov_map"] = credito_map
                 _guardar_cxp_meta_disco()
-                st.session_state["_cxp_editor_nonce"] += 1
+                st.session_state.pop(f"cxp_sync_ta_{nonce_cxp}", None)
+                st.session_state["_cxp_editor_nonce"] = nonce_cxp + 1
                 st.rerun(scope="fragment")
 
         if prov_filtro != "Todos":
@@ -2639,20 +2644,33 @@ elif modulo == "Cuentas por pagar":
                 credito_map = dict(st.session_state.get("cxp_credito_prov_map") or {})
                 credito_map.pop(prov_filtro, None)
 
-                restante_ab = round(max(0.0, _parsear_monto_seguro(abono_global, 0.0)), 2)
+                abono_val = round(max(0.0, _parsear_monto_seguro(abono_global, 0.0)), 2)
+                mapa_sync_key = {
+                    str(ed.get("KEY") or ""): ed
+                    for ed in (parsed_sync_ok or [])
+                    if isinstance(ed, dict)
+                }
 
-                for orig, ed in zip(filas_filtradas, filas_para_guardar):
+                for orig in filas_filtradas:
                     key_o = orig["KEY"]
                     prov_o = orig["PROVEEDOR"]
                     deuda_o = _parsear_monto_seguro(orig.get("MONTO_DEUDA"), 0.0)
-                    pag_manual = max(0.0, _parsear_monto_seguro(ed.get("MONTO_PAGADO"), orig.get("MONTO_PAGADO", 0.0)))
+                    ed_match = mapa_sync_key.get(key_o)
 
-                    # Suma el abono rápido directo sobre el monto manual de la fila (sin arrastrar fantasmas)
-                    nuevo_pagado = round(pag_manual + restante_ab, 2)
-                    restante_ab = 0.0
+                    # Prioriza el monto editado en la tabla actual; si no llegó sync, usa el último guardado en pagos_map
+                    if ed_match is not None and ed_match.get("DIRTY"):
+                        base_pag = max(0.0, _parsear_monto_seguro(ed_match.get("MONTO_PAGADO"), 0.0))
+                        fp_base = _limpiar_txt_ui(ed_match.get("FECHA_PAGO"), orig.get("FECHA_PAGO", ""))
+                    elif key_o in pagos_map and "monto_pagado" in (pagos_map.get(key_o) or {}):
+                        base_pag = max(0.0, _parsear_monto_seguro(pagos_map[key_o].get("monto_pagado"), 0.0))
+                        fp_base = _limpiar_txt_ui(pagos_map[key_o].get("fecha_pago"), orig.get("FECHA_PAGO", ""))
+                    else:
+                        base_pag = max(0.0, _parsear_monto_seguro(orig.get("MONTO_PAGADO"), 0.0))
+                        fp_base = _limpiar_txt_ui(orig.get("FECHA_PAGO"), "")
 
+                    nuevo_pagado = round(base_pag + abono_val, 2)
                     est_n = "Cancelado" if (deuda_o > 0 and nuevo_pagado >= deuda_o) else "Pendiente"
-                    fp_n = (_limpiar_txt_ui(ed.get("FECHA_PAGO"), orig.get("FECHA_PAGO", "")) or str(date.today())) if est_n == "Cancelado" else ""
+                    fp_n = (fp_base or str(date.today())) if est_n == "Cancelado" else ""
 
                     pagos_map[key_o] = {
                         "monto_pagado": nuevo_pagado,
@@ -2665,7 +2683,8 @@ elif modulo == "Cuentas por pagar":
                 st.session_state["cxp_pagos_manuales_map"] = pagos_map
                 st.session_state["cxp_credito_prov_map"] = credito_map
                 _guardar_cxp_meta_disco()
-                st.session_state["_cxp_editor_nonce"] += 1
+                st.session_state.pop(f"cxp_sync_ta_{nonce_cxp}", None)
+                st.session_state["_cxp_editor_nonce"] = nonce_cxp + 1
                 st.rerun(scope="fragment")
 
         favor_filas_prov = sum(
