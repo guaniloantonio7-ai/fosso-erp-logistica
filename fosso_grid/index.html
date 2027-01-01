@@ -17,7 +17,11 @@
     td.fill-preview { box-shadow: inset 0 0 0 2px #1B6B3A; background: #dcfce7 !important; }
     input, select { width: 100%; box-sizing: border-box; font-size: 12px; padding: 2px 4px; border: 1px solid #cbd5e1; border-radius: 3px; }
     .ord-cell { display: flex; align-items: center; gap: 4px; }
-    .ord-folder { font-size: 13px; line-height: 1; flex: 0 0 auto; }
+    .ord-folder {
+      font-size: 13px; line-height: 1; flex: 0 0 auto; cursor: pointer;
+      padding: 1px 2px; border-radius: 3px;
+    }
+    .ord-folder:hover { background: #fee2e2; }
     .num { text-align: right; }
     .tot-input { text-align: right; font-weight: 700; background: #f0fdf4; border: 1px solid #86efac; }
     .calc { background: #f8fafc; font-weight: 600; text-align: right; padding: 4px 6px; }
@@ -67,7 +71,7 @@
     }
 
     function sendToStreamlit(value) {
-      const payload = cloneRows(value);
+      const payload = Array.isArray(value) ? cloneRows(value) : value;
       window.parent.postMessage({ isStreamlitMessage: true, type: "streamlit:setComponentValue", value: payload }, "*");
     }
 
@@ -98,6 +102,7 @@
       if (!badge) return;
       const clean = String(ordVal || "").trim().toUpperCase();
       badge.style.display = (clean && adjuntosSet.has(clean)) ? "inline" : "none";
+      badge.dataset.ord = clean;
     }
 
     function syncBlockVisuals() {
@@ -315,7 +320,7 @@
           <td>
             <div class="ord-cell">
               <input class="ord" value="${escAttr(r.ORDEN || "")}" style="width:92px;">
-              <span class="ord-folder" title="Tiene archivo(s) adjunto(s)" style="display:${hasAdj ? "inline" : "none"};">📁</span>
+              <span class="ord-folder" data-ord="${escAttr(ordVal)}" title="Clic para eliminar archivos adjuntos de esta orden" style="display:${hasAdj ? "inline" : "none"};">📁</span>
             </div>
           </td>
           <td><select class="prov" data-field="PROVEEDOR" style="width:145px;">${provOpts}</select></td>
@@ -341,6 +346,19 @@
         recalcRow(tr, idx, "INIT");
 
         const getRowIdx = () => Array.from(tbody.children).indexOf(tr);
+
+        const folderBadge = tr.querySelector(".ord-folder");
+        folderBadge.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const cleanOrd = String(folderBadge.dataset.ord || currentRows[getRowIdx()]?.ORDEN || "").trim().toUpperCase();
+          if (!cleanOrd) return;
+          adjuntosSet.delete(cleanOrd);
+          document.querySelectorAll(`#t tbody tr .ord-folder[data-ord="${cleanOrd}"]`).forEach(el => {
+            el.style.display = "none";
+          });
+          localVersion += 1;
+          sendToStreamlit({ __action: "clear_attachments", orden: cleanOrd, nonce: localVersion });
+        });
 
         const gutter = tr.querySelector(".sel-gutter");
         gutter.addEventListener("mousedown", (e) => {
