@@ -656,6 +656,23 @@ def _aplicar_pegado_precios_a_filas(texto: str, filas: list[dict], rubros_opts: 
         if not linea:
             continue
         partes = [p.strip() for p in re.split(r"\t+|\s{2,}|[|;]", linea) if p.strip()]
+        # Soporte si pegaron con un solo espacio: ej. "Zanahoria und 2 15 30" o "Zanahoria 2 15 30"
+        if len(partes) < 3:
+            tokens_sp = linea.split()
+            nums_idx = [i for i, t in enumerate(tokens_sp) if re.match(r"^(?:S/)?[\d.,]+$", t, flags=re.IGNORECASE)]
+            if len(nums_idx) >= 2:
+                first_num = nums_idx[0]
+                posible_und = (
+                    tokens_sp[first_num - 1]
+                    if first_num >= 2 and re.match(r"^[a-zA-Z]{1,10}\.?$", tokens_sp[first_num - 1])
+                    else ""
+                )
+                nom_end = first_num - 1 if posible_und else first_num
+                insumo_txt = " ".join(tokens_sp[:nom_end]).strip()
+                nums = tokens_sp[first_num:]
+                if insumo_txt and len(nums) >= 2:
+                    partes = [insumo_txt] + ([posible_und] if posible_und else []) + nums
+
         if len(partes) < 3:
             continue
         cab = " ".join(partes[:3]).lower()
@@ -663,17 +680,16 @@ def _aplicar_pegado_precios_a_filas(texto: str, filas: list[dict], rubros_opts: 
             continue
 
         insumo = partes[0].upper()
+        # Extrae precio y total ignorando unidad y cantidad para no alterar tu tabla
         if len(partes) >= 5 and re.search(r"[a-zA-Z]", partes[1]):
-            cant = abs(_parsear_num_pegado(partes[2]))
             prec = abs(_parsear_num_pegado(partes[3]))
             tot = abs(_parsear_num_pegado(partes[4]))
         else:
-            cant = abs(_parsear_num_pegado(partes[1]))
             prec = abs(_parsear_num_pegado(partes[2]))
             tot = abs(_parsear_num_pegado(partes[3])) if len(partes) >= 4 else 0.0
 
         if insumo:
-            lineas_parsed.append({"insumo": insumo, "cant": cant, "prec": prec, "tot": tot})
+            lineas_parsed.append({"insumo": insumo, "prec": prec, "tot": tot})
 
     stop_tokens = {"DE", "CON", "SIN", "PARA", "POR", "LA", "EL", "LOS", "LAS", "X", "ML", "GR", "KG", "LT", "UND", "GALON", "SACO", "PAQT"}
 
@@ -707,19 +723,17 @@ def _aplicar_pegado_precios_a_filas(texto: str, filas: list[dict], rubros_opts: 
             usados.add(best_idx)
             matches += 1
             fila = actualizadas[best_idx]
-            cant_actual = float(fila.get("CANTIDAD") or 0.0)
-            cant = item["cant"] if item["cant"] > 0 else cant_actual
-            desc = float(fila.get("DESCUENTO") or 0.0)
+            cant_tabla = float(fila.get("CANTIDAD") or 0.0)
+            desc_tabla = float(fila.get("DESCUENTO") or 0.0)
             prec = item["prec"]
             tot = item["tot"]
 
-            if prec <= 0 and tot > 0 and cant > 0:
-                prec = round((tot + desc) / cant, 2)
-            elif tot <= 0 and cant > 0 and prec > 0:
-                tot = round(max(0.0, (cant * prec) - desc), 2)
+            if prec <= 0 and tot > 0 and cant_tabla > 0:
+                prec = round((tot + desc_tabla) / cant_tabla, 2)
+            elif tot <= 0 and cant_tabla > 0 and prec > 0:
+                tot = round(max(0.0, (cant_tabla * prec) - desc_tabla), 2)
 
-            if item["cant"] > 0:
-                fila["CANTIDAD"] = round(cant, 2)
+            # Solo transcribe PRECIO y TOTAL (y actualiza COSTO SIN IGV)
             fila["PRECIO"] = round(prec, 2)
             fila["TOTAL"] = round(tot, 2)
             rub = str(fila.get("RUBRO") or "").strip() or _clasificar_rubro_inteligente(nom, fila.get("PROVEEDOR") or "", rubros_opts)
@@ -1474,24 +1488,58 @@ elif modulo == "Presupuestos":
             sel_g = f4.selectbox("Grupo (AÑO|OP|SEM)", filtradas, key="sel_grupo_guardado_erp")
 
             filas_grp = [dict(r) for r in (st.session_state.presupuestos_guardados_bd.get(sel_g) or [])]
+            partes_sel = sel_g.split("|")
+            anio_def = partes_sel[0].strip() if len(partes_sel) > 0 else "2027"
+            op_def = partes_sel[1].strip().upper() if len(partes_sel) > 1 else "ACP"
+            sem_def = _norm_sem(partes_sel[2]) if len(partes_sel) > 2 else "0"
+            fecha_def = str((filas_grp[0] if filas_grp else {}).get("FECHA_PEDIDO") or date.today())
 
-            with st.expander("📋 Rellenar precios copiando y pegando (INSUMO · CANTIDAD · PRECIO · TOTAL)", expanded=False):
+            def _normalizar_y_calcular_guardado(records: list[dict]) -> list[dict]:
+                out = []
+                for r in records:
+                    ins = str(r.get("INSUMO") or "").strip().upper()
+                    cant = round(_parsear_num_pegado(r.get("CANTIDAD")), 2)
+                    if not ins and cant <= 0:
+                        continue
+                    rub = str(r.get("RUBRO") or "Insumos menores").strip()
+                    prec = round(_parsear_num_pegado(r.get("PRECIO")), 2)
+                    desc = round(_parsear_num_pegado(r.get("DESCUENTO")), 2)
+                    tot_calc = round(max(0.0, (cant * prec) - desc), 2)
+                    sin_igv = _calc_sin_igv(tot_calc, rub)
+                    canc = _parse_cancelado(r.get("ESTADO PAGO"), fallback=False)
+                    out.append({
+                        "ORDEN": str(r.get("ORDEN") or "").strip().upper(),
+                        "AÑO": anio_def,
+                        "OP": op_def,
+                        "SEM": sem_def,
+                        "FECHA_PEDIDO": fecha_def,
+                        "PROVEEDOR": _limpiar_prov(r.get("PROVEEDOR")),
+                        "RUBRO": rub,
+                        "INSUMO": ins,
+                        "UNIDAD": str(r.get("UNIDAD") or "und").strip() or "und",
+                        "CANTIDAD": cant,
+                        "PRECIO": prec,
+                        "DESCUENTO": desc,
+                        "TOTAL": tot_calc,
+                        "COSTO SIN IGV": sin_igv,
+                        "NÚMERO DE FACTURA": str(r.get("NÚMERO DE FACTURA") or "").strip().upper(),
+                        "CANCELADO": canc,
+                        "ESTADO PAGO": "🟢 Cancelado" if canc else "🔴 Pendiente",
+                        "MÉTODO PAGO": str(r.get("MÉTODO PAGO") or "").strip(),
+                        "OBSERVACIONES": str(r.get("OBSERVACIONES") or "").strip(),
+                    })
+                return out
+
+            nonce_g = st.session_state.get(f"_guard_nonce_{sel_g}", 0)
+
+            with st.expander("Rellenar precios", expanded=False):
                 txt_pegado_precios = st.text_area(
                     "Pega aquí tus filas desde Excel",
                     height=115,
-                    placeholder="Aceite ajonjolí\t4\t33,00\t132,00\nAji limo\t1.5\t5,50\t8,25",
+                    placeholder="Zanahoria\tund\t2\t15\t30\nAji limo\tkg\t1.5\t5.50\t8.25",
                     key=f"txt_pega_precios_guard_{sel_g}",
                 )
-                if st.button("Rellenar precios", type="primary", key=f"btn_rellenar_precios_{sel_g}"):
-                    filas_upd, res_p = _aplicar_pegado_precios_a_filas(txt_pegado_precios, filas_grp, rubros_opts)
-                    st.session_state.presupuestos_guardados_bd[sel_g] = filas_upd
-                    st.session_state[f"_guard_nonce_{sel_g}"] = st.session_state.get(f"_guard_nonce_{sel_g}", 0) + 1
-                    msg = f"Actualizados {res_p['matches']}/{res_p['total']} insumo(s) en {sel_g}."
-                    if res_p["sin_cruce"]:
-                        st.warning(f"{msg} Sin coincidencia: {', '.join(res_p['sin_cruce'][:8])}")
-                    else:
-                        st.success(msg)
-                    st.rerun()
+                btn_subir_precios = st.button("Subir", type="primary", key=f"btn_rellenar_precios_{sel_g}")
 
             filas_df = []
             for f in filas_grp:
@@ -1499,7 +1547,7 @@ elif modulo == "Presupuestos":
                 cant = round(float(f.get("CANTIDAD") or 0.0), 2)
                 prec = round(float(f.get("PRECIO") or 0.0), 2)
                 desc = round(float(f.get("DESCUENTO") or 0.0), 2)
-                tot = round(float(f.get("TOTAL") if f.get("TOTAL") is not None else (cant * prec) - desc), 2)
+                tot = round(max(0.0, (cant * prec) - desc), 2)
                 sin_igv = _calc_sin_igv(tot, rub)
                 canc = _parse_cancelado(f.get("ESTADO PAGO"), fallback=bool(f.get("CANCELADO", False)))
                 filas_df.append({
@@ -1519,21 +1567,20 @@ elif modulo == "Presupuestos":
                     "OBSERVACIONES": str(f.get("OBSERVACIONES") or "").strip(),
                 })
 
-            nonce_g = st.session_state.get(f"_guard_nonce_{sel_g}", 0)
             df_edit_g = st.data_editor(
                 pd.DataFrame(filas_df),
                 num_rows="dynamic",
                 use_container_width=True,
                 hide_index=True,
                 height=420,
-                disabled=["COSTO SIN IGV"],
+                disabled=["TOTAL", "COSTO SIN IGV"],
                 column_config={
                     "PROVEEDOR": st.column_config.SelectboxColumn("PROVEEDOR", options=[""] + proveedores_opts),
                     "RUBRO": st.column_config.SelectboxColumn("RUBRO", options=rubros_opts),
                     "CANTIDAD": st.column_config.NumberColumn("CANTIDAD", step=0.5, format="%.2f"),
                     "PRECIO": st.column_config.NumberColumn("PRECIO", step=0.01, format="%.2f"),
                     "DESCUENTO": st.column_config.NumberColumn("DESCUENTO", step=0.01, format="%.2f"),
-                    "TOTAL": st.column_config.NumberColumn("TOTAL", step=0.01, format="%.2f"),
+                    "TOTAL": st.column_config.NumberColumn("TOTAL", format="%.2f"),
                     "COSTO SIN IGV": st.column_config.NumberColumn("COSTO SIN IGV", format="%.2f"),
                     "ESTADO PAGO": st.column_config.SelectboxColumn("ESTADO PAGO", options=["🔴 Pendiente", "🟢 Cancelado"]),
                     "MÉTODO PAGO": st.column_config.SelectboxColumn("MÉTODO PAGO", options=[""] + metodos_opts),
@@ -1541,50 +1588,22 @@ elif modulo == "Presupuestos":
                 key=f"editor_guard_{sel_g}_{nonce_g}",
             )
 
-            if st.button("Guardar cambios en grupo", type="primary", key=f"btn_save_guard_{sel_g}"):
-                partes = sel_g.split("|")
-                anio_def = partes[0].strip() if len(partes) > 0 else "2027"
-                op_def = partes[1].strip().upper() if len(partes) > 1 else "ACP"
-                sem_def = _norm_sem(partes[2]) if len(partes) > 2 else "0"
-                fecha_def = str((filas_grp[0] if filas_grp else {}).get("FECHA_PEDIDO") or date.today())
+            # Si pulsa "Subir" en Rellenar precios: conserva las filas recién editadas/agregadas en df_edit_g
+            if btn_subir_precios:
+                filas_base = _normalizar_y_calcular_guardado(df_edit_g.to_dict("records"))
+                filas_upd, res_p = _aplicar_pegado_precios_a_filas(txt_pegado_precios, filas_base, rubros_opts)
+                st.session_state.presupuestos_guardados_bd[sel_g] = filas_upd
+                st.session_state[f"_guard_nonce_{sel_g}"] = nonce_g + 1
+                msg = f"Actualizados {res_p['matches']}/{res_p['total']} insumo(s) en {sel_g}."
+                if res_p["sin_cruce"]:
+                    st.warning(f"{msg} Sin coincidencia: {', '.join(res_p['sin_cruce'][:8])}")
+                else:
+                    st.success(msg)
+                st.rerun()
 
-                nuevas_grp = []
-                for r in df_edit_g.to_dict("records"):
-                    ins = str(r.get("INSUMO") or "").strip().upper()
-                    cant = round(_parsear_num_pegado(r.get("CANTIDAD")), 2)
-                    if not ins and cant <= 0:
-                        continue
-                    rub = str(r.get("RUBRO") or "Insumos menores").strip()
-                    prec = round(_parsear_num_pegado(r.get("PRECIO")), 2)
-                    desc = round(_parsear_num_pegado(r.get("DESCUENTO")), 2)
-                    tot_raw = r.get("TOTAL")
-                    tot = round(_parsear_num_pegado(tot_raw), 2) if tot_raw not in (None, "") else round((cant * prec) - desc, 2)
-                    if cant > 0 and prec > 0 and abs(tot - ((cant * prec) - desc)) < 0.02:
-                        tot = round((cant * prec) - desc, 2)
-                    sin_igv = _calc_sin_igv(tot, rub)
-                    canc = _parse_cancelado(r.get("ESTADO PAGO"), fallback=False)
-                    nuevas_grp.append({
-                        "ORDEN": str(r.get("ORDEN") or "").strip().upper(),
-                        "AÑO": anio_def,
-                        "OP": op_def,
-                        "SEM": sem_def,
-                        "FECHA_PEDIDO": fecha_def,
-                        "PROVEEDOR": _limpiar_prov(r.get("PROVEEDOR")),
-                        "RUBRO": rub,
-                        "INSUMO": ins,
-                        "UNIDAD": str(r.get("UNIDAD") or "und").strip() or "und",
-                        "CANTIDAD": cant,
-                        "PRECIO": prec,
-                        "DESCUENTO": desc,
-                        "TOTAL": tot,
-                        "COSTO SIN IGV": sin_igv,
-                        "NÚMERO DE FACTURA": str(r.get("NÚMERO DE FACTURA") or "").strip().upper(),
-                        "CANCELADO": canc,
-                        "ESTADO PAGO": "🟢 Cancelado" if canc else "🔴 Pendiente",
-                        "MÉTODO PAGO": str(r.get("MÉTODO PAGO") or "").strip(),
-                        "OBSERVACIONES": str(r.get("OBSERVACIONES") or "").strip(),
-                    })
-
+            g1, g2 = st.columns([2.2, 1.8])
+            if g1.button("Guardar cambios en grupo", use_container_width=True, key=f"btn_save_guard_{sel_g}"):
+                nuevas_grp = _normalizar_y_calcular_guardado(df_edit_g.to_dict("records"))
                 st.session_state.presupuestos_guardados_bd[sel_g] = nuevas_grp
                 fn_save_c = getattr(db, "guardar_cerrado_bd", None)
                 if callable(fn_save_c):
@@ -1599,6 +1618,24 @@ elif modulo == "Presupuestos":
                 _limpiar_cache_bd()
                 st.session_state[f"_guard_nonce_{sel_g}"] = nonce_g + 1
                 st.success(f"Cambios guardados en **{sel_g}**.")
+                st.rerun()
+
+            if g2.button("CERRAR PRESUPUESTO →", type="primary", use_container_width=True, key=f"btn_close_guard_{sel_g}"):
+                nuevas_grp = _normalizar_y_calcular_guardado(df_edit_g.to_dict("records"))
+                st.session_state.presupuestos_guardados_bd[sel_g] = nuevas_grp
+                fn_save_c = getattr(db, "guardar_cerrado_bd", None)
+                if callable(fn_save_c):
+                    fn_save_c(f"{anio_def}|{op_def} {sem_def}", {
+                        "clave": f"{op_def} {sem_def}",
+                        "anio": anio_def,
+                        "op": op_def,
+                        "sem": sem_def,
+                        "fecha_cierre": str(date.today()),
+                        "filas": nuevas_grp,
+                    })
+                _limpiar_cache_bd()
+                st.session_state.modulo_activo = "Cerrar presupuestos"
+                st.session_state.pendiente_modulo = "Cerrar presupuestos"
                 st.rerun()
 
 # 3. CUENTAS POR PAGAR
