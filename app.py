@@ -35,6 +35,7 @@ _GRID_DIR = os.path.join(os.path.dirname(__file__), "fosso_grid")
 _fosso_grid = components.declare_component("fosso_grid", path=_GRID_DIR) if os.path.isdir(_GRID_DIR) else None
 _DRAFT_PATH = os.path.join(os.path.dirname(__file__), ".fosso_activo_draft.json")
 _SESSION_PATH = os.path.join(os.path.dirname(__file__), ".fosso_session.json")
+_CXP_CUENTAS_PATH = os.path.join(os.path.dirname(__file__), ".fosso_cxp_cuentas.json")
 _SESSION_TTL_SEG = 60 * 60 * 24 * 7  # 7 días
 
 MODULOS = [
@@ -96,6 +97,47 @@ st.session_state.setdefault("_ia_factura_resumen", None)
 st.session_state.setdefault("_ia_factura_error", "")
 st.session_state.setdefault("_ia_factura_firma", "")
 st.session_state.setdefault("_draft_last_sig", "")
+st.session_state.setdefault("cxp_cuentas_yape_map", {})
+st.session_state.setdefault("cxp_pagos_manuales_map", {})
+
+
+def _cargar_cxp_meta_disco() -> dict:
+    if not os.path.exists(_CXP_CUENTAS_PATH):
+        return {"cuentas_yape": {}, "pagos_manuales": {}}
+    try:
+        with open(_CXP_CUENTAS_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return {
+                "cuentas_yape": data.get("cuentas_yape") or {},
+                "pagos_manuales": data.get("pagos_manuales") or {},
+            }
+    except Exception:
+        pass
+    return {"cuentas_yape": {}, "pagos_manuales": {}}
+
+
+def _guardar_cxp_meta_disco():
+    try:
+        tmp = _CXP_CUENTAS_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "cuentas_yape": st.session_state.get("cxp_cuentas_yape_map") or {},
+                    "pagos_manuales": st.session_state.get("cxp_pagos_manuales_map") or {},
+                },
+                f,
+                ensure_ascii=False,
+            )
+        os.replace(tmp, _CXP_CUENTAS_PATH)
+    except Exception:
+        pass
+
+
+if not st.session_state.get("cxp_cuentas_yape_map") and not st.session_state.get("cxp_pagos_manuales_map"):
+    _cxp_meta_boot = _cargar_cxp_meta_disco()
+    st.session_state["cxp_cuentas_yape_map"] = _cxp_meta_boot["cuentas_yape"]
+    st.session_state["cxp_pagos_manuales_map"] = _cxp_meta_boot["pagos_manuales"]
 
 
 def _limpiar_txt_ui(val, default: str = "") -> str:
@@ -876,7 +918,11 @@ def _generar_excel_cxp_por_proveedor(df_cxp: pd.DataFrame) -> bytes:
     hdr_fill = PatternFill("solid", fgColor="1B6B3A")
     ok_fill = PatternFill("solid", fgColor="D9EAD3")
     pend_fill = PatternFill("solid", fgColor="F4CCCC")
-    headers = ["ORDEN", "FECHA PEDIDO", "FECHA PAGO", "SEM", "OP", "PROVEEDOR", "MONTO", "ESTADO", "SALDO PENDIENTE", "FACTURAS"]
+    headers = [
+        "FECHA PEDIDO", "FECHA PAGO", "SEM", "OP", "PROVEEDOR", "ORDEN",
+        "MONTO DEUDA", "MONTO PAGADO", "SALDO RESTANTE", "SALDO A FAVOR",
+        "ESTADO", "MÉTODO PAGO", "FACTURA", "CUENTA / YAPE",
+    ]
     ws_res = wb.active
     ws_res.title = "RESUMEN"
 
@@ -886,29 +932,38 @@ def _generar_excel_cxp_por_proveedor(df_cxp: pd.DataFrame) -> bytes:
             c = ws.cell(row=1, column=col_i)
             c.fill, c.font, c.border = hdr_fill, Font(name="Calibri", size=10, bold=True, color="FFFFFF"), border
         for _, r in sub_df.iterrows():
-            cancelado = str(r.get("estado_pago") or "").upper() == "CANCELADO"
-            monto = float(r.get("monto_total") or 0.0)
+            est_txt = str(r.get("ESTADO") or "Pendiente").upper()
+            cancelado = "CANCELADO" in est_txt
             ws.append([
-                _limpiar_txt_ui(r.get("codigo_orden"), ""), _limpiar_txt_ui(r.get("fecha_pedido"), ""),
-                _limpiar_txt_ui(r.get("fecha_pago"), "") if cancelado else "", _limpiar_txt_ui(r.get("sem"), ""),
-                _limpiar_txt_ui(r.get("op"), ""), _limpiar_prov(r.get("proveedor")), round(monto, 2),
-                "CANCELADO" if cancelado else "PENDIENTE", 0.0 if cancelado else round(monto, 2),
-                _limpiar_txt_ui(r.get("facturas_texto"), ""),
+                _limpiar_txt_ui(r.get("FECHA_PEDIDO"), ""),
+                _limpiar_txt_ui(r.get("FECHA_PAGO"), "") if cancelado else "",
+                _limpiar_txt_ui(r.get("SEM"), ""),
+                _limpiar_txt_ui(r.get("OP"), ""),
+                _limpiar_prov(r.get("PROVEEDOR")),
+                _limpiar_txt_ui(r.get("ORDEN"), ""),
+                round(float(r.get("MONTO_DEUDA") or 0.0), 2),
+                round(float(r.get("MONTO_PAGADO") or 0.0), 2),
+                round(float(r.get("SALDO_RESTANTE") or 0.0), 2),
+                round(float(r.get("SALDO_A_FAVOR") or 0.0), 2),
+                "CANCELADO" if cancelado else "PENDIENTE",
+                _limpiar_txt_ui(r.get("METODO_PAGO"), ""),
+                _limpiar_txt_ui(r.get("FACTURA"), ""),
+                _limpiar_txt_ui(r.get("CUENTA_YAPE"), ""),
             ])
             curr_r = ws.max_row
-            for c_i in range(1, 11):
+            for c_i in range(1, len(headers) + 1):
                 cell = ws.cell(row=curr_r, column=c_i)
                 cell.border = border
-                if c_i in (7, 9):
+                if c_i in (7, 8, 9, 10):
                     cell.number_format = '"S/ "#,##0.00'
-                if c_i == 8:
+                if c_i == 11:
                     cell.fill = ok_fill if cancelado else pend_fill
 
     if not df_cxp.empty:
         _escribir_hoja(ws_res, df_cxp)
-        for prov in sorted({str(p).strip().upper() for p in df_cxp["proveedor"].dropna() if str(p).strip()}):
+        for prov in sorted({str(p).strip().upper() for p in df_cxp["PROVEEDOR"].dropna() if str(p).strip()}):
             ws_p = wb.create_sheet(title=re.sub(r"[\\/*?:\[\]]", "_", prov)[:31] or "PROV")
-            _escribir_hoja(ws_p, df_cxp[df_cxp["proveedor"].astype(str).str.upper() == prov])
+            _escribir_hoja(ws_p, df_cxp[df_cxp["PROVEEDOR"].astype(str).str.upper() == prov])
     bio = io.BytesIO()
     wb.save(bio)
     return bio.getvalue()
@@ -1181,6 +1236,206 @@ def _sincronizar_ordenes_y_cuentas(filas_pres: list[dict], anio_def: str = "2027
         fn_sync_cxp(filas_actualizadas, anio_def=anio_def)
     _limpiar_cache_bd()
     return filas_actualizadas
+
+
+def _construir_cxp_consolidado() -> list[dict]:
+    """Construye la tabla consolidada de Cuentas por pagar desde Presupuestos + BD,
+    aplicando arrastre FIFO de pagos por proveedor y fecha de pedido."""
+    cuentas_bd = _cached_cuentas() if st.session_state.get("_cxp_force_reload", True) else (st.session_state.get("cxp_rows_cache") or _cached_cuentas())
+    st.session_state["cxp_rows_cache"] = cuentas_bd
+    st.session_state["_cxp_force_reload"] = False
+
+    cuentas_yape_map = st.session_state.get("cxp_cuentas_yape_map") or {}
+    pagos_man_map = st.session_state.get("cxp_pagos_manuales_map") or {}
+
+    grupos: dict[str, dict] = {}
+
+    # 1) Base desde Presupuestos en memoria (ACTIVO + guardados)
+    for _k, filas in (st.session_state.get("presupuestos_guardados_bd") or {}).items():
+        if not isinstance(filas, list):
+            continue
+        for f in filas:
+            prov = _limpiar_prov(f.get("PROVEEDOR"))
+            if not prov:
+                continue
+            ord_c = _obtener_orden(f)
+            anio_c = _limpiar_txt_ui(f.get("AÑO"), str(date.today().year))
+            op_c = _limpiar_txt_ui(f.get("OP"), "ACP").upper()
+            sem_c = _norm_sem(f.get("SEM")) or "0"
+            clave = ord_c if ord_c else f"{anio_c}|{op_c}|{sem_c}|{prov}"
+            g = grupos.setdefault(clave, {
+                "KEY": clave,
+                "ORDEN": ord_c,
+                "AÑO": anio_c,
+                "OP": op_c,
+                "SEM": sem_c,
+                "PROVEEDOR": prov,
+                "FECHA_PEDIDO": _limpiar_txt_ui(f.get("FECHA_PEDIDO"), str(date.today())),
+                "FECHA_PAGO": "",
+                "MONTO_DEUDA": 0.0,
+                "PAGADO_PRES": 0.0,
+                "ITEMS_TOTAL": 0,
+                "ITEMS_CANC": 0,
+                "METODOS": set(),
+                "FACTURAS": set(),
+            })
+            tot_i = round(float(f.get("TOTAL") or 0.0), 2)
+            g["MONTO_DEUDA"] = round(g["MONTO_DEUDA"] + tot_i, 2)
+            g["ITEMS_TOTAL"] += 1
+            if _parse_cancelado(f.get("ESTADO PAGO"), fallback=bool(f.get("CANCELADO", False))):
+                g["ITEMS_CANC"] += 1
+                g["PAGADO_PRES"] = round(g["PAGADO_PRES"] + tot_i, 2)
+            met = _limpiar_txt_ui(f.get("MÉTODO PAGO"), "")
+            if met:
+                for p_m in re.split(r"[,;]+", met):
+                    if p_m.strip():
+                        g["METODOS"].add(p_m.strip())
+            fac = _limpiar_txt_ui(f.get("NÚMERO DE FACTURA"), "")
+            if fac:
+                for p_f in re.split(r"[,;]+", fac):
+                    if p_f.strip():
+                        g["FACTURAS"].add(p_f.strip().upper())
+
+    # 2) Complementar desde BD (sin duplicar órdenes ya presentes en memoria)
+    for c in (cuentas_bd or []):
+        prov = _limpiar_prov(c.get("proveedor"))
+        if not prov:
+            continue
+        ord_c = _limpiar_txt_ui(c.get("codigo_orden"), "").upper()
+        anio_c = _limpiar_txt_ui(c.get("anio"), str(date.today().year))
+        op_c = _limpiar_txt_ui(c.get("op"), "ACP").upper()
+        sem_c = _norm_sem(c.get("sem")) or "0"
+        clave = ord_c if ord_c else f"{anio_c}|{op_c}|{sem_c}|{prov}"
+        if clave in grupos:
+            g = grupos[clave]
+            if not g["FECHA_PAGO"] and _limpiar_txt_ui(c.get("fecha_pago"), ""):
+                g["FECHA_PAGO"] = _limpiar_txt_ui(c.get("fecha_pago"), "")
+            if _limpiar_txt_ui(c.get("facturas_texto"), ""):
+                for p_f in re.split(r"[,;]+", str(c.get("facturas_texto"))):
+                    if p_f.strip():
+                        g["FACTURAS"].add(p_f.strip().upper())
+            if _limpiar_txt_ui(c.get("metodo_pago"), ""):
+                for p_m in re.split(r"[,;]+", str(c.get("metodo_pago"))):
+                    if p_m.strip():
+                        g["METODOS"].add(p_m.strip())
+            continue
+
+        monto_bd = round(float(c.get("monto_total") or 0.0), 2)
+        canc_bd = _parse_cancelado(c.get("estado_pago"), fallback=False)
+        metodos_s = {p.strip() for p in re.split(r"[,;]+", _limpiar_txt_ui(c.get("metodo_pago"), "")) if p.strip()}
+        facturas_s = {p.strip().upper() for p in re.split(r"[,;]+", _limpiar_txt_ui(c.get("facturas_texto"), "")) if p.strip()}
+        grupos[clave] = {
+            "KEY": clave,
+            "ORDEN": ord_c,
+            "AÑO": anio_c,
+            "OP": op_c,
+            "SEM": sem_c,
+            "PROVEEDOR": prov,
+            "FECHA_PEDIDO": _limpiar_txt_ui(c.get("fecha_pedido"), str(date.today())),
+            "FECHA_PAGO": _limpiar_txt_ui(c.get("fecha_pago"), "") if canc_bd else "",
+            "MONTO_DEUDA": monto_bd,
+            "PAGADO_PRES": monto_bd if canc_bd else 0.0,
+            "ITEMS_TOTAL": 1,
+            "ITEMS_CANC": 1 if canc_bd else 0,
+            "METODOS": metodos_s,
+            "FACTURAS": facturas_s,
+        }
+
+    # 3) Agrupar por proveedor y aplicar arrastre FIFO de pagos / saldo a favor
+    por_prov: dict[str, list[dict]] = {}
+    for g in grupos.values():
+        por_prov.setdefault(g["PROVEEDOR"], []).append(g)
+
+    filas_finales = []
+    for prov, items in sorted(por_prov.items()):
+        items.sort(key=lambda x: (str(x.get("FECHA_PEDIDO") or ""), str(x.get("ORDEN") or "")))
+        excedente = 0.0
+        for it in items:
+            meta_p = pagos_man_map.get(it["KEY"]) or {}
+            deuda = round(float(it.get("MONTO_DEUDA") or 0.0), 2)
+            pagado_base = float(meta_p["monto_pagado"]) if "monto_pagado" in meta_p else float(it.get("PAGADO_PRES") or 0.0)
+            pagado_total_disp = round(pagado_base + excedente, 2)
+
+            if pagado_total_disp >= deuda and deuda > 0:
+                pagado_aplicado = deuda
+                saldo_rest = 0.0
+                excedente = round(pagado_total_disp - deuda, 2)
+                estado_final = "Cancelado"
+            elif deuda == 0 and it.get("ITEMS_TOTAL", 0) > 0 and it.get("ITEMS_CANC", 0) == it.get("ITEMS_TOTAL", 0):
+                pagado_aplicado = 0.0
+                saldo_rest = 0.0
+                estado_final = "Cancelado"
+            else:
+                pagado_aplicado = round(min(deuda, pagado_total_disp), 2)
+                saldo_rest = round(max(0.0, deuda - pagado_aplicado), 2)
+                excedente = 0.0
+                estado_final = "Pendiente"
+
+            if meta_p.get("estado_forzado") == "Cancelado" and saldo_rest > 0:
+                pagado_aplicado = deuda
+                saldo_rest = 0.0
+                estado_final = "Cancelado"
+
+            fecha_pago = _limpiar_txt_ui(meta_p.get("fecha_pago") or it.get("FECHA_PAGO"), "")
+            if estado_final == "Cancelado" and not fecha_pago:
+                fecha_pago = str(date.today())
+            elif estado_final == "Pendiente":
+                fecha_pago = ""
+
+            filas_finales.append({
+                "KEY": it["KEY"],
+                "ORDEN": it["ORDEN"],
+                "PROVEEDOR": prov,
+                "FECHA_PEDIDO": it["FECHA_PEDIDO"],
+                "FECHA_PAGO": fecha_pago,
+                "SEM": it["SEM"],
+                "OP": it["OP"],
+                "MONTO_DEUDA": deuda,
+                "MONTO_PAGADO": pagado_aplicado,
+                "SALDO_RESTANTE": saldo_rest,
+                "SALDO_A_FAVOR": 0.0,
+                "ESTADO": estado_final,
+                "METODO_PAGO": ", ".join(sorted(it["METODOS"])),
+                "FACTURA": ", ".join(sorted(it["FACTURAS"])),
+                "CUENTA_YAPE": _limpiar_txt_ui(cuentas_yape_map.get(prov), ""),
+                "ITEMS_TOTAL": it["ITEMS_TOTAL"],
+                "ITEMS_CANC": it["ITEMS_CANC"],
+            })
+
+        # Si quedó saldo a favor después de cubrir todas las deudas del proveedor, se refleja en su última fila
+        if excedente > 0 and filas_finales:
+            filas_finales[-1]["SALDO_A_FAVOR"] = round(excedente, 2)
+
+    return filas_finales
+
+
+def _propagar_estado_cxp_a_presupuestos(orden_key: str, proveedor: str, estado_nuevo: str, fecha_pago: str):
+    """Bidireccionalidad: al marcar Cancelado/Pendiente en Cuentas por pagar, actualiza los ítems en Presupuestos."""
+    canc = estado_nuevo.strip().lower() == "cancelado"
+    est_str = "🟢 Cancelado" if canc else "🔴 Pendiente"
+    cambio_activo = False
+    for k, filas in (st.session_state.get("presupuestos_guardados_bd") or {}).items():
+        if not isinstance(filas, list):
+            continue
+        for f in filas:
+            ord_f = _obtener_orden(f)
+            prov_f = _limpiar_prov(f.get("PROVEEDOR"))
+            clave_f = ord_f if ord_f else f"{f.get('AÑO')}|{f.get('OP')}|{_norm_sem(f.get('SEM')) or '0'}|{prov_f}"
+            if clave_f == orden_key and prov_f == proveedor:
+                f["CANCELADO"] = canc
+                f["ESTADO PAGO"] = est_str
+                if k == "ACTIVO":
+                    cambio_activo = True
+    if cambio_activo:
+        _guardar_borrador_activo_disco(st.session_state.presupuestos_guardados_bd.get("ACTIVO") or [])
+        st.session_state["_pres_grid_nonce"] += 1
+
+    fn_upd = getattr(db, "actualizar_estado_cuenta_bd", None)
+    if callable(fn_upd) and orden_key.startswith("ORD-"):
+        try:
+            fn_upd(orden_key, "CANCELADO" if canc else "PENDIENTE", fecha_pago if canc else "")
+        except Exception:
+            pass
 
 
 _restaurar_sesion_query_params()
@@ -1944,21 +2199,168 @@ elif modulo == "Presupuestos":
                     key=f"btn_dl_guard_pdf_{sel_g}",
                 )
 
-# 3. CUENTAS POR PAGAR
+# 3. CUENTAS POR PAGAR (REDISEÑADO: ESTILO FOSSO_GRID + ARRASTRE FIFO + BIDIRECCIONAL)
 elif modulo == "Cuentas por pagar":
-    if "cxp_rows_cache" not in st.session_state or st.session_state.get("_cxp_force_reload", True):
-        st.session_state["cxp_rows_cache"] = _cached_cuentas()
-        st.session_state["_cxp_force_reload"] = False
-    cuentas = st.session_state.get("cxp_rows_cache") or []
-    df_c = pd.DataFrame(cuentas) if cuentas else pd.DataFrame(columns=["id_cuenta", "codigo_orden", "fecha_pedido", "fecha_pago", "sem", "op", "proveedor", "monto_total", "estado_pago", "metodo_pago", "facturas_texto"])
-    if not df_c.empty:
-        df_c["monto_total"] = pd.to_numeric(df_c["monto_total"], errors="coerce").fillna(0.0)
-        df_c["ESTADO_EXCEL"] = df_c["estado_pago"].astype(str).str.upper().apply(lambda s: "CANCELADO" if s == "CANCELADO" else "PENDIENTE")
-        df_c["SALDO_PENDIENTE"] = df_c.apply(lambda r: 0.0 if r["ESTADO_EXCEL"] == "CANCELADO" else round(float(r["monto_total"]), 2), axis=1)
-        st.download_button("📥 Excel por proveedor", data=_generar_excel_cxp_por_proveedor(df_c), file_name=f"CUENTAS_POR_PAGAR_{date.today().year}_FOSSO.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-        st.dataframe(df_c, use_container_width=True, hide_index=True)
+    filas_cxp_all = _construir_cxp_consolidado()
+    if not filas_cxp_all:
+        st.info("No hay cuentas por pagar registradas aún. Crea una orden y envíala a Presupuestos.")
     else:
-        st.info("No hay cuentas por pagar.")
+        provs_cxp = sorted({f["PROVEEDOR"] for f in filas_cxp_all if f.get("PROVEEDOR")})
+        top_c1, top_c2, top_c3 = st.columns([2.4, 2.2, 1.4], vertical_alignment="bottom")
+        prov_filtro = top_c1.selectbox(
+            "Filtrar por PROVEEDOR",
+            options=["Todos"] + provs_cxp,
+            key="cxp_filtro_proveedor_unico",
+        )
+        filas_filtradas = (
+            [f for f in filas_cxp_all if f["PROVEEDOR"] == prov_filtro]
+            if prov_filtro != "Todos"
+            else filas_cxp_all
+        )
+
+        cta_val = ""
+        if prov_filtro != "Todos":
+            cta_val = top_c2.text_input(
+                f"CUENTA / YAPE de {prov_filtro}",
+                value=st.session_state.cxp_cuentas_yape_map.get(prov_filtro, ""),
+                placeholder="Ej. BCP 570-1234567-0-12 / Yape 999888777",
+                key=f"cxp_cta_yape_{prov_filtro}",
+            )
+            if cta_val != st.session_state.cxp_cuentas_yape_map.get(prov_filtro, ""):
+                st.session_state.cxp_cuentas_yape_map[prov_filtro] = cta_val.strip()
+                _guardar_cxp_meta_disco()
+                for ff in filas_filtradas:
+                    ff["CUENTA_YAPE"] = cta_val.strip()
+
+        df_export = pd.DataFrame(filas_filtradas)
+        top_c3.download_button(
+            "📥 Excel por proveedor",
+            data=_generar_excel_cxp_por_proveedor(pd.DataFrame(filas_cxp_all)),
+            file_name=f"CUENTAS_POR_PAGAR_{date.today().year}_FOSSO.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+        )
+
+        # Estilo visual FOSSO_GRID para la tabla
+        st.markdown(
+            """
+            <style>
+            div[data-testid="stDataEditor"] thead th {
+                background-color: #1B6B3A !important;
+                color: #FFFFFF !important;
+                font-weight: 600 !important;
+                font-size: 12px !important;
+            }
+            </style>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        cols_cxp_ui = [
+            "SEL", "FECHA_PEDIDO", "FECHA_PAGO", "SEM", "OP", "PROVEEDOR",
+            "MONTO_DEUDA", "MONTO_PAGADO", "SALDO_RESTANTE", "SALDO_A_FAVOR",
+            "ESTADO", "METODO_PAGO", "FACTURA", "CUENTA_YAPE",
+        ]
+        df_ui_cxp = pd.DataFrame([{"SEL": False, **r} for r in filas_filtradas])[cols_cxp_ui]
+        nonce_cxp = st.session_state.get("_cxp_editor_nonce", 0)
+        df_edit_cxp = st.data_editor(
+            df_ui_cxp,
+            use_container_width=True,
+            hide_index=True,
+            height=430,
+            disabled=["FECHA_PEDIDO", "SEM", "OP", "PROVEEDOR", "MONTO_DEUDA", "SALDO_RESTANTE", "SALDO_A_FAVOR"],
+            column_config={
+                "SEL": st.column_config.CheckboxColumn("☐", default=False, width="small"),
+                "FECHA_PEDIDO": st.column_config.TextColumn("FECHA PEDIDO", width="small"),
+                "FECHA_PAGO": st.column_config.TextColumn("FECHA PAGO", width="small"),
+                "SEM": st.column_config.TextColumn("SEM", width="small"),
+                "OP": st.column_config.TextColumn("OP", width="small"),
+                "PROVEEDOR": st.column_config.TextColumn("PROVEEDOR", width="medium"),
+                "MONTO_DEUDA": st.column_config.NumberColumn("MONTO DEUDA", format="S/ %.2f", width="small"),
+                "MONTO_PAGADO": st.column_config.NumberColumn("MONTO PAGADO", format="S/ %.2f", step=1.0, width="small"),
+                "SALDO_RESTANTE": st.column_config.NumberColumn("SALDO RESTANTE", format="S/ %.2f", width="small"),
+                "SALDO_A_FAVOR": st.column_config.NumberColumn("SALDO A FAVOR", format="S/ %.2f", width="small"),
+                "ESTADO": st.column_config.SelectboxColumn("ESTADO", options=["Pendiente", "Cancelado"], width="small"),
+                "METODO_PAGO": st.column_config.TextColumn("MÉTODO PAGO", width="medium"),
+                "FACTURA": st.column_config.TextColumn("FACTURA", width="medium"),
+                "CUENTA_YAPE": st.column_config.TextColumn("CUENTA / YAPE", width="medium"),
+            },
+            key=f"editor_cxp_fosso_{prov_filtro}_{nonce_cxp}",
+        )
+
+        # Barra de acciones (Guardar cambios + Abonar con arrastre automático)
+        a_col1, a_col2, a_col3 = st.columns([1.8, 1.8, 2.4], vertical_alignment="bottom")
+        if a_col1.button("💾 Guardar cambios y sincronizar", type="primary", use_container_width=True, key="btn_save_cxp_fosso"):
+            registros_ed = df_edit_cxp.to_dict("records")
+            pagos_map = dict(st.session_state.get("cxp_pagos_manuales_map") or {})
+            cuentas_map = dict(st.session_state.get("cxp_cuentas_yape_map") or {})
+            for orig, ed in zip(filas_filtradas, registros_ed):
+                key_o = orig["KEY"]
+                est_ed = str(ed.get("ESTADO") or "Pendiente").strip()
+                pag_ed = round(float(ed.get("MONTO_PAGADO") or 0.0), 2)
+                fp_ed = _limpiar_txt_ui(ed.get("FECHA_PAGO"), "")
+                if est_ed == "Cancelado" and not fp_ed:
+                    fp_ed = str(date.today())
+                if est_ed != orig["ESTADO"] or abs(pag_ed - orig["MONTO_PAGADO"]) > 0.01 or fp_ed != orig["FECHA_PAGO"]:
+                    pagos_map[key_o] = {
+                        "monto_pagado": pag_ed,
+                        "fecha_pago": fp_ed,
+                        "estado_forzado": "Cancelado" if est_ed == "Cancelado" else "",
+                    }
+                    _propagar_estado_cxp_a_presupuestos(key_o, orig["PROVEEDOR"], est_ed, fp_ed)
+                cta_ed = _limpiar_txt_ui(ed.get("CUENTA_YAPE"), "")
+                if cta_ed:
+                    cuentas_map[orig["PROVEEDOR"]] = cta_ed
+            st.session_state["cxp_pagos_manuales_map"] = pagos_map
+            st.session_state["cxp_cuentas_yape_map"] = cuentas_map
+            _guardar_cxp_meta_disco()
+            st.session_state["_cxp_editor_nonce"] += 1
+            st.toast("Cuentas por pagar sincronizadas con arrastre automático.", icon="🟢")
+            st.rerun()
+
+        if prov_filtro != "Todos":
+            abono_global = a_col2.number_input("Abono rápido al proveedor (S/)", min_value=0.0, value=0.0, step=50.0, key="cxp_abono_rapido")
+            if a_col3.button("Aplicar abono FIFO (deuda más antigua → siguiente)", use_container_width=True, disabled=(abono_global <= 0)):
+                pagos_map = dict(st.session_state.get("cxp_pagos_manuales_map") or {})
+                restante_ab = round(float(abono_global), 2)
+                for f_p in filas_filtradas:
+                    if restante_ab <= 0:
+                        break
+                    if f_p["SALDO_RESTANTE"] <= 0:
+                        continue
+                    aplicar = round(min(restante_ab, f_p["SALDO_RESTANTE"]), 2)
+                    nuevo_pagado = round(f_p["MONTO_PAGADO"] + aplicar, 2)
+                    restante_ab = round(restante_ab - aplicar, 2)
+                    est_n = "Cancelado" if nuevo_pagado >= f_p["MONTO_DEUDA"] else "Pendiente"
+                    fp_n = str(date.today()) if est_n == "Cancelado" else ""
+                    pagos_map[f_p["KEY"]] = {"monto_pagado": nuevo_pagado, "fecha_pago": fp_n, "estado_forzado": ""}
+                    if est_n == "Cancelado":
+                        _propagar_estado_cxp_a_presupuestos(f_p["KEY"], prov_filtro, est_n, fp_n)
+                # Si todavía sobró dinero, lo guardamos en la primera fila para que el motor FIFO lo refleje como SALDO A FAVOR
+                if restante_ab > 0 and filas_filtradas:
+                    first_k = filas_filtradas[0]["KEY"]
+                    prev_p = float((pagos_map.get(first_k) or {}).get("monto_pagado", filas_filtradas[0]["MONTO_PAGADO"]))
+                    pagos_map[first_k] = {"monto_pagado": round(prev_p + restante_ab, 2), "fecha_pago": str(date.today()), "estado_forzado": ""}
+                st.session_state["cxp_pagos_manuales_map"] = pagos_map
+                _guardar_cxp_meta_disco()
+                st.session_state["_cxp_editor_nonce"] += 1
+                st.toast(f"Abono de {_fmt_soles(abono_global)} aplicado a {prov_filtro}.", icon="🟢")
+                st.rerun()
+
+        # Aviso discreto inferior en letras rojas de deudas pendientes
+        pend_por_prov: dict[str, float] = {}
+        for f in filas_cxp_all:
+            if f["SALDO_RESTANTE"] > 0:
+                pend_por_prov[f["PROVEEDOR"]] = round(pend_por_prov.get(f["PROVEEDOR"], 0.0) + f["SALDO_RESTANTE"], 2)
+        if pend_por_prov:
+            total_pend_global = sum(pend_por_prov.values())
+            detalle_p = ", ".join(f"{p} ({_fmt_soles(m)})" for p, m in sorted(pend_por_prov.items(), key=lambda x: -x[1]))
+            st.markdown(
+                f"<div style='margin-top:8px;font-size:11.5px;color:#c0392b;'>"
+                f"Deudas pendientes: <b>{_fmt_soles(total_pend_global)}</b> — {detalle_p}"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
 
 # 4. CERRAR PRESUPUESTOS
 elif modulo == "Cerrar presupuestos":
