@@ -36,7 +36,7 @@ MODULOS = [
     "Control de precios",
 ]
 
-RUBROS_EXONERADOS_IGV = {"verduras"}
+RUBROS_EXONERADOS_IGV = {"verduras", "frutas"}
 
 DEFAULT_OPERACIONES = [
     "ACP",
@@ -141,13 +141,13 @@ def _limpiar_prov(val) -> str:
     return txt
 
 
-def _es_verdura(rubro: str) -> bool:
+def _es_exonerado_igv(rubro: str) -> bool:
     return str(rubro or "").strip().lower() in RUBROS_EXONERADOS_IGV
 
 
 def _calc_sin_igv(total: float, rubro: str) -> float:
     tot = round(float(total or 0.0), 2)
-    return tot if _es_verdura(rubro) else round(tot / 1.18, 2)
+    return tot if _es_exonerado_igv(rubro) else round(tot / 1.18, 2)
 
 
 def _fmt_soles(val: float) -> str:
@@ -251,6 +251,83 @@ def _predecir_rubro(insumo: str, proveedor: str) -> str:
         if isinstance(res, (tuple, list)) and res:
             return str(res[0])
     return "Insumos menores"
+
+
+def _clasificar_rubro_inteligente(insumo: str, proveedor: str = "", rubros_opts: list[str] | None = None) -> str:
+    opts = rubros_opts or _lista_rubros()
+
+    def _match_opt(nombre: str) -> str:
+        for o in opts:
+            if o.strip().lower() == nombre.strip().lower():
+                return o
+        return nombre
+
+    txt = re.sub(r"\s+", " ", str(insumo or "").strip().lower())
+    if not txt:
+        return _match_opt("Insumos menores")
+
+    # 1. Frutas
+    if any(k in txt for k in [
+        "cocona", "platano", "plátano", "banana", "manzana", "pera", "naranja",
+        "mandarina", "papaya", "piña", "pina", "mango", "uva", "fresa", "sandia",
+        "sandía", "melon", "melón", "palta", "maracuya", "maracuyá", "limon", "limón",
+        "chirimoya", "granadilla", "kiwi", "durazno", "tuna", "arandano", "arándano",
+    ]):
+        return _match_opt("Frutas")
+
+    # 2. Verduras / Hortalizas / Tubérculos frescos
+    if any(k in txt for k in [
+        "arveja", "camote", "cebolla", "repollo", "culantro", "espinaca", "lechuga",
+        "pepinillo", "pimiento", "rabanito", "tomate", "zanahoria", "apio", "poro",
+        "zapallo", "choclo", "maiz morado", "maíz morado", "brocoli", "brócoli",
+        "coliflor", "berenjena", "vainita", "ajo", "kion", "jengibre", "beterraga",
+        "nabo", "acelga", "albahaca", "hierba buena", "hierbabuena", "rocoto", "aji", "ají",
+        "papa ", "papa", "yuca", "olluco", "oca", "mashua",
+    ]):
+        return _match_opt("Verduras")
+
+    # 3. Carnes
+    if any(k in txt for k in [
+        "pollo", "gallina", "res ", "carne", "cerdo", "chancho", "churrasco",
+        "panceta", "mondongo", "molleja", "higado", "hígado", "pavita", "pavo",
+        "cordero", "cabrito", "pescado", "tilapia", "bonito", "jurel", "caballa",
+        "langostino", "camaron", "camarón", "atun filete",
+    ]):
+        return _match_opt("Carnes")
+
+    # 4. Embutidos
+    if any(k in txt for k in [
+        "hot dog", "salchicha", "jamon", "jamón", "chorizo", "tocino", "mortadela", "cabano",
+    ]):
+        return _match_opt("Embutidos")
+
+    # 5. Lácteos
+    if any(k in txt for k in [
+        "leche", "queso", "yogurt", "mantequilla", "crema de leche", "natilla",
+    ]):
+        return _match_opt("Lácteos")
+
+    # 6. Abarrotes
+    if any(k in txt for k in [
+        "arroz", "azucar", "azúcar", "aceite", "fideo", "tallarin", "tallarín",
+        "lenteja", "frejol", "frijol", "garbanzo", "alverja", "arveja partida",
+        "sal ", "sal x", "aji nomoto", "ajinomoto", "conserva", "atun", "atún",
+        "galleta", "avena", "quinua", "chocolate para taza", "gelatina", "harina",
+        "maicena", "vinagre", "sillao", "mayonesa", "mostaza", "ketchup", "mani", "maní",
+    ]):
+        return _match_opt("Abarrotes")
+
+    # 7. Limpieza / Descartables
+    if any(k in txt for k in [
+        "lejia", "lejía", "detergente", "lavavajilla", "desinfectante", "trapeador",
+        "escoba", "esponja", "bolsa", "taper", "envase", "servilleta", "papel higienico",
+    ]):
+        if any(d in txt for d in ["taper", "envase", "bolsa", "servilleta", "vaso", "plato"]):
+            return _match_opt("Descartables")
+        return _match_opt("Limpieza")
+
+    pred = _predecir_rubro(insumo, proveedor)
+    return _match_opt(pred)
 
 
 def _mapa_historico_proveedores_insumo(op_preferida: str = "") -> dict[str, str]:
@@ -417,17 +494,21 @@ def _fusionar_estado_editor_orden(base_rows: list[dict], df_actual: pd.DataFrame
 
 
 def _recalcular_fila_presupuesto(r: dict, fallback_fecha: str = "") -> dict:
-    rub = str(r.get("RUBRO") or "Insumos menores").strip()
+    prov_limpio = _limpiar_prov(r.get("PROVEEDOR"))
+    ins = str(r.get("INSUMO") or "").strip().upper()
+    rub = str(r.get("RUBRO") or "").strip() or _clasificar_rubro_inteligente(ins, prov_limpio)
     cant = round(float(r.get("CANTIDAD") or 0.0), 2)
     prec = round(float(r.get("PRECIO") or 0.0), 2)
     desc = round(float(r.get("DESCUENTO") or 0.0), 2)
-    tot = round((cant * prec) - desc, 2)
+    tot_calc = round((cant * prec) - desc, 2)
+    manual_total = bool(r.get("TOTAL_MANUAL", False))
+    tot = round(float(r.get("TOTAL")), 2) if (manual_total and r.get("TOTAL") not in (None, "")) else tot_calc
+
     if "ESTADO PAGO" in r and str(r.get("ESTADO PAGO") or "").strip():
         cancelado = _parse_cancelado(r.get("ESTADO PAGO"), fallback=bool(r.get("CANCELADO", False)))
     else:
         cancelado = bool(r.get("CANCELADO", False))
     orden_limpia = str(r.get("ORDEN") or "").strip().upper()
-    prov_limpio = _limpiar_prov(r.get("PROVEEDOR")) or "SIN PROVEEDOR"
     return {
         "ORDEN": orden_limpia,
         "AÑO": str(r.get("AÑO") or "2026").strip(),
@@ -436,12 +517,13 @@ def _recalcular_fila_presupuesto(r: dict, fallback_fecha: str = "") -> dict:
         "FECHA_PEDIDO": str(r.get("FECHA_PEDIDO") or fallback_fecha or date.today()),
         "PROVEEDOR": prov_limpio,
         "RUBRO": rub,
-        "INSUMO": str(r.get("INSUMO") or "").strip().upper(),
+        "INSUMO": ins,
         "UNIDAD": str(r.get("UNIDAD") or "und").strip() or "und",
         "CANTIDAD": cant,
         "PRECIO": prec,
         "DESCUENTO": desc,
         "TOTAL": tot,
+        "TOTAL_MANUAL": manual_total,
         "COSTO SIN IGV": _calc_sin_igv(tot, rub),
         "NÚMERO DE FACTURA": str(r.get("NÚMERO DE FACTURA") or "").strip().upper(),
         "CANCELADO": cancelado,
@@ -466,6 +548,8 @@ def _aplicar_ediciones_editor_a_filas(base_rows: list[dict], editor_key: str, fa
         if 0 <= idx < len(filas):
             fila_upd = dict(filas[idx])
             fila_upd.update(cambios)
+            if "TOTAL" in cambios and "CANTIDAD" not in cambios and "PRECIO" not in cambios and "DESCUENTO" not in cambios:
+                fila_upd["TOTAL_MANUAL"] = True
             if "ESTADO PAGO" in cambios:
                 fila_upd["CANCELADO"] = _parse_cancelado(cambios["ESTADO PAGO"], fila_upd.get("CANCELADO", False))
             filas[idx] = fila_upd
@@ -480,7 +564,7 @@ def _aplicar_ediciones_editor_a_filas(base_rows: list[dict], editor_key: str, fa
     return [_recalcular_fila_presupuesto(r, fallback_fecha) for r in filas if str(r.get("INSUMO") or "").strip()]
 
 
-# ---------- EXPORTADORES FORMATO FOSSO (SIN FILA PROVEEDOR(ES)) ----------
+# ---------- EXPORTADORES FORMATO FOSSO ----------
 def _generar_excel_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedido: str, observaciones: str = "—") -> bytes:
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -555,7 +639,6 @@ def _generar_excel_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedi
             elif c_i == 4:
                 cell.alignment = Alignment(horizontal="right")
 
-    # Autofiltro en Excel para filtrar proveedores y columnas
     ws.auto_filter.ref = f"A{hdr_row}:E{max(hdr_row, last_row)}"
 
     widths = [22, 44, 14, 14, 26]
@@ -751,7 +834,7 @@ def _generar_excel_reporte_presupuesto(filas: list[dict], anio: str, sem: str, o
         est = str(f.get("ESTADO PAGO") or ("Cancelado" if f.get("CANCELADO") else "Pendiente")).replace("🟢 ", "").replace("🔴 ", "")
         eerr = str(f.get("EERR") or (fn_eerr(rub) if callable(fn_eerr) else "Costo de ventas - Materia prima"))
 
-        prec_sin_formula = f'=IF(LOWER(F{idx})="verduras",K{idx},ROUND(K{idx}/1.18,2))'
+        prec_sin_formula = f'=IF(OR(LOWER(F{idx})="verduras",LOWER(F{idx})="frutas"),K{idx},ROUND(K{idx}/1.18,2))'
         tot_formula = f"=ROUND((I{idx}*K{idx})-L{idx},2)"
 
         vals = [
@@ -842,7 +925,7 @@ def _sincronizar_ordenes_y_cuentas(filas_pres: list[dict], anio_def: str = "2026
     for f in filas_pres:
         op = str(f.get("OP") or "ACP").strip().upper()
         sem = _norm_sem(f.get("SEM")) or "0"
-        prov = _limpiar_prov(f.get("PROVEEDOR")) or "SIN PROVEEDOR"
+        prov = _limpiar_prov(f.get("PROVEEDOR"))
         anio = str(f.get("AÑO") or anio_def).strip()
         grupos.setdefault((anio, op, sem, prov), []).append(f)
 
@@ -917,7 +1000,7 @@ def _evaluar_observaciones_cierre(filas: list[dict], evidencias_count: int) -> l
     return faltantes
 
 
-# ---------------- PORTADA / LOGIN / CAMBIAR CONTRASEÑA / BIENVENIDA ----------------
+# ---------------- PORTADA / LOGIN ----------------
 if not st.session_state.entro_erp:
     login_ui.render_auth_screen(LOGO_PATH, auth, db)
     st.stop()
@@ -1128,7 +1211,6 @@ if modulo == "Orden de pedido":
                 + ", ".join(f"{k}: {v} ÍTEM(S)" for k, v in resumen_bloques.items())
             )
 
-        # Fila 1: LIMPIAR BORRADOR + SIGUIENTE -> ENVIAR A PRESUPUESTOS (alineados)
         b_col1, b_col2 = st.columns([1.4, 3.6], vertical_alignment="center")
         if b_col1.button("LIMPIAR BORRADOR", use_container_width=True):
             st.session_state.borrador_orden_items = []
@@ -1138,9 +1220,9 @@ if modulo == "Orden de pedido":
         if b_col2.button("SIGUIENTE → ENVIAR A PRESUPUESTOS", type="primary", use_container_width=True, disabled=(not filas_validas)):
             filas_pres = []
             for r in filas_validas:
-                prov = _limpiar_prov(r.get("PROVEEDOR")) or "SIN PROVEEDOR"
+                prov = _limpiar_prov(r.get("PROVEEDOR"))
                 ins = r["INSUMO"]
-                rub_pred = _predecir_rubro(ins, prov)
+                rub_pred = _clasificar_rubro_inteligente(ins, prov, rubros_opts)
                 filas_pres.append({
                     "AÑO": anio_ord,
                     "OP": op_ord,
@@ -1155,6 +1237,7 @@ if modulo == "Orden de pedido":
                     "PRECIO": 0.0,
                     "DESCUENTO": 0.0,
                     "TOTAL": 0.0,
+                    "TOTAL_MANUAL": False,
                     "COSTO SIN IGV": 0.0,
                     "NÚMERO DE FACTURA": "",
                     "CANCELADO": False,
@@ -1171,7 +1254,6 @@ if modulo == "Orden de pedido":
             st.session_state.pendiente_modulo = "Presupuestos"
             st.rerun()
 
-        # Fila 2: Solo los dos botones de descarga (Excel y PDF), alineados
         d_col1, d_col2 = st.columns(2, vertical_alignment="center")
         xl_ord_bytes = _generar_excel_orden_pedido(filas_validas, op_ord, sem_ord, str(fecha_ord))
         d_col1.download_button(
@@ -1211,92 +1293,233 @@ elif modulo == "Presupuestos":
         else:
             fallback_fecha = st.session_state.get("_pres_fecha_ref", str(date.today()))
 
+            def _num_seguro(val, default=0.0) -> float:
+                if val is None or val == "":
+                    return default
+                if isinstance(val, (int, float)):
+                    return 0.0 if math.isnan(val) else float(val)
+                txt = str(val).replace("S/", "").replace(" ", "").strip()
+                if "," in txt and "." in txt:
+                    txt = txt.replace(".", "").replace(",", ".")
+                elif "," in txt:
+                    txt = txt.replace(",", ".")
+                try:
+                    n = float(txt)
+                    return 0.0 if math.isnan(n) else n
+                except ValueError:
+                    return default
+
+            def _norm_fila_pres(r: dict) -> dict:
+                prov_raw = r.get("PROVEEDOR")
+                prov_limpio = (
+                    ""
+                    if str(prov_raw or "").strip().upper() in {"", "NONE", "NAN", "NULL", "SIN PROVEEDOR"}
+                    else _limpiar_prov(prov_raw)
+                )
+                ins = str(r.get("INSUMO") or "").strip().upper()
+                rub_actual = str(r.get("RUBRO") or "").strip()
+                if not rub_actual or rub_actual.lower() == "insumos menores":
+                    rub_actual = _clasificar_rubro_inteligente(ins, prov_limpio, rubros_opts)
+
+                cant = round(_num_seguro(r.get("CANTIDAD"), 0.0), 2)
+                prec = round(_num_seguro(r.get("PRECIO"), 0.0), 2)
+                desc = round(_num_seguro(r.get("DESCUENTO"), 0.0), 2)
+                tot_calc = round((cant * prec) - desc, 2)
+
+                manual_total = bool(r.get("TOTAL_MANUAL", False))
+                raw_tot = r.get("TOTAL")
+                if manual_total and raw_tot not in (None, ""):
+                    tot = round(_num_seguro(raw_tot, tot_calc), 2)
+                elif raw_tot not in (None, "") and abs(_num_seguro(raw_tot, tot_calc) - tot_calc) > 0.02 and (cant == 0 or prec == 0):
+                    tot = round(_num_seguro(raw_tot, tot_calc), 2)
+                    manual_total = True
+                else:
+                    tot = tot_calc
+
+                sin_igv = _calc_sin_igv(tot, rub_actual)
+                est_raw = str(r.get("ESTADO PAGO") or r.get("ESTADO") or ("Cancelado" if r.get("CANCELADO") else "Pendiente"))
+                cancelado = _parse_cancelado(est_raw, fallback=bool(r.get("CANCELADO", False)))
+
+                return {
+                    "ORDEN": str(r.get("ORDEN") or "").strip().upper(),
+                    "AÑO": str(r.get("AÑO") or "2026").strip(),
+                    "OP": str(r.get("OP") or "ACP").strip().upper(),
+                    "SEM": _norm_sem(r.get("SEM")) or "0",
+                    "FECHA_PEDIDO": str(r.get("FECHA_PEDIDO") or fallback_fecha),
+                    "PROVEEDOR": prov_limpio,
+                    "RUBRO": rub_actual,
+                    "INSUMO": ins,
+                    "UNIDAD": str(r.get("UNIDAD") or "und").strip() or "und",
+                    "CANTIDAD": cant,
+                    "PRECIO": prec,
+                    "DESCUENTO": desc,
+                    "TOTAL": tot,
+                    "TOTAL_MANUAL": manual_total,
+                    "COSTO SIN IGV": sin_igv,
+                    "NÚMERO DE FACTURA": str(r.get("NÚMERO DE FACTURA") or "").strip().upper(),
+                    "CANCELADO": cancelado,
+                    "ESTADO PAGO": "🟢 Cancelado" if cancelado else "🔴 Pendiente",
+                    "MÉTODO PAGO": str(r.get("MÉTODO PAGO") or "").strip(),
+                    "OBSERVACIONES": str(r.get("OBSERVACIONES") or "").strip(),
+                }
+
+            filas_norm = [_norm_fila_pres(r) for r in filas_activas]
+
             sin_precio_ord = sorted({
                 str(f.get("ORDEN") or "")
-                for f in filas_activas
-                if float(f.get("PRECIO") or 0.0) <= 0
+                for f in filas_norm
+                if _num_seguro(f.get("PRECIO"), 0.0) <= 0
             })
             if sin_precio_ord:
-                st.warning(f"Indicador: **{len(sin_precio_ord)}** orden(es) sin precio aún → {', '.join(sin_precio_ord)}")
+                st.warning(f"Aviso: **{len(sin_precio_ord)}** orden(es) sin precio aún → {', '.join(sin_precio_ord)}")
             else:
                 st.success("Todas las órdenes tienen precio unitario asignado.")
 
+            st.session_state.setdefault("pres_sel_indices", [])
+            sel_actual = [i for i in st.session_state["pres_sel_indices"] if 0 <= i < len(filas_norm)]
+
+            with st.expander("⚡ Asignación rápida en lote (Proveedor / Rubro / Estado / Método / Eliminar)", expanded=True):
+                l1, l2, l3, l4, l5 = st.columns([1.7, 1.5, 1.2, 1.5, 1.1], vertical_alignment="bottom")
+                lote_prov = l1.selectbox("Proveedor lote", [""] + proveedores_opts, key="lote_pres_prov")
+                lote_rub = l2.selectbox("Rubro lote", [""] + rubros_opts, key="lote_pres_rub")
+                lote_est = l3.selectbox("Estado lote", ["", "Pendiente", "Cancelado"], key="lote_pres_est")
+                lote_met = l4.selectbox("Método pago lote", [""] + metodos_opts, key="lote_pres_met")
+                lote_solo_vacio = l5.checkbox("Solo prov. vacío", value=False, key="lote_pres_solo_vacio")
+
+                b_l1, b_l2, b_l3, b_l4, b_l5 = st.columns([1.3, 1.2, 1.2, 1.3, 1.3])
+                if b_l1.button("Aplicar proveedor", disabled=(not lote_prov or not sel_actual), use_container_width=True):
+                    prov_l = _limpiar_prov(lote_prov)
+                    for idx in sel_actual:
+                        if not lote_solo_vacio or not filas_norm[idx]["PROVEEDOR"]:
+                            filas_norm[idx]["PROVEEDOR"] = prov_l
+                    st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_norm
+                    st.rerun()
+
+                if b_l2.button("Aplicar rubro", disabled=(not lote_rub or not sel_actual), use_container_width=True):
+                    for idx in sel_actual:
+                        filas_norm[idx]["RUBRO"] = lote_rub
+                        filas_norm[idx]["COSTO SIN IGV"] = _calc_sin_igv(filas_norm[idx]["TOTAL"], lote_rub)
+                    st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_norm
+                    st.rerun()
+
+                if b_l3.button("Aplicar estado", disabled=(not lote_est or not sel_actual), use_container_width=True):
+                    es_c = lote_est == "Cancelado"
+                    for idx in sel_actual:
+                        filas_norm[idx]["CANCELADO"] = es_c
+                        filas_norm[idx]["ESTADO PAGO"] = "🟢 Cancelado" if es_c else "🔴 Pendiente"
+                    st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_norm
+                    st.rerun()
+
+                if b_l4.button("Aplicar método", disabled=(not lote_met or not sel_actual), use_container_width=True):
+                    for idx in sel_actual:
+                        filas_norm[idx]["MÉTODO PAGO"] = lote_met
+                    st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_norm
+                    st.rerun()
+
+                if b_l5.button(f"🗑️ Eliminar ({len(sel_actual)})", disabled=(not sel_actual), use_container_width=True):
+                    set_rm = set(sel_actual)
+                    filas_norm = [r for i, r in enumerate(filas_norm) if i not in set_rm]
+                    st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_norm
+                    st.session_state["pres_sel_indices"] = []
+                    st.rerun()
+
+                opciones_filas = [
+                    f"{i}: {f['ORDEN']} | {f['INSUMO']} ({f['PROVEEDOR'] or 'SIN PROV.'})"
+                    for i, f in enumerate(filas_norm)
+                ]
+                pick_filas = st.multiselect(
+                    "Seleccionar filas para acción en lote",
+                    options=list(range(len(filas_norm))),
+                    default=sel_actual,
+                    format_func=lambda i: opciones_filas[i],
+                    key="ms_pres_sel_filas",
+                )
+                st.session_state["pres_sel_indices"] = pick_filas
+
             if _fosso_grid is not None:
                 res_grid = _fosso_grid(
-                    rows=filas_activas,
+                    rows=filas_norm,
                     exonerados=list(RUBROS_EXONERADOS_IGV),
                     proveedores=proveedores_opts,
                     rubros=rubros_opts,
                     metodos=metodos_opts,
+                    allow_total_edit=True,
+                    show_formula_hint=False,
                     key="fosso_grid_pres_activo",
                 )
                 if isinstance(res_grid, list) and len(res_grid) > 0:
-                    filas_recalc = [_recalcular_fila_presupuesto(r, fallback_fecha) for r in res_grid]
-                    if filas_recalc != filas_activas:
+                    filas_recalc = []
+                    for i, r in enumerate(res_grid):
+                        prev = filas_norm[i] if i < len(filas_norm) else {}
+                        merged = dict(prev)
+                        merged.update(r)
+                        if prev and _num_seguro(r.get("TOTAL"), 0.0) != _num_seguro(prev.get("TOTAL"), 0.0):
+                            if (
+                                _num_seguro(r.get("CANTIDAD"), 0.0) == _num_seguro(prev.get("CANTIDAD"), 0.0)
+                                and _num_seguro(r.get("PRECIO"), 0.0) == _num_seguro(prev.get("PRECIO"), 0.0)
+                                and _num_seguro(r.get("DESCUENTO"), 0.0) == _num_seguro(prev.get("DESCUENTO"), 0.0)
+                            ):
+                                merged["TOTAL_MANUAL"] = True
+                        filas_recalc.append(_norm_fila_pres(merged))
+                    if filas_recalc != filas_norm:
                         st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_recalc
-                        filas_activas = filas_recalc
                 else:
-                    filas_recalc = [_recalcular_fila_presupuesto(r, fallback_fecha) for r in filas_activas]
+                    filas_recalc = filas_norm
             else:
-                st.caption("Sube `fosso_grid/index.html` a GitHub para activar la grilla con fórmula en vivo.")
                 cols_show = [
-                    "ORDEN", "AÑO", "OP", "SEM", "PROVEEDOR", "RUBRO",
-                    "INSUMO", "UNIDAD", "CANTIDAD", "PRECIO", "DESCUENTO", "TOTAL",
-                    "COSTO SIN IGV", "NÚMERO DE FACTURA", "ESTADO PAGO", "MÉTODO PAGO", "OBSERVACIONES",
+                    "ORDEN", "PROVEEDOR", "RUBRO", "INSUMO", "UNIDAD",
+                    "CANTIDAD", "PRECIO", "DESCUENTO", "TOTAL", "COSTO SIN IGV",
+                    "NÚMERO DE FACTURA", "ESTADO PAGO", "MÉTODO PAGO", "OBSERVACIONES",
                 ]
-                editor_key = "editor_presupuestos_estable"
-                df_p = pd.DataFrame(filas_activas)
-                for c in cols_show:
-                    if c not in df_p.columns:
-                        df_p[c] = ""
-                df_base = df_p[cols_show].reset_index(drop=True)
-                st.data_editor(
+                df_base = pd.DataFrame(filas_norm)[cols_show]
+                edit_fb = st.data_editor(
                     df_base,
                     num_rows="dynamic",
                     use_container_width=True,
                     hide_index=True,
                     height=460,
-                    disabled=["TOTAL", "COSTO SIN IGV"],
-                    key=editor_key,
+                    key="editor_presupuestos_fallback",
                 )
-                filas_recalc = _aplicar_ediciones_editor_a_filas(filas_activas, editor_key, fallback_fecha)
+                filas_recalc = [_norm_fila_pres(r) for r in edit_fb.to_dict("records")]
 
-            total_bruto = round(sum(float(f.get("TOTAL") or 0.0) for f in filas_recalc), 2)
-            total_sin_igv = round(sum(float(f.get("COSTO SIN IGV") or 0.0) for f in filas_recalc), 2)
-            total_canc = round(sum(float(f.get("TOTAL") or 0.0) for f in filas_recalc if f.get("CANCELADO")), 2)
+            total_bruto = round(sum(_num_seguro(f.get("TOTAL"), 0.0) for f in filas_recalc), 2)
+            total_sin_igv = round(sum(_num_seguro(f.get("COSTO SIN IGV"), 0.0) for f in filas_recalc), 2)
+            total_canc = round(sum(_num_seguro(f.get("TOTAL"), 0.0) for f in filas_recalc if f.get("CANCELADO")), 2)
             total_pend = round(total_bruto - total_canc, 2)
+
+            por_rubro: dict[str, float] = {}
+            for f in filas_recalc:
+                rb = str(f.get("RUBRO") or "Sin rubro").strip()
+                por_rubro[rb] = round(por_rubro.get(rb, 0.0) + _num_seguro(f.get("TOTAL"), 0.0), 2)
+
+            chips_rubro = " ".join(
+                f"<span style='background:#eef6f0;color:#1b6b3a;border:1px solid #cfe3d5;border-radius:12px;padding:2px 8px;font-size:11.5px;'>"
+                f"<b>{rb}:</b> {_fmt_soles(mt)}</span>"
+                for rb, mt in sorted(por_rubro.items(), key=lambda x: -x[1])
+            )
 
             st.markdown(
                 f"<div style='display:flex;flex-wrap:wrap;gap:14px;font-size:12.5px;background:#f8fafc;"
-                f"border:1px solid #e2e8f0;border-radius:6px;padding:6px 12px;margin:6px 0 10px 0;'>"
+                f"border:1px solid #e2e8f0;border-radius:6px;padding:8px 12px;margin:6px 0 6px 0;'>"
                 f"<span>Total: <b>{_fmt_soles(total_bruto)}</b></span>"
                 f"<span>Sin IGV: <b>{_fmt_soles(total_sin_igv)}</b></span>"
                 f"<span>🟢 Cancelado: <b>{_fmt_soles(total_canc)}</b></span>"
                 f"<span>🔴 Pendiente: <b>{_fmt_soles(total_pend)}</b></span>"
-                f"</div>",
+                f"</div>"
+                f"<div style='display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;'>{chips_rubro}</div>",
                 unsafe_allow_html=True,
             )
 
-            if filas_recalc:
-                op_dl = filas_recalc[0].get("OP", "ACP")
-                sem_dl = filas_recalc[0].get("SEM", "0")
-                fec_dl = str(filas_recalc[0].get("FECHA_PEDIDO") or fallback_fecha)
-                xl_ord = _generar_excel_orden_pedido(filas_recalc, op_dl, sem_dl, fec_dl)
-                st.download_button(
-                    "📥 Descargar Orden de Pedido (.xlsx)",
-                    data=xl_ord,
-                    file_name=f"Orden_Pedido_{op_dl}_Sem{sem_dl}.xlsx",
-                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                )
-
-            st.subheader("Adjuntar archivos y facturas múltiples a una orden")
+            st.markdown("### ADJUNTAR COMPROBANTES")
             ordenes_disp = sorted({f["ORDEN"] for f in filas_recalc if f.get("ORDEN")})
             if ordenes_disp:
-                ad1, ad2, ad3 = st.columns([1.5, 2.5, 1.5])
+                ad1, ad2, ad3 = st.columns([1.4, 2.6, 1.8], vertical_alignment="bottom")
                 ord_adj = ad1.selectbox("Orden", ordenes_disp, key="sel_ord_adj_pres")
                 facs_extra = ad2.text_input("Asignar Facturas", key="txt_facs_extra_pres", placeholder="Ej: F001-120, F001-121")
                 arch_adj = ad3.file_uploader("Adjuntar archivo", type=["pdf", "png", "jpg", "jpeg", "xlsx"], key="up_adj_pres")
-                if st.button("Guardar facturas / adjunto en orden"):
+
+                g_col, _ = st.columns([1.4, 4.4])
+                if g_col.button("Guardar cambios", type="primary", use_container_width=True):
                     prov_ord = next((f["PROVEEDOR"] for f in filas_recalc if f["ORDEN"] == ord_adj), "")
                     fn_sync_fac = getattr(db, "sincronizar_factura_bidireccional", None)
                     fn_ev = getattr(db, "guardar_evidencia_orden_bd", None)
@@ -1312,8 +1535,8 @@ elif modulo == "Presupuestos":
                     st.success(f"Actualizada {ord_adj} y sincronizada con Cuentas por pagar.")
                     st.rerun()
 
-            ac1, ac2, ac3 = st.columns(3)
-            if ac1.button("Guardar en Presupuestos guardados (OP y SEM)", use_container_width=True):
+            ac1, ac2 = st.columns([2.2, 1.8])
+            if ac1.button("Guardar presupuesto", use_container_width=True):
                 filas_sinc = _sincronizar_ordenes_y_cuentas(filas_recalc)
                 st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_sinc
                 grupos_g = {}
@@ -1321,15 +1544,10 @@ elif modulo == "Presupuestos":
                     grupos_g.setdefault(f"{f['AÑO']}|{f['OP']}|{f['SEM']}", []).append(f)
                 for k_g, g_rows in grupos_g.items():
                     st.session_state.presupuestos_guardados_bd[k_g] = g_rows
-                st.success("Guardado correctamente y sincronizado con Cuentas por pagar.")
+                st.success("Presupuesto guardado y sincronizado con Cuentas por pagar.")
                 st.rerun()
 
-            if ac2.button("Reasignar proveedores / Sincronizar", use_container_width=True):
-                filas_sinc = _sincronizar_ordenes_y_cuentas(filas_recalc)
-                st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_sinc
-                st.rerun()
-
-            if ac3.button("CERRAR PRESUPUESTO →", type="primary", use_container_width=True):
+            if ac2.button("CERRAR PRESUPUESTO →", type="primary", use_container_width=True):
                 filas_sinc = _sincronizar_ordenes_y_cuentas(filas_recalc)
                 grupos_c = {}
                 for f in filas_sinc:
