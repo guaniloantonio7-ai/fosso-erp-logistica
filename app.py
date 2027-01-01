@@ -95,6 +95,8 @@ st.session_state.setdefault("_ia_factura_abierta", False)
 st.session_state.setdefault("_ia_factura_resumen", None)
 st.session_state.setdefault("_ia_factura_error", "")
 st.session_state.setdefault("_ia_factura_firma", "")
+st.session_state.setdefault("_ia_faltantes_pendientes", [])
+st.session_state.setdefault("_ia_ultimo_info", {})
 st.session_state.setdefault("_draft_last_sig", "")
 
 
@@ -406,22 +408,6 @@ def _mapa_historico_proveedores_insumo(op_preferida: str = "") -> dict[str, str]
     return merged
 
 
-def _mapa_facturas_presupuesto() -> dict[str, str]:
-    mapa: dict[str, list[str]] = {}
-    for filas in (st.session_state.get("presupuestos_guardados_bd") or {}).values():
-        if not isinstance(filas, list):
-            continue
-        for f in filas:
-            cod = str(f.get("ORDEN") or "").strip().upper()
-            fac = str(f.get("NÚMERO DE FACTURA") or "").strip().upper()
-            if cod and fac:
-                for p in re.split(r"[,;]+", fac):
-                    p = p.strip()
-                    if p and p not in mapa.setdefault(cod, []):
-                        mapa[cod].append(p)
-    return {k: ", ".join(v) for k, v in mapa.items()}
-
-
 def _parsear_copia_pega_orden(texto: str) -> list[dict]:
     filas = []
     for linea in str(texto or "").splitlines():
@@ -594,11 +580,17 @@ def _aplicar_factura_ia_a_filas(resultado_ia: dict, filas: list[dict], proveedor
             prov_match = candidatos[0]
 
     nombres_filas = [str(f.get("INSUMO") or "").strip().upper() for f in actualizadas]
-    usados, matches, ordenes_tocadas = set(), 0, set()
+    usados, matches, ordenes_tocadas, no_encontrados = set(), 0, set(), []
+
     for it in items_ia:
         nom_ia = str(it.get("insumo_factura") or "").strip().upper()
         if not nom_ia:
             continue
+        cant_ia = abs(float(it.get("cantidad") or 0.0))
+        prec_ia = abs(float(it.get("precio_unitario") or 0.0))
+        desc_ia = abs(float(it.get("descuento") or 0.0))
+        tot_ia = abs(float(it.get("total_linea") or 0.0))
+
         best_idx, best_ratio = -1, 0.0
         for i, nom_f in enumerate(nombres_filas):
             if i in usados or not nom_f:
@@ -609,28 +601,27 @@ def _aplicar_factura_ia_a_filas(resultado_ia: dict, filas: list[dict], proveedor
             ratio = difflib.SequenceMatcher(None, nom_ia, nom_f).ratio()
             if ratio > best_ratio:
                 best_ratio, best_idx = ratio, i
+
         if best_idx >= 0 and best_ratio >= 0.45:
             usados.add(best_idx)
             matches += 1
             fila = actualizadas[best_idx]
             cant_tabla = float(fila.get("CANTIDAD") or 0.0)
-            cant_ia = abs(float(it.get("cantidad") or 0.0))
             cant = cant_tabla if cant_tabla > 0 else cant_ia
-            prec_ia = abs(float(it.get("precio_unitario") or 0.0))
-            desc_ia = abs(float(it.get("descuento") or 0.0))
-            tot_ia = abs(float(it.get("total_linea") or 0.0))
             bruto_calc = round(cant * prec_ia, 2) if (cant > 0 and prec_ia > 0) else 0.0
-            if prec_ia <= 0 and tot_ia > 0 and cant > 0:
-                prec_ia = round((tot_ia + desc_ia) / cant, 2)
-                bruto_calc = round(cant * prec_ia, 2)
-            if tot_ia <= 0 and bruto_calc > 0:
-                tot_ia = round(max(0.0, bruto_calc - desc_ia), 2)
+            prec_calc = prec_ia
+            tot_calc = tot_ia
+            if prec_calc <= 0 and tot_calc > 0 and cant > 0:
+                prec_calc = round((tot_calc + desc_ia) / cant, 2)
+                bruto_calc = round(cant * prec_calc, 2)
+            if tot_calc <= 0 and bruto_calc > 0:
+                tot_calc = round(max(0.0, bruto_calc - desc_ia), 2)
             if cant_tabla <= 0 and cant_ia > 0:
                 fila["CANTIDAD"] = round(cant_ia, 2)
-            fila["PRECIO"] = round(prec_ia, 2)
+            fila["PRECIO"] = round(prec_calc, 2)
             fila["DESCUENTO"] = round(desc_ia, 2)
-            fila["TOTAL"] = round(tot_ia, 2)
-            fila["TOTAL_MANUAL"] = tot_ia > 0
+            fila["TOTAL"] = round(tot_calc, 2)
+            fila["TOTAL_MANUAL"] = tot_calc > 0
             fila["COSTO SIN IGV"] = _calc_sin_igv(fila["TOTAL"], fila.get("RUBRO") or "")
             if num_fac:
                 fila["NÚMERO DE FACTURA"] = num_fac
@@ -638,13 +629,36 @@ def _aplicar_factura_ia_a_filas(resultado_ia: dict, filas: list[dict], proveedor
                 fila["PROVEEDOR"] = prov_match
             if fila.get("ORDEN"):
                 ordenes_tocadas.add(str(fila["ORDEN"]).strip().upper())
+        else:
+            cant_f = cant_ia if cant_ia > 0 else 1.0
+            prec_f = prec_ia
+            desc_f = desc_ia
+            tot_f = tot_ia
+            if prec_f <= 0 and tot_f > 0 and cant_f > 0:
+                prec_f = round((tot_f + desc_f) / cant_f, 2)
+            if tot_f <= 0 and prec_f > 0:
+                tot_f = round(max(0.0, (cant_f * prec_f) - desc_f), 2)
+            no_encontrados.append({
+                "insumo_factura": nom_ia,
+                "cantidad": round(cant_f, 2),
+                "precio_unitario": round(prec_f, 2),
+                "descuento": round(desc_f, 2),
+                "total_linea": round(tot_f, 2),
+            })
 
     if num_fac and ordenes_tocadas:
         for fila in actualizadas:
             if str(fila.get("ORDEN") or "").strip().upper() in ordenes_tocadas and not str(fila.get("NÚMERO DE FACTURA") or "").strip():
                 fila["NÚMERO DE FACTURA"] = num_fac
 
-    return actualizadas, {"proveedor": prov_match, "numero_factura": num_fac, "matches": matches, "total_items_ia": len(items_ia), "ordenes": sorted(ordenes_tocadas)}
+    return actualizadas, {
+        "proveedor": prov_match,
+        "numero_factura": num_fac,
+        "matches": matches,
+        "total_items_ia": len(items_ia),
+        "ordenes": sorted(ordenes_tocadas),
+        "no_encontrados": no_encontrados,
+    }
 
 
 def _generar_excel_orden_pedido(filas: list[dict], op: str, sem: str, fecha_pedido: str, observaciones: str = "—") -> bytes:
@@ -872,21 +886,6 @@ def _sincronizar_ordenes_y_cuentas(filas_pres: list[dict], anio_def: str = "2027
         fn_sync_cxp(filas_actualizadas, anio_def=anio_def)
     _limpiar_cache_bd()
     return filas_actualizadas
-
-
-def _evaluar_observaciones_cierre(filas: list[dict], evidencias_count: int) -> list[str]:
-    if not filas:
-        return ["Sin filas"]
-    faltantes = []
-    if any(not str(f.get("NÚMERO DE FACTURA") or "").strip() for f in filas):
-        faltantes.append("Falta factura")
-    if any(float(f.get("PRECIO") or 0.0) <= 0 for f in filas):
-        faltantes.append("Falta precio unitario")
-    if any(float(f.get("TOTAL") or 0.0) <= 0 for f in filas):
-        faltantes.append("Total en 0")
-    if evidencias_count <= 0:
-        faltantes.append("Sin archivos adjuntos")
-    return faltantes
 
 
 _restaurar_sesion_query_params()
@@ -1249,12 +1248,12 @@ elif modulo == "Presupuestos":
 
             ordenes_disp = sorted({f["ORDEN"] for f in filas_con_insumo if f.get("ORDEN")})
 
-            # --- BLOQUE ANALIZAR FACTURA CON IA (FOTO FÍSICA O PDF) ---
+            # --- BLOQUE ANALIZAR FACTURA (FOTO FÍSICA O PDF) ---
             @st.fragment
             def _render_analizar_factura_ia():
-                st.markdown("### 🤖 ANALIZAR FACTURA CON IA (FOTO O PDF)")
+                st.markdown("### ANALIZAR FACTURA")
                 abrir_ia = st.checkbox(
-                    "Subir foto física o PDF de la factura y autocompletar precios, descuentos, totales y N° de factura",
+                    "Subir foto física o PDF de la factura",
                     value=bool(st.session_state.get("_ia_factura_abierta", False)),
                     key="chk_ia_factura_pres",
                 )
@@ -1268,56 +1267,105 @@ elif modulo == "Presupuestos":
                     type=["pdf", "png", "jpg", "jpeg", "webp"],
                     key="up_foto_factura_ia",
                 )
-                if arch_fac is None:
-                    return
+                if arch_fac is not None:
+                    raw_bytes = arch_fac.getvalue()
+                    es_pdf = arch_fac.name.lower().endswith(".pdf") or (arch_fac.type or "").lower() == "application/pdf"
+                    mime_type = "application/pdf" if es_pdf else (arch_fac.type or "image/jpeg")
+                    firma = f"{arch_fac.name}:{len(raw_bytes)}"
 
-                raw_bytes = arch_fac.getvalue()
-                es_pdf = arch_fac.name.lower().endswith(".pdf") or (arch_fac.type or "").lower() == "application/pdf"
-                mime_type = "application/pdf" if es_pdf else (arch_fac.type or "image/jpeg")
-                firma = f"{arch_fac.name}:{len(raw_bytes)}"
-
-                c_prev, c_acc = st.columns([1.2, 1.8], vertical_alignment="top")
-                with c_prev:
-                    if es_pdf:
-                        st.info(f"📄 PDF cargado: **{arch_fac.name}** ({len(raw_bytes) // 1024} KB)")
-                    else:
-                        st.image(raw_bytes, caption=arch_fac.name, use_container_width=True)
-                with c_acc:
-                    if st.button("Analizar factura", type="primary", key="btn_analizar_factura_ia", use_container_width=True):
-                        with st.spinner("Analizando factura con IA..."):
-                            res_ia = _analizar_factura_con_ia(raw_bytes, mime_type, filas_curr, proveedores_opts)
-                        st.session_state["_ia_factura_firma"] = firma
-                        if "error" in res_ia:
-                            st.session_state["_ia_factura_error"] = res_ia["error"]
-                            st.session_state["_ia_factura_resumen"] = None
+                    c_prev, c_acc = st.columns([1.2, 1.8], vertical_alignment="top")
+                    with c_prev:
+                        if es_pdf:
+                            st.info(f"PDF cargado: **{arch_fac.name}** ({len(raw_bytes) // 1024} KB)")
                         else:
-                            st.session_state["_ia_factura_error"] = ""
-                            st.session_state["_ia_factura_resumen"] = res_ia
+                            st.image(raw_bytes, caption=arch_fac.name, use_container_width=True)
+                    with c_acc:
+                        if st.button("Analizar factura", type="primary", key="btn_analizar_factura_ia", use_container_width=True):
+                            with st.spinner("Analizando factura..."):
+                                res_ia = _analizar_factura_con_ia(raw_bytes, mime_type, filas_curr, proveedores_opts)
+                            st.session_state["_ia_factura_firma"] = firma
+                            if "error" in res_ia:
+                                st.session_state["_ia_factura_error"] = res_ia["error"]
+                                st.session_state["_ia_factura_resumen"] = None
+                            else:
+                                st.session_state["_ia_factura_error"] = ""
+                                st.session_state["_ia_factura_resumen"] = res_ia
 
-                    err_ia = st.session_state.get("_ia_factura_error", "")
-                    res_ia = st.session_state.get("_ia_factura_resumen")
-                    if err_ia:
-                        st.error(err_ia)
-                    elif isinstance(res_ia, dict) and st.session_state.get("_ia_factura_firma") == firma:
-                        items_ia = res_ia.get("items") or []
-                        st.info(
-                            f"Proveedor: **{res_ia.get('proveedor') or '—'}** | "
-                            f"N° Factura: **{res_ia.get('numero_factura') or '—'}** | "
-                            f"Ítems leídos: **{len(items_ia)}**"
-                        )
-                        if items_ia:
-                            st.dataframe(pd.DataFrame(items_ia), use_container_width=True, hide_index=True, height=200)
-                        if st.button("Aplicar al presupuesto activo", type="primary", key="btn_aplicar_factura_ia", use_container_width=True):
-                            filas_act, info_ap = _aplicar_factura_ia_a_filas(res_ia, filas_curr, proveedores_opts)
-                            st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_act
-                            _guardar_borrador_activo_disco(filas_act)
-                            st.session_state["_pres_grid_nonce"] += 1
-                            st.session_state["_ia_factura_resumen"] = None
-                            st.success(
-                                f"Aplicado: {info_ap.get('matches', 0)}/{info_ap.get('total_items_ia', 0)} ítems emparejados "
-                                f"| Factura: **{info_ap.get('numero_factura') or '—'}**"
+                        err_ia = st.session_state.get("_ia_factura_error", "")
+                        res_ia = st.session_state.get("_ia_factura_resumen")
+                        if err_ia:
+                            st.error(err_ia)
+                        elif isinstance(res_ia, dict) and st.session_state.get("_ia_factura_firma") == firma:
+                            items_ia = res_ia.get("items") or []
+                            st.info(
+                                f"Proveedor: **{res_ia.get('proveedor') or '—'}** | "
+                                f"N° Factura: **{res_ia.get('numero_factura') or '—'}** | "
+                                f"Ítems leídos: **{len(items_ia)}**"
                             )
-                            st.rerun()
+                            if items_ia:
+                                st.dataframe(pd.DataFrame(items_ia), use_container_width=True, hide_index=True, height=200)
+                            if st.button("Aplicar al presupuesto activo", type="primary", key="btn_aplicar_factura_ia", use_container_width=True):
+                                filas_act, info_ap = _aplicar_factura_ia_a_filas(res_ia, filas_curr, proveedores_opts)
+                                st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_act
+                                _guardar_borrador_activo_disco(filas_act)
+                                st.session_state["_ia_faltantes_pendientes"] = info_ap.get("no_encontrados") or []
+                                st.session_state["_ia_ultimo_info"] = info_ap
+                                st.session_state["_pres_grid_nonce"] += 1
+                                st.rerun()
+
+                faltantes = st.session_state.get("_ia_faltantes_pendientes") or []
+                info_prev = st.session_state.get("_ia_ultimo_info") or {}
+                if faltantes:
+                    st.warning("Estos insumos salen en la factura pero NO figuran en la tabla. ¿Deseas agregarlos?")
+                    etiquetas = [
+                        f"{x['insumo_factura']} | cant: {x['cantidad']} | P.U: {x['precio_unitario']} | desc: {x['descuento']} | tot: {x['total_linea']}"
+                        for x in faltantes
+                    ]
+                    sel_falt = st.multiselect(
+                        "Selecciona los insumos a agregar",
+                        options=list(range(len(faltantes))),
+                        default=list(range(len(faltantes))),
+                        format_func=lambda idx: etiquetas[idx],
+                        key="ms_faltantes_factura_ia",
+                    )
+                    if st.button("Agregar insumos faltantes a la tabla", type="primary", key="btn_add_faltantes_ia"):
+                        base_fila = filas_curr[0] if filas_curr else {}
+                        ord_ref = (info_prev.get("ordenes") or [base_fila.get("ORDEN") or ""])[0]
+                        prov_ref = info_prev.get("proveedor") or base_fila.get("PROVEEDOR") or ""
+                        fac_ref = info_prev.get("numero_factura") or base_fila.get("NÚMERO DE FACTURA") or ""
+                        nuevas_filas = list(filas_curr)
+                        for idx in sel_falt:
+                            item = faltantes[idx]
+                            rub_auto = _clasificar_rubro_inteligente(item["insumo_factura"], prov_ref, rubros_opts)
+                            tot_f = float(item["total_linea"])
+                            nuevas_filas.append({
+                                "ORDEN": str(ord_ref).strip().upper(),
+                                "AÑO": str(base_fila.get("AÑO") or "2027").strip(),
+                                "OP": str(base_fila.get("OP") or "ACP").strip().upper(),
+                                "SEM": _norm_sem(base_fila.get("SEM")) or "0",
+                                "FECHA_PEDIDO": str(base_fila.get("FECHA_PEDIDO") or date.today()),
+                                "PROVEEDOR": _limpiar_prov(prov_ref),
+                                "RUBRO": rub_auto,
+                                "INSUMO": str(item["insumo_factura"]).strip().upper(),
+                                "UNIDAD": "und",
+                                "CANTIDAD": float(item["cantidad"]),
+                                "PRECIO": float(item["precio_unitario"]),
+                                "DESCUENTO": float(item["descuento"]),
+                                "TOTAL": tot_f,
+                                "TOTAL_MANUAL": tot_f > 0,
+                                "COSTO SIN IGV": _calc_sin_igv(tot_f, rub_auto),
+                                "NÚMERO DE FACTURA": str(fac_ref).strip().upper(),
+                                "CANCELADO": False,
+                                "ESTADO PAGO": "🔴 Pendiente",
+                                "MÉTODO PAGO": "",
+                                "OBSERVACIONES": "Agregado desde factura",
+                            })
+                        st.session_state.presupuestos_guardados_bd["ACTIVO"] = nuevas_filas
+                        _guardar_borrador_activo_disco(nuevas_filas)
+                        st.session_state["_ia_faltantes_pendientes"] = []
+                        st.session_state["_pres_grid_nonce"] += 1
+                        st.success(f"Se agregaron {len(sel_falt)} insumo(s) a la tabla.")
+                        st.rerun()
 
             _render_analizar_factura_ia()
 
