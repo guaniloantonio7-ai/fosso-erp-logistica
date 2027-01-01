@@ -1799,7 +1799,7 @@ elif modulo == "Presupuestos":
                 ord_clean = str(ord_adj).strip().upper()
                 adj_guardados = (st.session_state.get("adjuntos_por_orden") or {}).get(ord_clean) or []
                 if adj_guardados:
-                    st.caption(f"📁 Archivos en {ord_clean}: " + ", ".join(a.get("name", "") for a in adj_guardados))
+                    st.caption(f"📎 Archivos en {ord_clean}: " + ", ".join(a.get("name", "") for a in adj_guardados))
 
                 g_col, _ = st.columns([1.4, 4.4])
                 if g_col.button("Guardar cambios", type="primary", use_container_width=True, key="btn_guardar_adj_pres"):
