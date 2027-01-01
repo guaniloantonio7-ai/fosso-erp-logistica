@@ -1314,21 +1314,18 @@ elif modulo == "Presupuestos":
                         filas_recalc = []
                     else:
                         filas_recalc = []
-                        for i, r in enumerate(res_grid):
-                            prev = filas_norm[i] if i < len(filas_norm) else {}
-                            merged = dict(prev)
-                            for k, v in r.items():
-                                if k == "CANCELADO":
-                                    merged["CANCELADO"] = bool(v)
-                                    merged["ESTADO PAGO"] = "🟢 Cancelado" if bool(v) else "🔴 Pendiente"
-                                elif k == "ESTADO PAGO":
-                                    c_flag = _parse_cancelado(v, fallback=bool(prev.get("CANCELADO", False)))
-                                    merged["CANCELADO"] = c_flag
-                                    merged["ESTADO PAGO"] = "🟢 Cancelado" if c_flag else "🔴 Pendiente"
-                                elif k == "MÉTODO PAGO":
-                                    merged["MÉTODO PAGO"] = str(v or "").strip()
-                                else:
-                                    merged[k] = v
+                        for r in res_grid:
+                            merged = dict(r)
+                            if "CANCELADO" in merged:
+                                c_flag = bool(merged["CANCELADO"])
+                                merged["CANCELADO"] = c_flag
+                                merged["ESTADO PAGO"] = "🟢 Cancelado" if c_flag else "🔴 Pendiente"
+                            elif "ESTADO PAGO" in merged:
+                                c_flag = _parse_cancelado(merged["ESTADO PAGO"], fallback=False)
+                                merged["CANCELADO"] = c_flag
+                                merged["ESTADO PAGO"] = "🟢 Cancelado" if c_flag else "🔴 Pendiente"
+                            if "MÉTODO PAGO" in merged:
+                                merged["MÉTODO PAGO"] = str(merged["MÉTODO PAGO"] or "").strip()
                             filas_recalc.append(_norm_fila_pres(merged))
                         if filas_recalc != filas_norm:
                             st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_recalc
