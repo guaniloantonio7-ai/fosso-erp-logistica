@@ -114,6 +114,8 @@ st.session_state.setdefault("_pres_grid_nonce", 0)
 st.session_state.setdefault("_pres_fecha_ref", str(date.today()))
 st.session_state.setdefault("_ia_factura_abierta", False)
 st.session_state.setdefault("_ia_factura_resumen", None)
+st.session_state.setdefault("_ia_factura_error", "")
+st.session_state.setdefault("_ia_factura_firma", "")
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -532,9 +534,16 @@ def _analizar_factura_con_ia(imagen_bytes: bytes, mime_type: str, filas_ref: lis
     if not modelos_disponibles:
         return {"error": "Tu API Key no tiene modelos Gemini con soporte de generateContent."}
 
+    modelos_estables = [
+        m for m in modelos_disponibles
+        if "flash" in m.lower() and "preview" not in m.lower() and "exp" not in m.lower()
+    ]
     modelos_ordenados = sorted(
-        modelos_disponibles,
-        key=lambda n: (0 if "flash" in n.lower() else 1, 0 if "2.5" in n else (1 if "2.0" in n else 2), n),
+        modelos_estables or modelos_disponibles,
+        key=lambda n: (
+            0 if "2.5-flash" in n else (1 if "2.0-flash" in n else (2 if "flash" in n.lower() else 3)),
+            n,
+        ),
     )
 
     resumen_filas = [
@@ -545,7 +554,7 @@ def _analizar_factura_con_ia(imagen_bytes: bytes, mime_type: str, filas_ref: lis
             "unidad": str(f.get("UNIDAD") or ""),
             "cantidad": float(f.get("CANTIDAD") or 0.0),
         }
-        for i, f in enumerate(filas_ref)
+        for i, f in enumerate(filas_ref[:40])
     ]
 
     prompt = (
@@ -554,7 +563,7 @@ def _analizar_factura_con_ia(imagen_bytes: bytes, mime_type: str, filas_ref: lis
         '{"proveedor": "STRING", "numero_factura": "STRING", "items": ['
         '{"insumo_factura": "STRING", "precio_unitario": 0.0, "descuento": 0.0, "total_linea": 0.0}'
         "]}\n"
-        f"Proveedores conocidos: {json.dumps(proveedores_ref, ensure_ascii=False)}\n"
+        f"Proveedores conocidos: {json.dumps(proveedores_ref[:60], ensure_ascii=False)}\n"
         f"Insumos del presupuesto actual para referencia: {json.dumps(resumen_filas, ensure_ascii=False)}\n"
         "Si un campo no es visible, usa '' o 0.0. Usa punto decimal."
     )
@@ -571,7 +580,7 @@ def _analizar_factura_con_ia(imagen_bytes: bytes, mime_type: str, filas_ref: lis
     }
 
     ultimo_error = ""
-    for modelo in modelos_ordenados[:5]:
+    for modelo in modelos_ordenados[:2]:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent?key={api_key}"
         req = urllib.request.Request(
             url,
@@ -580,7 +589,7 @@ def _analizar_factura_con_ia(imagen_bytes: bytes, mime_type: str, filas_ref: lis
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=45) as resp:
+            with urllib.request.urlopen(req, timeout=90) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             texto = data["candidates"][0]["content"]["parts"][0]["text"]
             texto_limpio = re.sub(r"^```json\s*|\s*```$", "", texto.strip(), flags=re.IGNORECASE)
@@ -589,8 +598,13 @@ def _analizar_factura_con_ia(imagen_bytes: bytes, mime_type: str, filas_ref: lis
         except urllib.error.HTTPError as exc:
             ultimo_error = f"{modelo}: HTTP {exc.code} ({exc.reason})"
             continue
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-            ultimo_error = f"{modelo}: {exc}"
+        except TimeoutError as exc:
+            ultimo_error = f"{modelo}: tiempo de espera agotado ({exc})"
+            break
+        except urllib.error.URLError as exc:
+            ultimo_error = f"{modelo}: {exc.reason or exc}"
+            if "timed out" in str(exc).lower():
+                break
             continue
         except Exception as exc:
             return {"error": f"No se pudo interpretar el JSON de la factura: {exc}"}
@@ -1600,7 +1614,21 @@ elif modulo == "Presupuestos":
                         type=["jpg", "jpeg", "png", "webp"],
                         key="up_foto_factura_ia",
                     )
+
+                    if foto_fac is None:
+                        st.session_state["_ia_factura_resumen"] = None
+                        st.session_state["_ia_factura_error"] = ""
+                        st.session_state["_ia_factura_firma"] = ""
+                    else:
+                        firma_actual = f"{foto_fac.name}:{foto_fac.size}"
+                        if firma_actual != st.session_state.get("_ia_factura_firma"):
+                            st.session_state["_ia_factura_resumen"] = None
+                            st.session_state["_ia_factura_error"] = ""
+                            st.session_state["_ia_factura_firma"] = firma_actual
+
                     if foto_fac is not None and st.button("Procesar imagen con IA", type="primary", key="btn_ejecutar_ia_factura"):
+                        st.session_state["_ia_factura_error"] = ""
+                        st.session_state["_ia_factura_resumen"] = None
                         with st.spinner("Analizando factura, proveedor e insumos..."):
                             res_ia = _analizar_factura_con_ia(
                                 foto_fac.getvalue(),
@@ -1609,7 +1637,7 @@ elif modulo == "Presupuestos":
                                 proveedores_opts,
                             )
                         if "error" in res_ia:
-                            st.error(res_ia["error"])
+                            st.session_state["_ia_factura_error"] = res_ia["error"]
                         else:
                             filas_ia, info_ia = _aplicar_factura_ia_a_filas(res_ia, filas_recalc, proveedores_opts)
                             st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_ia
@@ -1617,8 +1645,11 @@ elif modulo == "Presupuestos":
                             st.session_state["_pres_grid_nonce"] = st.session_state.get("_pres_grid_nonce", 0) + 1
                             st.rerun()
 
+                    if st.session_state.get("_ia_factura_error"):
+                        st.error(st.session_state["_ia_factura_error"])
+
                     info_prev = st.session_state.get("_ia_factura_resumen")
-                    if info_prev:
+                    if info_prev and foto_fac is not None:
                         st.success(
                             f"Factura **{info_prev.get('numero_factura') or '—'}** · "
                             f"Proveedor: **{info_prev.get('proveedor') or '—'}** · "
