@@ -1,6 +1,7 @@
 import io
 import os
 import re
+import time
 from datetime import date
 
 import openpyxl
@@ -10,6 +11,7 @@ import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
+import auth
 import db as db
 
 LOGO_PATH = next(
@@ -82,9 +84,9 @@ DEFAULT_RUBROS = [
     "Abarrotes secos", "Higiene", "Otros",
 ]
 
-ESTADOS_PAGO_OPTS = ["🔴 Pendiente", "🟢 Cancelado"]
-
 st.session_state.setdefault("entro_erp", False)
+st.session_state.setdefault("auth_vista", "login")
+st.session_state.setdefault("usuario_autenticado", None)
 st.session_state.setdefault("modulo_activo", "Orden de pedido")
 st.session_state.setdefault("nav_modulo_radio", "Orden de pedido")
 st.session_state.setdefault("pendiente_modulo", None)
@@ -733,36 +735,217 @@ def _evaluar_observaciones_cierre(filas: list[dict], evidencias_count: int) -> l
     return faltantes
 
 
-# ---------------- PORTADA ----------------
-if not st.session_state.entro_erp:
+# ---------------- PORTADA / LOGIN / CAMBIAR CONTRASEÑA / BIENVENIDA ----------------
+def _render_logo_login(solo_isotipo: bool = False):
+    if LOGO_PATH and os.path.exists(LOGO_PATH):
+        if solo_isotipo:
+            st.image(LOGO_PATH, width=78)
+        else:
+            st.image(LOGO_PATH, width=255)
+    else:
+        st.markdown(
+            "<div style='font-weight:800;font-size:28px;color:#006325;'>FOSSO</div>",
+            unsafe_allow_html=True,
+        )
+
+
+def _inyectar_css_login():
     st.markdown(
         """
         <style>
-        .portada-box {
-            max-width: 560px;
-            margin: 6vh auto;
-            padding: 36px 32px;
-            border-radius: 14px;
-            border: 1px solid #e2e8f0;
+        [data-testid="stAppViewContainer"] {
+            background-color: #006325 !important;
+        }
+        [data-testid="stHeader"], [data-testid="stSidebar"] {
+            display: none !important;
+        }
+        .block-container {
+            max-width: 100% !important;
+            padding-top: 2.2rem !important;
+            padding-bottom: 2.2rem !important;
+        }
+        div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .fosso-card-marker) {
             background: #ffffff;
+            border-radius: 38px;
+            padding: 36px 56px 40px 56px;
+            max-width: 540px;
+            margin: 0 auto;
+            box-shadow: 0 22px 45px rgba(0, 0, 0, 0.35);
+        }
+        .fosso-erp-title {
             text-align: center;
-            box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
+            color: #006325;
+            font-size: 31px;
+            font-weight: 800;
+            letter-spacing: -0.3px;
+            margin: 6px 0 22px 0;
+            line-height: 1.15;
+        }
+        .fosso-field-lbl {
+            color: #006325;
+            font-size: 15px;
+            font-weight: 700;
+            margin: 10px 0 4px 2px;
+        }
+        div[data-testid="stTextInput"] input {
+            border: 1.5px solid #222222 !important;
+            border-radius: 22px !important;
+            height: 44px !important;
+            padding: 0 16px !important;
+            font-size: 15px !important;
+            background: #ffffff !important;
+            color: #111111 !important;
+        }
+        .fosso-btn-rojo button {
+            background-color: #C8424D !important;
+            color: #ffffff !important;
+            border: none !important;
+            border-radius: 4px !important;
+            height: 46px !important;
+            font-size: 17px !important;
+            font-weight: 600 !important;
+        }
+        .fosso-btn-rojo button:hover {
+            background-color: #B03540 !important;
+        }
+        .fosso-link-pass button {
+            background: transparent !important;
+            border: none !important;
+            box-shadow: none !important;
+            color: #B8323A !important;
+            font-size: 11px !important;
+            font-weight: 700 !important;
+            letter-spacing: 0.4px;
+            padding: 2px 0 10px 0 !important;
+            text-align: left !important;
+        }
+        .fosso-link-pass button:hover {
+            text-decoration: underline !important;
+            background: transparent !important;
+        }
+        div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .fosso-welcome-marker) {
+            background: #ffffff;
+            border-radius: 44px;
+            padding: 28px 46px 30px 46px;
+            max-width: 520px;
+            margin: 14vh auto 0 auto;
+            box-shadow: 0 22px 45px rgba(0, 0, 0, 0.35);
+            text-align: center;
+        }
+        .fosso-welcome-txt {
+            color: #006325;
+            font-size: 27px;
+            font-weight: 800;
+            margin: 12px 0 14px 0;
+        }
+        .fosso-spinner {
+            width: 30px;
+            height: 30px;
+            margin: 0 auto;
+            border: 4px solid #e2e8f0;
+            border-top: 4px solid #475569;
+            border-radius: 50%;
+            animation: fosso-spin 0.85s linear infinite;
+        }
+        @keyframes fosso-spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
         }
         </style>
-        <div class="portada-box">
-            <h2 style="margin:0 0 6px 0;color:#1B6B3A;">FOSSO ERP</h2>
-            <p style="margin:0 0 20px 0;color:#475569;">Logística &amp; Finanzas · FOSSO Food &amp; Services Solution</p>
-        </div>
         """,
         unsafe_allow_html=True,
     )
-    _, col_c, _ = st.columns([1.4, 1.2, 1.4])
-    with col_c:
-        if LOGO_PATH:
-            st.image(LOGO_PATH, use_container_width=True)
-        if st.button("Ingresar al ERP", type="primary", use_container_width=True):
-            st.session_state.entro_erp = True
-            st.rerun()
+
+
+if not st.session_state.entro_erp:
+    _inyectar_css_login()
+    vista = st.session_state.get("auth_vista", "login")
+
+    if vista == "bienvenida":
+        usr = st.session_state.get("usuario_autenticado") or {}
+        nombre_saludo = usr.get("nombre_saludo") or "Usuario"
+        with st.container():
+            st.markdown("<div class='fosso-welcome-marker'></div>", unsafe_allow_html=True)
+            c_l, c_c, c_r = st.columns([1, 2, 1])
+            with c_c:
+                _render_logo_login(solo_isotipo=True)
+            st.markdown(
+                f"<div class='fosso-welcome-txt'>Bienvenid@: {nombre_saludo}</div>"
+                f"<div class='fosso-spinner'></div>",
+                unsafe_allow_html=True,
+            )
+        time.sleep(1.3)
+        st.session_state.entro_erp = True
+        st.session_state.auth_vista = "login"
+        st.rerun()
+
+    elif vista == "cambiar_pass":
+        with st.container():
+            st.markdown("<div class='fosso-card-marker'></div>", unsafe_allow_html=True)
+            c_l, c_c, c_r = st.columns([0.5, 3, 0.5])
+            with c_c:
+                _render_logo_login(solo_isotipo=False)
+            st.markdown("<div class='fosso-erp-title'>Enterprise Resource Planning</div>", unsafe_allow_html=True)
+
+            st.markdown("<div class='fosso-field-lbl'>DNI:</div>", unsafe_allow_html=True)
+            dni_chg = st.text_input("DNI cambio", label_visibility="collapsed", placeholder="Ej. 70000000", key="chg_dni")
+
+            st.markdown("<div class='fosso-field-lbl'>Contraseña:</div>", unsafe_allow_html=True)
+            pass_act = st.text_input("Contraseña actual", type="password", label_visibility="collapsed", key="chg_actual")
+
+            st.markdown("<div class='fosso-field-lbl'>Ingresa la nueva contraseña:</div>", unsafe_allow_html=True)
+            pass_new = st.text_input("Nueva contraseña", type="password", label_visibility="collapsed", key="chg_nueva")
+
+            st.markdown("<div class='fosso-btn-rojo'>", unsafe_allow_html=True)
+            guardar_ok = st.button("GUARDAR CAMBIOS", use_container_width=True, key="btn_guardar_pass")
+            st.markdown("</div>", unsafe_allow_html=True)
+
+            if guardar_ok:
+                ok_chg, msg_chg = auth.cambiar_password_usuario(dni_chg, pass_act, pass_new, db_module=db)
+                if ok_chg:
+                    st.success(msg_chg)
+                    time.sleep(0.9)
+                    st.session_state.auth_vista = "login"
+                    st.rerun()
+                else:
+                    st.error(msg_chg)
+
+            if st.button("← Volver al inicio de sesión", key="btn_volver_login"):
+                st.session_state.auth_vista = "login"
+                st.rerun()
+
+    else:
+        with st.container():
+            st.markdown("<div class='fosso-card-marker'></div>", unsafe_allow_html=True)
+            c_l, c_c, c_r = st.columns([0.5, 3, 0.5])
+            with c_c:
+                _render_logo_login(solo_isotipo=False)
+            st.markdown("<div class='fosso-erp-title'>Enterprise Resource Planning</div>", unsafe_allow_html=True)
+
+            st.markdown("<div class='fosso-field-lbl'>DNI:</div>", unsafe_allow_html=True)
+            dni_in = st.text_input("DNI", label_visibility="collapsed", key="login_dni")
+
+            st.markdown("<div class='fosso-field-lbl'>CONTRASEÑA:</div>", unsafe_allow_html=True)
+            pass_in = st.text_input("CONTRASEÑA", type="password", label_visibility="collapsed", key="login_pass")
+
+            st.markdown("<div class='fosso-link-pass'>", unsafe_allow_html=True)
+            if st.button("CAMBIAR CONTRASEÑA", key="btn_ir_cambiar_pass"):
+                st.session_state.auth_vista = "cambiar_pass"
+                st.rerun()
+            st.markdown("</div>", unsafe_allow_html=True)
+
+            st.markdown("<div class='fosso-btn-rojo'>", unsafe_allow_html=True)
+            ingresar_ok = st.button("Ingresar al ERP", use_container_width=True, key="btn_ingresar_erp")
+            st.markdown("</div>", unsafe_allow_html=True)
+
+            if ingresar_ok:
+                ok, msg, usr = auth.verificar_credenciales(dni_in, pass_in, db_module=db)
+                if ok and usr:
+                    st.session_state.usuario_autenticado = usr
+                    st.session_state.auth_vista = "bienvenida"
+                    st.rerun()
+                else:
+                    st.error(msg)
     st.stop()
 
 if st.session_state.get("pendiente_modulo"):
@@ -775,6 +958,14 @@ if st.session_state.get("pendiente_modulo"):
 with st.sidebar:
     if LOGO_PATH:
         st.image(LOGO_PATH, use_container_width=True)
+    usr_actual = st.session_state.get("usuario_autenticado") or {}
+    if usr_actual:
+        st.caption(f"Usuario: **{usr_actual.get('nombre_saludo', '')}** (DNI {usr_actual.get('dni', '')})")
+        if st.button("Cerrar sesión", use_container_width=True):
+            st.session_state.entro_erp = False
+            st.session_state.auth_vista = "login"
+            st.session_state.usuario_autenticado = None
+            st.rerun()
     st.markdown("### FOSSO ERP")
     st.radio(
         "Módulos",
@@ -979,7 +1170,7 @@ if modulo == "Orden de pedido":
     _render_bloque_orden()
 
 # =========================================================
-# 2. PRESUPUESTOS (GRILLA EXCEL CON FÓRMULAS + DATA_EDITOR)
+# 2. PRESUPUESTOS
 # =========================================================
 elif modulo == "Presupuestos":
     tab_edit, tab_guard = st.tabs(["Editar presupuesto activo", "Presupuestos guardados (OP y SEM)"])
@@ -1018,7 +1209,7 @@ elif modulo == "Presupuestos":
                 else:
                     filas_recalc = [_recalcular_fila_presupuesto(r, fallback_fecha) for r in filas_activas]
             else:
-                st.caption("Crea la carpeta `fosso_grid/index.html` para activar la grilla con fórmula en vivo.")
+                st.caption("Sube `fosso_grid/index.html` a GitHub para activar la grilla con fórmula en vivo.")
                 cols_show = [
                     "ORDEN", "AÑO", "OP", "SEM", "PROVEEDOR", "RUBRO",
                     "INSUMO", "UNIDAD", "CANTIDAD", "PRECIO", "DESCUENTO", "TOTAL",
@@ -1151,7 +1342,7 @@ elif modulo == "Presupuestos":
                 st.rerun()
 
 # =========================================================
-# 3. CUENTAS POR PAGAR (EDICIÓN DIRECTA + SELECCIÓN Y ELIMINAR)
+# 3. CUENTAS POR PAGAR
 # =========================================================
 elif modulo == "Cuentas por pagar":
     if "cxp_rows_cache" not in st.session_state or st.session_state.get("_cxp_force_reload", True):
@@ -1563,7 +1754,7 @@ elif modulo == "Cerrar presupuestos":
                 st.rerun()
 
 # =========================================================
-# 5. CONTROL DE PRECIOS (SIMPLE: SEMANA A VS SEMANA B)
+# 5. CONTROL DE PRECIOS
 # =========================================================
 elif modulo == "Control de precios":
     cerrados = _cached_cerrados()
