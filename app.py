@@ -2502,7 +2502,7 @@ elif modulo == "Presupuestos":
                     key=f"btn_dl_guard_pdf_{sel_g}",
                 )
 
-# 3. CUENTAS POR PAGAR (SOLO PRESUPUESTOS GUARDADOS + ESTÉTICA FOTO + SELECCIÓN FLUIDA + FIFO)
+# 3. CUENTAS POR PAGAR (SOLO PRESUPUESTOS GUARDADOS + ESTÉTICA FOTO + SELECCIÓN FLUIDA + SUMA DIRECTA)
 elif modulo == "Cuentas por pagar":
     @st.fragment
     def _render_modulo_cxp():
@@ -2575,28 +2575,16 @@ elif modulo == "Cuentas por pagar":
                 pag_ed = max(0.0, _parsear_monto_seguro(ed.get("MONTO_PAGADO"), 0.0))
                 fp_ed = _limpiar_txt_ui(ed.get("FECHA_PAGO"), "")
 
-                if deuda_o > 0 and pag_ed >= deuda_o:
-                    est_ed = "Cancelado"
-                    if not fp_ed:
-                        fp_ed = str(date.today())
-                elif pag_ed < deuda_o:
-                    est_ed = "Pendiente"
-                    fp_ed = ""
-                else:
-                    est_ed = str(ed.get("ESTADO") or orig["ESTADO"]).strip()
+                est_ed = "Cancelado" if (deuda_o > 0 and pag_ed >= deuda_o) else "Pendiente"
+                fp_ed = (fp_ed or str(date.today())) if est_ed == "Cancelado" else ""
 
-                cambio_monto = abs(pag_ed - _parsear_monto_seguro(orig.get("MONTO_PAGADO"), 0.0)) > 0.01
-                cambio_estado = est_ed != orig["ESTADO"]
-                cambio_fecha = fp_ed != orig["FECHA_PAGO"]
-
-                if cambio_monto or cambio_estado or cambio_fecha:
-                    provs_editados.add(prov_o)
-                    pagos_map[key_o] = {
-                        "monto_pagado": pag_ed,
-                        "fecha_pago": fp_ed,
-                        "estado_forzado": "Cancelado" if est_ed == "Cancelado" else "Pendiente",
-                    }
-                    _propagar_estado_cxp_a_presupuestos(key_o, prov_o, est_ed, fp_ed)
+                provs_editados.add(prov_o)
+                pagos_map[key_o] = {
+                    "monto_pagado": round(pag_ed, 2),
+                    "fecha_pago": fp_ed,
+                    "estado_forzado": est_ed,
+                }
+                _propagar_estado_cxp_a_presupuestos(key_o, prov_o, est_ed, fp_ed)
 
                 cta_ed = _limpiar_txt_ui(ed.get("CUENTA_YAPE"), "")
                 if cta_ed:
@@ -2617,54 +2605,30 @@ elif modulo == "Cuentas por pagar":
             if a_col3.button("Aplicar abono", use_container_width=True, disabled=(abono_global <= 0)):
                 pagos_map = dict(st.session_state.get("cxp_pagos_manuales_map") or {})
                 credito_map = dict(st.session_state.get("cxp_credito_prov_map") or {})
+                credito_map.pop(prov_filtro, None)
 
-                restante_ab = max(0.0, _parsear_monto_seguro(abono_global, 0.0))
+                restante_ab = round(max(0.0, _parsear_monto_seguro(abono_global, 0.0)), 2)
 
-                # Primero registra cualquier monto manual escrito en la tabla (sin sumar el abono rápido aún)
                 for orig, ed in zip(filas_filtradas, filas_para_guardar):
                     key_o = orig["KEY"]
                     prov_o = orig["PROVEEDOR"]
                     deuda_o = _parsear_monto_seguro(orig.get("MONTO_DEUDA"), 0.0)
-                    pag_orig = _parsear_monto_seguro(orig.get("MONTO_PAGADO"), 0.0)
-                    pag_ed = max(0.0, _parsear_monto_seguro(ed.get("MONTO_PAGADO"), pag_orig))
-                    fp_ed = _limpiar_txt_ui(ed.get("FECHA_PAGO"), orig.get("FECHA_PAGO", ""))
+                    pag_manual = max(0.0, _parsear_monto_seguro(ed.get("MONTO_PAGADO"), orig.get("MONTO_PAGADO", 0.0)))
 
-                    if abs(pag_ed - pag_orig) > 0.01 or key_o not in pagos_map:
-                        est_m = "Cancelado" if (deuda_o > 0 and pag_ed >= deuda_o) else "Pendiente"
-                        fp_m = fp_ed or (str(date.today()) if est_m == "Cancelado" else "")
-                        pagos_map[key_o] = {
-                            "monto_pagado": pag_ed,
-                            "fecha_pago": fp_m if est_m == "Cancelado" else "",
-                            "estado_forzado": est_m,
-                        }
-                        _propagar_estado_cxp_a_presupuestos(key_o, prov_o, est_m, fp_m)
-
-                # Luego aplica el abono rápido en cascada (FIFO) sumando sobre el monto pagado actual
-                for orig, ed in zip(filas_filtradas, filas_para_guardar):
-                    key_o = orig["KEY"]
-                    prov_o = orig["PROVEEDOR"]
-                    deuda_o = _parsear_monto_seguro(orig.get("MONTO_DEUDA"), 0.0)
-                    pag_actual = max(0.0, _parsear_monto_seguro((pagos_map.get(key_o) or {}).get("monto_pagado", ed.get("MONTO_PAGADO", orig.get("MONTO_PAGADO", 0.0))), 0.0))
-                    saldo_o = round(max(0.0, deuda_o - pag_actual), 2)
-
-                    if restante_ab <= 0 or saldo_o <= 0:
-                        continue
-
-                    aplicar = round(min(restante_ab, saldo_o), 2)
-                    nuevo_pagado = round(pag_actual + aplicar, 2)
-                    restante_ab = round(restante_ab - aplicar, 2)
+                    # Suma el abono rápido directo sobre el monto manual de la fila (sin arrastrar fantasmas)
+                    nuevo_pagado = round(pag_manual + restante_ab, 2)
+                    restante_ab = 0.0
 
                     est_n = "Cancelado" if (deuda_o > 0 and nuevo_pagado >= deuda_o) else "Pendiente"
-                    fp_n = _limpiar_txt_ui(ed.get("FECHA_PAGO"), orig.get("FECHA_PAGO", "")) or (str(date.today()) if est_n == "Cancelado" else "")
+                    fp_n = (_limpiar_txt_ui(ed.get("FECHA_PAGO"), orig.get("FECHA_PAGO", "")) or str(date.today())) if est_n == "Cancelado" else ""
+
                     pagos_map[key_o] = {
                         "monto_pagado": nuevo_pagado,
-                        "fecha_pago": fp_n if est_n == "Cancelado" else "",
+                        "fecha_pago": fp_n,
                         "estado_forzado": est_n,
                     }
                     _propagar_estado_cxp_a_presupuestos(key_o, prov_o, est_n, fp_n)
-
-                if restante_ab > 0:
-                    credito_map[prov_filtro] = round(_parsear_monto_seguro(credito_map.get(prov_filtro), 0.0) + restante_ab, 2)
+                    break
 
                 st.session_state["cxp_pagos_manuales_map"] = pagos_map
                 st.session_state["cxp_credito_prov_map"] = credito_map
