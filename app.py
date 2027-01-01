@@ -1373,14 +1373,32 @@ elif modulo == "Presupuestos":
                     prov_ord = next((f["PROVEEDOR"] for f in filas_recalc if f["ORDEN"] == ord_adj), "")
                     fn_sync_fac = getattr(db, "sincronizar_factura_bidireccional", None)
                     fn_ev = getattr(db, "guardar_evidencia_orden_bd", None)
-                    if facs_extra.strip() and callable(fn_sync_fac):
-                        todas_f = fn_sync_fac(ord_adj, prov_ord, facs_extra, origen="PRESUPUESTOS")
+
+                    facs_limpias = [
+                        p.strip().upper()
+                        for p in re.split(r"[,;]+", str(facs_extra or ""))
+                        if p.strip()
+                    ]
+
+                    if facs_limpias:
+                        todas_f = list(facs_limpias)
+                        if callable(fn_sync_fac):
+                            try:
+                                res_f = fn_sync_fac(ord_adj, prov_ord, ", ".join(facs_limpias), origen="PRESUPUESTOS")
+                                if isinstance(res_f, (list, tuple)) and res_f:
+                                    todas_f = [str(x).strip().upper() for x in res_f if str(x).strip()]
+                            except Exception:
+                                pass
+                        texto_fac = ", ".join(dict.fromkeys(todas_f))
                         for f in filas_recalc:
-                            if f["ORDEN"] == ord_adj:
-                                f["NÚMERO DE FACTURA"] = ", ".join(todas_f)
+                            if str(f.get("ORDEN") or "").strip().upper() == str(ord_adj).strip().upper():
+                                f["NÚMERO DE FACTURA"] = texto_fac
+
                     if arch_adj is not None and callable(fn_ev):
                         fn_ev(ord_adj, "ADJ_PRES", arch_adj.name, arch_adj.getvalue(), arch_adj.type or "application/octet-stream")
+
                     st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_recalc
+                    st.session_state["_pres_grid_nonce"] = st.session_state.get("_pres_grid_nonce", 0) + 1
                     _limpiar_cache_bd()
                     st.success(f"Actualizada {ord_adj} y sincronizada con Cuentas por pagar.")
                     st.rerun()
