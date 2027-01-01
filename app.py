@@ -1,3 +1,4 @@
+import base64
 import io
 import os
 import re
@@ -736,27 +737,27 @@ def _evaluar_observaciones_cierre(filas: list[dict], evidencias_count: int) -> l
 
 
 # ---------------- PORTADA / LOGIN / CAMBIAR CONTRASEÑA / BIENVENIDA ----------------
-def _render_logo_login(solo_isotipo: bool = False):
-    if LOGO_PATH and os.path.exists(LOGO_PATH):
-        if solo_isotipo:
-            st.image(LOGO_PATH, width=78)
-        else:
-            st.image(LOGO_PATH, width=255)
-    else:
-        st.markdown(
-            "<div style='font-weight:800;font-size:28px;color:#006325;'>FOSSO</div>",
-            unsafe_allow_html=True,
-        )
+def _logo_data_uri(path: str | None) -> str:
+    if not path or not os.path.exists(path):
+        return ""
+    ext = os.path.splitext(path)[1].lower().lstrip(".") or "png"
+    mime = "image/jpeg" if ext in {"jpg", "jpeg"} else f"image/{ext}"
+    with open(path, "rb") as f:
+        b64 = base64.b64encode(f.read()).decode("ascii")
+    return f"data:{mime};base64,{b64}"
 
 
 def _inyectar_css_login():
     st.markdown(
         """
+        <link rel="preconnect" href="https://fonts.googleapis.com">
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link href="https://fonts.googleapis.com/css2?family=League+Spartan:wght@600;700;800&display=swap" rel="stylesheet">
         <style>
-        [data-testid="stAppViewContainer"] {
+        [data-testid="stAppViewContainer"], .stApp {
             background-color: #006325 !important;
         }
-        [data-testid="stHeader"], [data-testid="stSidebar"] {
+        [data-testid="stHeader"], [data-testid="stSidebar"], [data-testid="stToolbar"] {
             display: none !important;
         }
         .block-container {
@@ -764,31 +765,43 @@ def _inyectar_css_login():
             padding-top: 2.2rem !important;
             padding-bottom: 2.2rem !important;
         }
-        div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .fosso-card-marker) {
-            background: #ffffff;
-            border-radius: 38px;
-            padding: 36px 56px 40px 56px;
-            max-width: 540px;
-            margin: 0 auto;
-            box-shadow: 0 22px 45px rgba(0, 0, 0, 0.35);
+
+        /* Tarjeta blanca central con borde redondeado y sombra (st.container(border=True)) */
+        div[data-testid="stVerticalBlockBorderWrapper"] {
+            background-color: #ffffff !important;
+            border: none !important;
+            border-radius: 38px !important;
+            padding: 28px 46px 34px 46px !important;
+            box-shadow: 0 24px 52px rgba(0, 0, 0, 0.42) !important;
+        }
+
+        .fosso-logo-wrap {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            margin-bottom: 6px;
         }
         .fosso-erp-title {
+            font-family: 'League Spartan', sans-serif !important;
             text-align: center;
             color: #006325;
-            font-size: 31px;
+            font-size: 32px;
             font-weight: 800;
-            letter-spacing: -0.3px;
-            margin: 6px 0 22px 0;
-            line-height: 1.15;
+            letter-spacing: -0.4px;
+            margin: 4px 0 18px 0;
+            line-height: 1.12;
         }
         .fosso-field-lbl {
+            font-family: 'League Spartan', sans-serif !important;
             color: #006325;
             font-size: 15px;
             font-weight: 700;
-            margin: 10px 0 4px 2px;
+            margin: 10px 0 5px 4px;
         }
-        div[data-testid="stTextInput"] input {
-            border: 1.5px solid #222222 !important;
+
+        /* Inputs redondeados */
+        div[data-testid="stTextInput"] > div > div > input {
+            border: 1.5px solid #262626 !important;
             border-radius: 22px !important;
             height: 44px !important;
             padding: 0 16px !important;
@@ -796,46 +809,50 @@ def _inyectar_css_login():
             background: #ffffff !important;
             color: #111111 !important;
         }
-        .fosso-btn-rojo button {
-            background-color: #C8424D !important;
-            color: #ffffff !important;
-            border: none !important;
-            border-radius: 4px !important;
-            height: 46px !important;
-            font-size: 17px !important;
-            font-weight: 600 !important;
-        }
-        .fosso-btn-rojo button:hover {
-            background-color: #B03540 !important;
-        }
-        .fosso-link-pass button {
+
+        /* Enlace rojo "CAMBIAR CONTRASEÑA" */
+        div[data-testid="stButton"] > button[kind="secondary"] {
             background: transparent !important;
             border: none !important;
             box-shadow: none !important;
-            color: #B8323A !important;
-            font-size: 11px !important;
+            color: #C8424D !important;
+            font-family: 'League Spartan', sans-serif !important;
+            font-size: 11.5px !important;
             font-weight: 700 !important;
-            letter-spacing: 0.4px;
-            padding: 2px 0 10px 0 !important;
-            text-align: left !important;
+            letter-spacing: 0.5px;
+            padding: 2px 0 8px 2px !important;
+            height: auto !important;
+            min-height: 0 !important;
         }
-        .fosso-link-pass button:hover {
+        div[data-testid="stButton"] > button[kind="secondary"]:hover {
             text-decoration: underline !important;
             background: transparent !important;
         }
-        div[data-testid="stVerticalBlock"]:has(> div[data-testid="element-container"] .fosso-welcome-marker) {
-            background: #ffffff;
-            border-radius: 44px;
-            padding: 28px 46px 30px 46px;
-            max-width: 520px;
-            margin: 14vh auto 0 auto;
-            box-shadow: 0 22px 45px rgba(0, 0, 0, 0.35);
-            text-align: center;
+
+        /* Botón principal rojo mate */
+        div[data-testid="stButton"] > button[kind="primary"] {
+            background-color: #C8424D !important;
+            color: #ffffff !important;
+            border: none !important;
+            border-radius: 8px !important;
+            height: 48px !important;
+            font-family: 'League Spartan', sans-serif !important;
+            font-size: 17px !important;
+            font-weight: 700 !important;
+            letter-spacing: 0.3px;
+            margin-top: 8px;
         }
+        div[data-testid="stButton"] > button[kind="primary"]:hover {
+            background-color: #AE343E !important;
+        }
+
+        /* Bienvenida */
         .fosso-welcome-txt {
+            font-family: 'League Spartan', sans-serif !important;
             color: #006325;
-            font-size: 27px;
+            font-size: 28px;
             font-weight: 800;
+            text-align: center;
             margin: 12px 0 14px 0;
         }
         .fosso-spinner {
@@ -860,92 +877,92 @@ def _inyectar_css_login():
 if not st.session_state.entro_erp:
     _inyectar_css_login()
     vista = st.session_state.get("auth_vista", "login")
+    logo_uri = _logo_data_uri(LOGO_PATH)
+    logo_img_html = (
+        f"<img src='{logo_uri}' style='max-width:250px;max-height:96px;object-fit:contain;' alt='FOSSO'/>"
+        if logo_uri
+        else "<div style='font-family:League Spartan,sans-serif;font-size:30px;font-weight:800;color:#006325;'>FOSSO</div>"
+    )
 
-    if vista == "bienvenida":
-        usr = st.session_state.get("usuario_autenticado") or {}
-        nombre_saludo = usr.get("nombre_saludo") or "Usuario"
-        with st.container():
-            st.markdown("<div class='fosso-welcome-marker'></div>", unsafe_allow_html=True)
-            c_l, c_c, c_r = st.columns([1, 2, 1])
-            with c_c:
-                _render_logo_login(solo_isotipo=True)
-            st.markdown(
-                f"<div class='fosso-welcome-txt'>Bienvenid@: {nombre_saludo}</div>"
-                f"<div class='fosso-spinner'></div>",
-                unsafe_allow_html=True,
+    _, col_mid, _ = st.columns([1.05, 1.35, 1.05])
+    with col_mid:
+        if vista == "bienvenida":
+            st.markdown("<div style='height:12vh;'></div>", unsafe_allow_html=True)
+            usr = st.session_state.get("usuario_autenticado") or {}
+            nombre_saludo = usr.get("nombre_saludo") or "Usuario"
+            iso_html = (
+                f"<img src='{logo_uri}' style='width:76px;height:76px;object-fit:contain;' alt='FOSSO'/>"
+                if logo_uri else ""
             )
-        time.sleep(1.3)
-        st.session_state.entro_erp = True
-        st.session_state.auth_vista = "login"
-        st.rerun()
+            with st.container(border=True):
+                st.markdown(
+                    f"<div class='fosso-logo-wrap'>{iso_html}</div>"
+                    f"<div class='fosso-welcome-txt'>Bienvenid@: {nombre_saludo}</div>"
+                    f"<div class='fosso-spinner'></div>",
+                    unsafe_allow_html=True,
+                )
+            time.sleep(1.3)
+            st.session_state.entro_erp = True
+            st.session_state.auth_vista = "login"
+            st.rerun()
 
-    elif vista == "cambiar_pass":
-        with st.container():
-            st.markdown("<div class='fosso-card-marker'></div>", unsafe_allow_html=True)
-            c_l, c_c, c_r = st.columns([0.5, 3, 0.5])
-            with c_c:
-                _render_logo_login(solo_isotipo=False)
-            st.markdown("<div class='fosso-erp-title'>Enterprise Resource Planning</div>", unsafe_allow_html=True)
+        elif vista == "cambiar_pass":
+            with st.container(border=True):
+                st.markdown(
+                    f"<div class='fosso-logo-wrap'>{logo_img_html}</div>"
+                    f"<div class='fosso-erp-title'>Enterprise Resource Planning</div>",
+                    unsafe_allow_html=True,
+                )
+                st.markdown("<div class='fosso-field-lbl'>DNI:</div>", unsafe_allow_html=True)
+                dni_chg = st.text_input("DNI cambio", label_visibility="collapsed", placeholder="Ej. 70000000", key="chg_dni")
 
-            st.markdown("<div class='fosso-field-lbl'>DNI:</div>", unsafe_allow_html=True)
-            dni_chg = st.text_input("DNI cambio", label_visibility="collapsed", placeholder="Ej. 70000000", key="chg_dni")
+                st.markdown("<div class='fosso-field-lbl'>Contraseña:</div>", unsafe_allow_html=True)
+                pass_act = st.text_input("Contraseña actual", type="password", label_visibility="collapsed", key="chg_actual")
 
-            st.markdown("<div class='fosso-field-lbl'>Contraseña:</div>", unsafe_allow_html=True)
-            pass_act = st.text_input("Contraseña actual", type="password", label_visibility="collapsed", key="chg_actual")
+                st.markdown("<div class='fosso-field-lbl'>Ingresa la nueva contraseña:</div>", unsafe_allow_html=True)
+                pass_new = st.text_input("Nueva contraseña", type="password", label_visibility="collapsed", key="chg_nueva")
 
-            st.markdown("<div class='fosso-field-lbl'>Ingresa la nueva contraseña:</div>", unsafe_allow_html=True)
-            pass_new = st.text_input("Nueva contraseña", type="password", label_visibility="collapsed", key="chg_nueva")
+                guardar_ok = st.button("GUARDAR CAMBIOS", type="primary", use_container_width=True, key="btn_guardar_pass")
+                if guardar_ok:
+                    ok_chg, msg_chg = auth.cambiar_password_usuario(dni_chg, pass_act, pass_new, db_module=db)
+                    if ok_chg:
+                        st.success(msg_chg)
+                        time.sleep(0.9)
+                        st.session_state.auth_vista = "login"
+                        st.rerun()
+                    else:
+                        st.error(msg_chg)
 
-            st.markdown("<div class='fosso-btn-rojo'>", unsafe_allow_html=True)
-            guardar_ok = st.button("GUARDAR CAMBIOS", use_container_width=True, key="btn_guardar_pass")
-            st.markdown("</div>", unsafe_allow_html=True)
-
-            if guardar_ok:
-                ok_chg, msg_chg = auth.cambiar_password_usuario(dni_chg, pass_act, pass_new, db_module=db)
-                if ok_chg:
-                    st.success(msg_chg)
-                    time.sleep(0.9)
+                if st.button("← Volver al inicio de sesión", type="secondary", key="btn_volver_login"):
                     st.session_state.auth_vista = "login"
                     st.rerun()
-                else:
-                    st.error(msg_chg)
 
-            if st.button("← Volver al inicio de sesión", key="btn_volver_login"):
-                st.session_state.auth_vista = "login"
-                st.rerun()
+        else:
+            with st.container(border=True):
+                st.markdown(
+                    f"<div class='fosso-logo-wrap'>{logo_img_html}</div>"
+                    f"<div class='fosso-erp-title'>Enterprise Resource Planning</div>",
+                    unsafe_allow_html=True,
+                )
+                st.markdown("<div class='fosso-field-lbl'>DNI:</div>", unsafe_allow_html=True)
+                dni_in = st.text_input("DNI", label_visibility="collapsed", key="login_dni")
 
-    else:
-        with st.container():
-            st.markdown("<div class='fosso-card-marker'></div>", unsafe_allow_html=True)
-            c_l, c_c, c_r = st.columns([0.5, 3, 0.5])
-            with c_c:
-                _render_logo_login(solo_isotipo=False)
-            st.markdown("<div class='fosso-erp-title'>Enterprise Resource Planning</div>", unsafe_allow_html=True)
+                st.markdown("<div class='fosso-field-lbl'>CONTRASEÑA:</div>", unsafe_allow_html=True)
+                pass_in = st.text_input("CONTRASEÑA", type="password", label_visibility="collapsed", key="login_pass")
 
-            st.markdown("<div class='fosso-field-lbl'>DNI:</div>", unsafe_allow_html=True)
-            dni_in = st.text_input("DNI", label_visibility="collapsed", key="login_dni")
-
-            st.markdown("<div class='fosso-field-lbl'>CONTRASEÑA:</div>", unsafe_allow_html=True)
-            pass_in = st.text_input("CONTRASEÑA", type="password", label_visibility="collapsed", key="login_pass")
-
-            st.markdown("<div class='fosso-link-pass'>", unsafe_allow_html=True)
-            if st.button("CAMBIAR CONTRASEÑA", key="btn_ir_cambiar_pass"):
-                st.session_state.auth_vista = "cambiar_pass"
-                st.rerun()
-            st.markdown("</div>", unsafe_allow_html=True)
-
-            st.markdown("<div class='fosso-btn-rojo'>", unsafe_allow_html=True)
-            ingresar_ok = st.button("Ingresar al ERP", use_container_width=True, key="btn_ingresar_erp")
-            st.markdown("</div>", unsafe_allow_html=True)
-
-            if ingresar_ok:
-                ok, msg, usr = auth.verificar_credenciales(dni_in, pass_in, db_module=db)
-                if ok and usr:
-                    st.session_state.usuario_autenticado = usr
-                    st.session_state.auth_vista = "bienvenida"
+                if st.button("CAMBIAR CONTRASEÑA", type="secondary", key="btn_ir_cambiar_pass"):
+                    st.session_state.auth_vista = "cambiar_pass"
                     st.rerun()
-                else:
-                    st.error(msg)
+
+                ingresar_ok = st.button("Ingresar al ERP", type="primary", use_container_width=True, key="btn_ingresar_erp")
+                if ingresar_ok:
+                    ok, msg, usr = auth.verificar_credenciales(dni_in, pass_in, db_module=db)
+                    if ok and usr:
+                        st.session_state.usuario_autenticado = usr
+                        st.session_state.auth_vista = "bienvenida"
+                        st.rerun()
+                    else:
+                        st.error(msg)
     st.stop()
 
 if st.session_state.get("pendiente_modulo"):
