@@ -34,6 +34,8 @@ st.set_page_config(
 _GRID_DIR = os.path.join(os.path.dirname(__file__), "fosso_grid")
 _fosso_grid = components.declare_component("fosso_grid", path=_GRID_DIR) if os.path.isdir(_GRID_DIR) else None
 _DRAFT_PATH = os.path.join(os.path.dirname(__file__), ".fosso_activo_draft.json")
+_SESSION_PATH = os.path.join(os.path.dirname(__file__), ".fosso_session.json")
+_SESSION_TTL_SEG = 60 * 60 * 24 * 7  # 7 días
 
 MODULOS = [
     "Orden de pedido",
@@ -122,30 +124,74 @@ def _cargar_borrador_activo_disco() -> list[dict]:
         return []
 
 
+def _leer_sesion_disco() -> dict | None:
+    if not os.path.exists(_SESSION_PATH):
+        return None
+    try:
+        with open(_SESSION_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return None
+        ts = float(data.get("ts") or 0)
+        if time.time() - ts > _SESSION_TTL_SEG:
+            return None
+        usr = data.get("usuario")
+        if isinstance(usr, dict) and usr.get("dni"):
+            return usr
+    except Exception:
+        pass
+    return None
+
+
+def _guardar_sesion_disco(usr: dict | None):
+    try:
+        if not usr:
+            if os.path.exists(_SESSION_PATH):
+                os.remove(_SESSION_PATH)
+            return
+        tmp = _SESSION_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"ts": time.time(), "usuario": usr}, f, ensure_ascii=False)
+        os.replace(tmp, _SESSION_PATH)
+    except Exception:
+        pass
+
+
 def _restaurar_sesion_query_params():
     if st.session_state.get("entro_erp") and st.session_state.get("usuario_autenticado"):
         return
+
     token = st.query_params.get("fosso_s")
-    if not token:
-        return
     fn_verify = getattr(auth, "verificar_token_sesion", None) or getattr(auth, "validar_sesion", None)
-    if callable(fn_verify):
+    if token and callable(fn_verify):
         try:
             usr = fn_verify(token)
             if isinstance(usr, dict) and usr.get("dni"):
                 st.session_state["usuario_autenticado"] = usr
                 st.session_state["entro_erp"] = True
+                _guardar_sesion_disco(usr)
                 return
         except Exception:
             pass
-    dni = st.query_params.get("fosso_d")
-    nom = st.query_params.get("fosso_n")
-    if dni:
-        st.session_state["usuario_autenticado"] = {"dni": str(dni), "nombre_saludo": str(nom or dni)}
+
+    dni_qp = st.query_params.get("fosso_d")
+    nom_qp = st.query_params.get("fosso_n")
+    usr_disk = _leer_sesion_disco()
+
+    if usr_disk and (not dni_qp or str(usr_disk.get("dni")) == str(dni_qp)):
+        st.session_state["usuario_autenticado"] = usr_disk
         st.session_state["entro_erp"] = True
+        return
+
+    if dni_qp:
+        usr_fb = {"dni": str(dni_qp), "nombre_saludo": str(nom_qp or dni_qp)}
+        st.session_state["usuario_autenticado"] = usr_fb
+        st.session_state["entro_erp"] = True
+        _guardar_sesion_disco(usr_fb)
 
 
 def _persistir_sesion_query_params(usr: dict | None):
+    _guardar_sesion_disco(usr)
     if not usr:
         for k in ("fosso_s", "fosso_d", "fosso_n"):
             if k in st.query_params:
@@ -785,7 +831,7 @@ def _generar_pdf_reporte_presupuesto(filas: list[dict], anio: str, sem: str, op:
     return bio.getvalue()
 
 
-def _sincronizar_ordenes_y_cuentas(filas_pres: list[dict], anio_def: str = "2026") -> list[dict]:
+def _sincronizar_ordenes_y_cuentas(filas_pres: list[dict], anio_def: str = "2027") -> list[dict]:
     grupos: dict[tuple[str, str, str, str], list[dict]] = {}
     for f in filas_pres:
         grupos.setdefault((str(f.get("AÑO") or anio_def).strip(), str(f.get("OP") or "ACP").strip().upper(), _norm_sem(f.get("SEM")) or "0", _limpiar_prov(f.get("PROVEEDOR"))), []).append(f)
@@ -916,9 +962,9 @@ st.markdown(
 # 1. ORDEN DE PEDIDO
 if modulo == "Orden de pedido":
     c1, c2, c3, c4 = st.columns(4)
-    anio_ord = c1.selectbox("Año", ["2026", "2027", "2028"], key="ord_anio")
+    anio_ord = c1.selectbox("Año", ["2026", "2027", "2028"], index=1, key="ord_anio")
     op_ord = c2.selectbox("OP / Operación", operaciones_opts, key="ord_op")
-    sem_ord = _norm_sem(c3.text_input("SEM (solo N°)", value="50", key="ord_sem")) or "0"
+    sem_ord = _norm_sem(c3.text_input("SEM (solo N°)", value="1", key="ord_sem")) or "0"
     fecha_ord = c4.date_input("Fecha pedido", value=date.today(), key="ord_fecha")
 
     st.subheader("CREAR ORDEN DE PEDIDO")
@@ -946,16 +992,9 @@ if modulo == "Orden de pedido":
     def _render_bloque_orden():
         editor_key = f"editor_orden_secuencial_{st.session_state['_ord_editor_nonce']}"
         base_rows = _normalizar_filas_borrador(st.session_state.borrador_orden_items)
-        df_ord_base = pd.DataFrame(
-            [{"SEL": False, **r} for r in base_rows],
-            columns=["SEL", "INSUMO", "UNIDAD", "CANTIDAD", "PROVEEDOR"],
-        )
+        df_ord_base = pd.DataFrame([{"SEL": False, **r} for r in base_rows], columns=["SEL", "INSUMO", "UNIDAD", "CANTIDAD", "PROVEEDOR"])
         df_ord_actual = st.data_editor(
-            df_ord_base,
-            num_rows="dynamic",
-            use_container_width=True,
-            hide_index=True,
-            height=460,
+            df_ord_base, num_rows="dynamic", use_container_width=True, hide_index=True, height=460,
             column_config={
                 "SEL": st.column_config.CheckboxColumn("Sel.", default=False, width="small"),
                 "INSUMO": st.column_config.TextColumn("INSUMO", width="large"),
@@ -1073,7 +1112,7 @@ elif modulo == "Presupuestos":
                 sin_igv = _calc_sin_igv(tot, rub_actual)
                 cancelado = _parse_cancelado(r.get("ESTADO PAGO") or r.get("ESTADO") or ("Cancelado" if r.get("CANCELADO") else "Pendiente"), fallback=bool(r.get("CANCELADO", False)))
                 return {
-                    "ORDEN": str(r.get("ORDEN") or "").strip().upper(), "AÑO": str(r.get("AÑO") or "2026").strip(),
+                    "ORDEN": str(r.get("ORDEN") or "").strip().upper(), "AÑO": str(r.get("AÑO") or "2027").strip(),
                     "OP": str(r.get("OP") or "ACP").strip().upper(), "SEM": _norm_sem(r.get("SEM")) or "0",
                     "FECHA_PEDIDO": str(r.get("FECHA_PEDIDO") or fallback_fecha), "PROVEEDOR": prov_limpio,
                     "RUBRO": rub_actual, "INSUMO": ins, "UNIDAD": str(r.get("UNIDAD") or "und").strip() or "und",
@@ -1084,6 +1123,53 @@ elif modulo == "Presupuestos":
                 }
 
             filas_norm = [_norm_fila_pres(r) for r in filas_activas]
+
+            # --- Indicador de OP / SEM / AÑO en edición ---
+            ops_act = sorted({str(f.get("OP") or "").strip().upper() for f in filas_norm if str(f.get("OP") or "").strip()})
+            sems_act = sorted({_norm_sem(f.get("SEM")) for f in filas_norm if _norm_sem(f.get("SEM")) != ""}, key=lambda x: (int(x) if x.isdigit() else 9999, x))
+            anios_act = sorted({str(f.get("AÑO") or "").strip() for f in filas_norm if str(f.get("AÑO") or "").strip()})
+            fechas_act = sorted({str(f.get("FECHA_PEDIDO") or "").strip() for f in filas_norm if str(f.get("FECHA_PEDIDO") or "").strip()})
+
+            op_txt = ", ".join(ops_act) if ops_act else "—"
+            sem_txt = ", ".join(f"SEM {s}" for s in sems_act) if sems_act else "—"
+            anio_txt = ", ".join(anios_act) if anios_act else "—"
+            fecha_txt = fechas_act[0] if len(fechas_act) == 1 else (f"{fechas_act[0]} .. {fechas_act[-1]}" if fechas_act else fallback_fecha)
+
+            filas_utiles_ctx = [f for f in filas_norm if str(f.get("INSUMO") or "").strip() or _num_seguro(f.get("CANTIDAD"), 0.0) > 0]
+            total_ctx = sum(_num_seguro(f.get("TOTAL"), 0.0) for f in filas_utiles_ctx)
+
+            st.markdown(
+                f"<div style='display:flex;flex-wrap:wrap;gap:8px;align-items:center;"
+                f"background:#f8fafc;border:1px solid #cbd5e1;border-left:4px solid #1B6B3A;"
+                f"border-radius:6px;padding:8px 12px;margin:6px 0 10px 0;font-size:13px;'>"
+                f"<span><b>Editando:</b> {op_txt}</span>"
+                f"<span>|</span><span><b>{sem_txt}</b></span>"
+                f"<span>|</span><span><b>Año:</b> {anio_txt}</span>"
+                f"<span>|</span><span><b>Fecha:</b> {fecha_txt}</span>"
+                f"<span>|</span><span><b>Ítems:</b> {len(filas_utiles_ctx)}</span>"
+                f"<span>|</span><span><b>Total:</b> {_fmt_soles(total_ctx)}</span>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+
+            # --- Aviso de órdenes sin precio ---
+            ordenes_sin_precio, vistos_ord_sp = [], set()
+            for f in filas_utiles_ctx:
+                ins_nom = str(f.get("INSUMO") or "").strip()
+                if not ins_nom:
+                    continue
+                if _num_seguro(f.get("PRECIO"), 0.0) <= 0 or _num_seguro(f.get("TOTAL"), 0.0) <= 0:
+                    cod_o = str(f.get("ORDEN") or "SIN ORDEN").strip().upper()
+                    if cod_o not in vistos_ord_sp:
+                        vistos_ord_sp.add(cod_o)
+                        ordenes_sin_precio.append(cod_o)
+
+            if ordenes_sin_precio:
+                st.warning(
+                    f"⚠️ Órdenes sin precio completo: **{', '.join(ordenes_sin_precio)}** "
+                    f"({len(ordenes_sin_precio)} orden(es) con ítems en 0)."
+                )
+
             ords_norm_sorted = tuple(sorted({f["ORDEN"] for f in filas_norm if f.get("ORDEN")}))
             sig_adj = "|".join(ords_norm_sorted)
             adjuntos_set = {str(x).strip().upper() for x in (st.session_state.get("ordenes_con_adjuntos") or []) if str(x).strip()}
@@ -1246,8 +1332,8 @@ elif modulo == "Cerrar presupuestos":
         filas_c = paq.get("filas") or []
         st.dataframe(pd.DataFrame(filas_c), use_container_width=True, hide_index=True)
         c1, c2 = st.columns(2)
-        c1.download_button("📥 Descargar Excel (.xlsx)", data=_generar_excel_reporte_presupuesto(filas_c, str(paq.get("anio") or "2026"), str(paq.get("sem") or "0"), str(paq.get("op") or "ACP")), file_name=f"Reporte_{sel_c}.xlsx", use_container_width=True)
-        pdf_b = _generar_pdf_reporte_presupuesto(filas_c, str(paq.get("anio") or "2026"), str(paq.get("sem") or "0"), str(paq.get("op") or "ACP"))
+        c1.download_button("📥 Descargar Excel (.xlsx)", data=_generar_excel_reporte_presupuesto(filas_c, str(paq.get("anio") or "2027"), str(paq.get("sem") or "0"), str(paq.get("op") or "ACP")), file_name=f"Reporte_{sel_c}.xlsx", use_container_width=True)
+        pdf_b = _generar_pdf_reporte_presupuesto(filas_c, str(paq.get("anio") or "2027"), str(paq.get("sem") or "0"), str(paq.get("op") or "ACP"))
         if pdf_b:
             c2.download_button("📄 Descargar PDF (.pdf)", data=pdf_b, file_name=f"Reporte_{sel_c}.pdf", use_container_width=True)
 
