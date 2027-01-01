@@ -1726,6 +1726,29 @@ elif modulo == "Presupuestos":
             filtradas = [x[0] for x in base_sem if sel_sem_g == "Todas" or x[3] == sel_sem_g] or claves_g
             sel_g = f4.selectbox("Grupo (AÑO|OP|SEM)", filtradas, key="sel_grupo_guardado_erp")
 
+            d_col1, d_col2 = st.columns([4.4, 0.9], vertical_alignment="bottom")
+            pres_a_borrar = d_col1.selectbox(
+                "Borrar presupuesto guardado",
+                options=claves_g,
+                index=claves_g.index(sel_g) if sel_g in claves_g else 0,
+                key="sel_borrar_pres_guard",
+            )
+            if d_col2.button("🗑️", help="Eliminar presupuesto seleccionado", use_container_width=True, key="btn_trash_pres_guard"):
+                st.session_state.presupuestos_guardados_bd.pop(pres_a_borrar, None)
+                st.session_state.pop(f"_guard_nonce_{pres_a_borrar}", None)
+                partes_d = pres_a_borrar.split("|")
+                fn_del_c = getattr(db, "eliminar_cerrado_bd", None)
+                if callable(fn_del_c) and len(partes_d) >= 3:
+                    try:
+                        fn_del_c(f"{partes_d[0].strip()}|{partes_d[1].strip().upper()} {_norm_sem(partes_d[2])}")
+                    except Exception:
+                        pass
+                if st.session_state.get("sel_grupo_guardado_erp") == pres_a_borrar:
+                    st.session_state.pop("sel_grupo_guardado_erp", None)
+                _limpiar_cache_bd()
+                st.toast(f"Eliminado {pres_a_borrar}", icon="🗑️")
+                st.rerun()
+
             filas_grp = [dict(r) for r in (st.session_state.presupuestos_guardados_bd.get(sel_g) or [])]
             partes_sel = sel_g.split("|")
             anio_def = partes_sel[0].strip() if len(partes_sel) > 0 else "2027"
@@ -1898,36 +1921,6 @@ elif modulo == "Presupuestos":
                     disabled=(not filas_exp_guard),
                     key=f"btn_dl_guard_pdf_{sel_g}",
                 )
-
-            st.divider()
-            with st.expander(f"🗑️ Eliminar presupuesto guardado ({sel_g})", expanded=False):
-                st.warning(
-                    f"Esta acción eliminará por completo el presupuesto **{sel_g}** "
-                    f"({len(filas_exp_guard)} fila(s)) de esta sesión y, si existe en la base de datos de cerrados, "
-                    f"intentará borrarlo también."
-                )
-                confirm_del = st.checkbox(
-                    f"Confirmo que deseo eliminar **{sel_g}**",
-                    key=f"chk_del_guard_{sel_g}",
-                )
-                if st.button(
-                    "Eliminar presupuesto completo",
-                    type="primary",
-                    disabled=not confirm_del,
-                    use_container_width=True,
-                    key=f"btn_del_guard_{sel_g}",
-                ):
-                    st.session_state.presupuestos_guardados_bd.pop(sel_g, None)
-                    st.session_state.pop(f"_guard_nonce_{sel_g}", None)
-                    fn_del_c = getattr(db, "eliminar_cerrado_bd", None)
-                    if callable(fn_del_c):
-                        try:
-                            fn_del_c(f"{anio_def}|{op_def} {sem_def}")
-                        except Exception:
-                            pass
-                    _limpiar_cache_bd()
-                    st.success(f"Presupuesto **{sel_g}** eliminado.")
-                    st.rerun()
 
 # 3. CUENTAS POR PAGAR
 elif modulo == "Cuentas por pagar":
