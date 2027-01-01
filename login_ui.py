@@ -106,7 +106,7 @@ def render_auth_screen(logo_path: str | None, auth_mod, db_mod) -> None:
 
     if vista == "bienvenida":
         usr = st.session_state.get("usuario_autenticado") or {}
-        nombre = html.escape(str(usr.get("nombre_saludo") or "Usuario"))
+        nombre = html.escape(str(usr.get("nombre_saludo") or "ANTONIO GIOVANNI GUANILO GONZALES"))
         body_html = f"""
             <div class="logo-wrap">{logo_img}</div>
             <div class="welcome-title">Bienvenid@: {nombre}</div>
@@ -120,10 +120,10 @@ def render_auth_screen(logo_path: str | None, auth_mod, db_mod) -> None:
                 <label class="lbl" for="dni">DNI:</label>
                 <input id="dni" class="inp" type="text" required autocomplete="username" />
 
-                <label class="lbl" for="pwdOld">CONTRASEÑA ACTUAL:</label>
+                <label class="lbl" for="pwdOld">Contraseña:</label>
                 <input id="pwdOld" class="inp" type="password" required autocomplete="current-password" />
 
-                <label class="lbl" for="pwdNew">NUEVA CONTRASEÑA:</label>
+                <label class="lbl" for="pwdNew">Ingresa la nueva contraseña:</label>
                 <input id="pwdNew" class="inp" type="password" required autocomplete="new-password" />
 
                 <button type="button" class="link-btn" onclick="irVista('login')">VOLVER A INICIAR SESIÓN</button>
@@ -217,7 +217,6 @@ def render_auth_screen(logo_path: str | None, auth_mod, db_mod) -> None:
           color: #005B29;
           font-size: 17px;
           font-weight: 700;
-          text-transform: uppercase;
           margin: 16px 0 7px 4px;
         }}
         .inp {{
@@ -235,10 +234,10 @@ def render_auth_screen(logo_path: str | None, auth_mod, db_mod) -> None:
           background: none;
           border: none;
           padding: 7px 0 0 4px;
-          margin: 2px 0 28px 0;
+          margin: 4px 0 22px 0;
           color: #B83A43;
           font-family: 'League Spartan', sans-serif;
-          font-size: 13px;
+          font-size: 12.5px;
           font-weight: 700;
           letter-spacing: 0.5px;
           text-transform: uppercase;
@@ -277,7 +276,7 @@ def render_auth_screen(logo_path: str | None, auth_mod, db_mod) -> None:
         .welcome-title {{
           text-align: center;
           color: #005B29;
-          font-size: 36px;
+          font-size: 32px;
           font-weight: 800;
           margin: 18px 0 20px 0;
         }}
