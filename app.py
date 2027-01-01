@@ -499,11 +499,13 @@ def _fusionar_estado_editor_orden(base_rows: list[dict], df_actual: pd.DataFrame
 
 
 def _analizar_factura_con_ia(imagen_bytes: bytes, mime_type: str, filas_ref: list[dict], proveedores_ref: list[str]) -> dict:
-    api_key = (
-        st.secrets.get("GEMINI_API_KEY", "")
-        if hasattr(st, "secrets")
-        else ""
-    ) or os.getenv("GEMINI_API_KEY", "")
+    api_key = ""
+    if hasattr(st, "secrets"):
+        api_key = str(st.secrets.get("GEMINI_API_KEY") or "").strip()
+        if not api_key and "general" in st.secrets:
+            api_key = str(st.secrets["general"].get("GEMINI_API_KEY") or "").strip()
+    if not api_key:
+        api_key = str(os.getenv("GEMINI_API_KEY") or "").strip()
     if not api_key:
         return {"error": "Falta GEMINI_API_KEY en secrets o variables de entorno."}
 
@@ -530,7 +532,6 @@ def _analizar_factura_con_ia(imagen_bytes: bytes, mime_type: str, filas_ref: lis
     )
 
     b64_img = base64.b64encode(imagen_bytes).decode("utf-8")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
     payload = {
         "contents": [{
             "parts": [
@@ -541,24 +542,36 @@ def _analizar_factura_con_ia(imagen_bytes: bytes, mime_type: str, filas_ref: lis
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
     }
 
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=45) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-        return {"error": f"Error al consultar Gemini: {exc}"}
+    modelos = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
+    ultimo_error = ""
 
-    try:
-        texto = data["candidates"][0]["content"]["parts"][0]["text"]
-        parsed = json.loads(texto)
-        return parsed if isinstance(parsed, dict) else {"error": "Respuesta IA inválida."}
-    except Exception as exc:
-        return {"error": f"No se pudo interpretar el JSON de la factura: {exc}"}
+    for modelo in modelos:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent?key={api_key}"
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            texto = data["candidates"][0]["content"]["parts"][0]["text"]
+            texto_limpio = re.sub(r"^```json\s*|\s*```$", "", texto.strip(), flags=re.IGNORECASE)
+            parsed = json.loads(texto_limpio)
+            return parsed if isinstance(parsed, dict) else {"error": "Respuesta IA inválida."}
+        except urllib.error.HTTPError as exc:
+            ultimo_error = f"{modelo}: HTTP {exc.code}"
+            if exc.code == 404:
+                continue
+            return {"error": f"Error al consultar Gemini ({ultimo_error}): {exc.reason}"}
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+            ultimo_error = f"{modelo}: {exc}"
+            continue
+        except Exception as exc:
+            return {"error": f"No se pudo interpretar el JSON de la factura: {exc}"}
+
+    return {"error": f"No se encontró modelo Gemini disponible ({ultimo_error})."}
 
 
 def _aplicar_factura_ia_a_filas(resultado_ia: dict, filas: list[dict], proveedores_opts: list[str]) -> tuple[list[dict], dict]:
@@ -1553,7 +1566,6 @@ elif modulo == "Presupuestos":
             )
             st.markdown(f"<div style='display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 12px 0;'>{chips_rubro}</div>", unsafe_allow_html=True)
 
-            # Botón Analizar factura con IA
             if st.button("Analizar factura", key="btn_abrir_analizar_factura"):
                 st.session_state["_ia_factura_abierta"] = not st.session_state["_ia_factura_abierta"]
 
