@@ -1326,9 +1326,21 @@ elif modulo == "Presupuestos":
                         for i, r in enumerate(res_grid):
                             prev = filas_norm[i] if i < len(filas_norm) else {}
                             merged = dict(prev)
-                            merged.update(r)
+                            for k, v in r.items():
+                                if k == "CANCELADO":
+                                    merged["CANCELADO"] = bool(v)
+                                    merged["ESTADO PAGO"] = "🟢 Cancelado" if bool(v) else "🔴 Pendiente"
+                                elif k == "ESTADO PAGO":
+                                    c_flag = _parse_cancelado(v, fallback=bool(prev.get("CANCELADO", False)))
+                                    merged["CANCELADO"] = c_flag
+                                    merged["ESTADO PAGO"] = "🟢 Cancelado" if c_flag else "🔴 Pendiente"
+                                elif k == "MÉTODO PAGO":
+                                    merged["MÉTODO PAGO"] = str(v or "").strip()
+                                else:
+                                    merged[k] = v
                             filas_recalc.append(_norm_fila_pres(merged))
-                        st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_recalc
+                        if filas_recalc != filas_norm:
+                            st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_recalc
                 else:
                     filas_recalc = filas_norm
             else:
