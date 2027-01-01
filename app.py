@@ -1563,10 +1563,12 @@ def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: 
           function syncParent() {{
             refreshRowStyles();
             const out = [];
+            let excesoTotal = 0;
             const trs = tbody.querySelectorAll("tr");
             trs.forEach((tr, i) => {{
               const r = ROWS[i] || {{}};
               const calc = recalcRow(tr, r);
+              excesoTotal = Number((excesoTotal + calc.saldoFavor).toFixed(2));
               out.push({{
                 KEY: r.KEY || "",
                 ORDEN: r.ORDEN || "",
@@ -1589,6 +1591,18 @@ def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: 
             const payload = JSON.stringify(out);
             try {{
               const doc = window.parent.document;
+              const banner = doc.getElementById("cxpCreditoBanner");
+              const prov = (ROWS[0] && ROWS[0].PROVEEDOR) ? ROWS[0].PROVEEDOR : "";
+              if (banner && prov) {{
+                if (excesoTotal > 0) {{
+                  const fmtPE = excesoTotal.toLocaleString("es-PE", {{ minimumFractionDigits: 2, maximumFractionDigits: 2 }});
+                  banner.innerHTML = `Crédito / saldo a favor de <b>${{prov}}</b>: <b>S/ ${{fmtPE}}</b>`;
+                  banner.style.display = "block";
+                }} else {{
+                  banner.innerHTML = "";
+                  banner.style.display = "none";
+                }}
+              }}
               const ta = Array.from(doc.querySelectorAll("textarea")).find(el => el.getAttribute("aria-label") === "__CXP_GRID_SYNC__");
               if (ta) {{
                 const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
@@ -2485,10 +2499,13 @@ elif modulo == "Presupuestos":
 
 # 3. CUENTAS POR PAGAR (SOLO PRESUPUESTOS GUARDADOS + ESTÉTICA FOTO + SELECCIÓN FLUIDA + FIFO)
 elif modulo == "Cuentas por pagar":
-    filas_cxp_all = _construir_cxp_consolidado()
-    if not filas_cxp_all:
-        st.info("No hay cuentas por pagar en presupuestos guardados. Guarda un presupuesto en **Presupuestos**.")
-    else:
+    @st.fragment
+    def _render_modulo_cxp():
+        filas_cxp_all = _construir_cxp_consolidado()
+        if not filas_cxp_all:
+            st.info("No hay cuentas por pagar en presupuestos guardados. Guarda un presupuesto en **Presupuestos**.")
+            return
+
         provs_cxp = sorted({f["PROVEEDOR"] for f in filas_cxp_all if f.get("PROVEEDOR")})
         top_c1, top_c2, top_c3 = st.columns([2.4, 2.2, 1.4], vertical_alignment="bottom")
         prov_filtro = top_c1.selectbox(
@@ -2587,12 +2604,11 @@ elif modulo == "Cuentas por pagar":
             st.session_state["cxp_credito_prov_map"] = credito_map
             _guardar_cxp_meta_disco()
             st.session_state["_cxp_editor_nonce"] += 1
-            st.toast("Cuentas por pagar sincronizadas sin cruces.", icon="🟢")
-            st.rerun()
+            st.rerun(scope="fragment")
 
         if prov_filtro != "Todos":
             abono_global = a_col2.number_input("Abono rápido al proveedor (S/)", min_value=0.0, value=0.0, step=50.0, key="cxp_abono_rapido")
-            if a_col3.button("Aplicar abono FIFO (deuda más antigua → siguiente)", use_container_width=True, disabled=(abono_global <= 0)):
+            if a_col3.button("Aplicar abono", use_container_width=True, disabled=(abono_global <= 0)):
                 pagos_map = dict(st.session_state.get("cxp_pagos_manuales_map") or {})
                 credito_map = dict(st.session_state.get("cxp_credito_prov_map") or {})
                 restante_ab = round(float(abono_global), 2)
@@ -2615,17 +2631,20 @@ elif modulo == "Cuentas por pagar":
                 st.session_state["cxp_credito_prov_map"] = credito_map
                 _guardar_cxp_meta_disco()
                 st.session_state["_cxp_editor_nonce"] += 1
-                st.toast(f"Abono de {_fmt_soles(abono_global)} aplicado a {prov_filtro}.", icon="🟢")
-                st.rerun()
+                st.rerun(scope="fragment")
 
         creditos_activos = {p: round(float(m), 2) for p, m in (st.session_state.get("cxp_credito_prov_map") or {}).items() if float(m or 0.0) > 0}
-        if prov_filtro != "Todos" and creditos_activos.get(prov_filtro, 0.0) > 0:
-            st.markdown(
-                f"<div style='margin-top:6px;font-size:11.5px;color:#15803d;'>"
-                f"Crédito / saldo a favor de <b>{prov_filtro}</b>: <b>{_fmt_soles(creditos_activos[prov_filtro])}</b>"
-                f"</div>",
-                unsafe_allow_html=True,
-            )
+        credito_prov_val = creditos_activos.get(prov_filtro, 0.0) if prov_filtro != "Todos" else 0.0
+        display_cred = "block" if credito_prov_val > 0 else "none"
+        texto_cred = (
+            f"Crédito / saldo a favor de <b>{prov_filtro}</b>: <b>{_fmt_soles(credito_prov_val)}</b>"
+            if credito_prov_val > 0 else ""
+        )
+        st.markdown(
+            f"<div id='cxpCreditoBanner' style='display:{display_cred};margin-top:6px;font-size:11.5px;color:#15803d;'>"
+            f"{texto_cred}</div>",
+            unsafe_allow_html=True,
+        )
 
         pend_por_prov: dict[str, float] = {}
         for f in filas_cxp_all:
@@ -2640,6 +2659,8 @@ elif modulo == "Cuentas por pagar":
                 f"</div>",
                 unsafe_allow_html=True,
             )
+
+    _render_modulo_cxp()
 
 # 4. CERRAR PRESUPUESTOS
 elif modulo == "Cerrar presupuestos":
