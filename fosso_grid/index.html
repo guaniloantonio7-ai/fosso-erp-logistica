@@ -20,8 +20,9 @@
     }
     input[type="checkbox"] { width: 16px; height: 16px; cursor: pointer; }
     .num { text-align: right; }
-    .igv-cell { text-align: right; padding-right: 8px; color: #374151; font-variant-numeric: tabular-nums; }
-    .actions { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+    .total-cell { background: #eef6f0; font-weight: 700; color: #14532d; text-align: right; padding-right: 8px; }
+    .igv-cell { text-align: right; padding-right: 8px; color: #374151; }
+    .actions { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
     .btn-add {
       background: #1B6B3A; color: #fff; border: none; border-radius: 6px;
       padding: 6px 14px; font-weight: 700; font-size: 15px; cursor: pointer; line-height: 1;
@@ -55,10 +56,10 @@
           <th style="width:100px;">TOTAL</th>
           <th style="width:96px;">SIN IGV</th>
           <th>FACTURA</th>
-          <th style="width:128px;">ESTADO</th>
+          <th style="width:118px;">ESTADO</th>
           <th>MÉTODO PAGO</th>
           <th>OBS</th>
-          <th style="width:76px;">ADJ.</th>
+          <th style="width:72px;">ADJ.</th>
         </tr>
       </thead>
       <tbody id="grid-body"></tbody>
@@ -94,7 +95,6 @@
     let rubros = [];
     let metodos = [];
     let adjuntosOrdenes = [];
-    let lastRenderId = null;
 
     function round2(n) {
       return Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
@@ -130,13 +130,13 @@
       chkAll.checked = currentRows.length > 0 && selectedSet.size === currentRows.length;
     }
 
-    function makeSelect(options, value, onChange, labelsMap = null) {
+    function makeSelect(options, value, onChange) {
       const sel = document.createElement("select");
       const opts = options.includes(value) ? options : [value, ...options];
       for (const opt of [...new Set(opts)]) {
         const o = document.createElement("option");
         o.value = opt ?? "";
-        o.textContent = labelsMap && (opt in labelsMap) ? labelsMap[opt] : (opt || "—");
+        o.textContent = opt || "—";
         if ((opt ?? "") === (value ?? "")) o.selected = true;
         sel.appendChild(o);
       }
@@ -233,16 +233,11 @@
 
         const tdEst = document.createElement("td");
         const estVal = row.CANCELADO ? "Cancelado" : "Pendiente";
-        tdEst.appendChild(makeSelect(
-          ["Pendiente", "Cancelado"],
-          estVal,
-          (v) => {
-            row.CANCELADO = v === "Cancelado";
-            row["ESTADO PAGO"] = row.CANCELADO ? "🟢 Cancelado" : "🔴 Pendiente";
-            syncToStreamlit();
-          },
-          { Pendiente: "🔴 Pendiente", Cancelado: "🟢 Cancelado" }
-        ));
+        tdEst.appendChild(makeSelect(["Pendiente", "Cancelado"], estVal, (v) => {
+          row.CANCELADO = v === "Cancelado";
+          row["ESTADO PAGO"] = row.CANCELADO ? "🟢 Cancelado" : "🔴 Pendiente";
+          syncToStreamlit();
+        }));
         tr.appendChild(tdEst);
 
         const tdMet = document.createElement("td");
@@ -284,12 +279,8 @@
     });
 
     document.getElementById("btn-add-row").addEventListener("click", () => {
-      const snap = currentRows.map((r) => {
-        const copy = { ...r };
-        recalcRow(copy);
-        return copy;
-      });
-      Streamlit.setComponentValue({ __action: "add_row", rows: snap });
+      currentRows.forEach(recalcRow);
+      Streamlit.setComponentValue({ __action: "add_row", rows: currentRows });
     });
 
     document.getElementById("btn-del-sel").addEventListener("click", () => {
@@ -316,14 +307,7 @@
       rubros = args.rubros || [];
       metodos = args.metodos || [];
       adjuntosOrdenes = args.adjuntos_ordenes || [];
-
-      if (args.render_id !== lastRenderId) {
-        lastRenderId = args.render_id;
-        selectedSet.clear();
-      } else {
-        const maxIdx = currentRows.length;
-        selectedSet = new Set([...selectedSet].filter((i) => i >= 0 && i < maxIdx));
-      }
+      selectedSet.clear();
       render();
     });
 
