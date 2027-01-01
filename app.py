@@ -500,9 +500,14 @@ def _recalcular_fila_presupuesto(r: dict, fallback_fecha: str = "") -> dict:
     cant = round(float(r.get("CANTIDAD") or 0.0), 2)
     prec = round(float(r.get("PRECIO") or 0.0), 2)
     desc = round(float(r.get("DESCUENTO") or 0.0), 2)
-    tot_calc = round((cant * prec) - desc, 2)
     manual_total = bool(r.get("TOTAL_MANUAL", False))
-    tot = round(float(r.get("TOTAL")), 2) if (manual_total and r.get("TOTAL") not in (None, "")) else tot_calc
+
+    if manual_total and r.get("TOTAL") not in (None, ""):
+        tot = round(float(r.get("TOTAL") or 0.0), 2)
+        if cant > 0:
+            prec = round((tot + desc) / cant, 2)
+    else:
+        tot = round((cant * prec) - desc, 2)
 
     if "ESTADO PAGO" in r and str(r.get("ESTADO PAGO") or "").strip():
         cancelado = _parse_cancelado(r.get("ESTADO PAGO"), fallback=bool(r.get("CANCELADO", False)))
@@ -1324,17 +1329,14 @@ elif modulo == "Presupuestos":
                 cant = round(_num_seguro(r.get("CANTIDAD"), 0.0), 2)
                 prec = round(_num_seguro(r.get("PRECIO"), 0.0), 2)
                 desc = round(_num_seguro(r.get("DESCUENTO"), 0.0), 2)
-                tot_calc = round((cant * prec) - desc, 2)
-
                 manual_total = bool(r.get("TOTAL_MANUAL", False))
-                raw_tot = r.get("TOTAL")
-                if manual_total and raw_tot not in (None, ""):
-                    tot = round(_num_seguro(raw_tot, tot_calc), 2)
-                elif raw_tot not in (None, "") and abs(_num_seguro(raw_tot, tot_calc) - tot_calc) > 0.02 and (cant == 0 or prec == 0):
-                    tot = round(_num_seguro(raw_tot, tot_calc), 2)
-                    manual_total = True
+
+                if manual_total and r.get("TOTAL") not in (None, ""):
+                    tot = round(_num_seguro(r.get("TOTAL"), 0.0), 2)
+                    if cant > 0:
+                        prec = round((tot + desc) / cant, 2)
                 else:
-                    tot = tot_calc
+                    tot = round((cant * prec) - desc, 2)
 
                 sin_igv = _calc_sin_igv(tot, rub_actual)
                 est_raw = str(r.get("ESTADO PAGO") or r.get("ESTADO") or ("Cancelado" if r.get("CANCELADO") else "Pendiente"))
@@ -1375,67 +1377,6 @@ elif modulo == "Presupuestos":
             else:
                 st.success("Todas las órdenes tienen precio unitario asignado.")
 
-            st.session_state.setdefault("pres_sel_indices", [])
-            sel_actual = [i for i in st.session_state["pres_sel_indices"] if 0 <= i < len(filas_norm)]
-
-            with st.expander("⚡ Asignación rápida en lote (Proveedor / Rubro / Estado / Método / Eliminar)", expanded=True):
-                l1, l2, l3, l4, l5 = st.columns([1.7, 1.5, 1.2, 1.5, 1.1], vertical_alignment="bottom")
-                lote_prov = l1.selectbox("Proveedor lote", [""] + proveedores_opts, key="lote_pres_prov")
-                lote_rub = l2.selectbox("Rubro lote", [""] + rubros_opts, key="lote_pres_rub")
-                lote_est = l3.selectbox("Estado lote", ["", "Pendiente", "Cancelado"], key="lote_pres_est")
-                lote_met = l4.selectbox("Método pago lote", [""] + metodos_opts, key="lote_pres_met")
-                lote_solo_vacio = l5.checkbox("Solo prov. vacío", value=False, key="lote_pres_solo_vacio")
-
-                b_l1, b_l2, b_l3, b_l4, b_l5 = st.columns([1.3, 1.2, 1.2, 1.3, 1.3])
-                if b_l1.button("Aplicar proveedor", disabled=(not lote_prov or not sel_actual), use_container_width=True):
-                    prov_l = _limpiar_prov(lote_prov)
-                    for idx in sel_actual:
-                        if not lote_solo_vacio or not filas_norm[idx]["PROVEEDOR"]:
-                            filas_norm[idx]["PROVEEDOR"] = prov_l
-                    st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_norm
-                    st.rerun()
-
-                if b_l2.button("Aplicar rubro", disabled=(not lote_rub or not sel_actual), use_container_width=True):
-                    for idx in sel_actual:
-                        filas_norm[idx]["RUBRO"] = lote_rub
-                        filas_norm[idx]["COSTO SIN IGV"] = _calc_sin_igv(filas_norm[idx]["TOTAL"], lote_rub)
-                    st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_norm
-                    st.rerun()
-
-                if b_l3.button("Aplicar estado", disabled=(not lote_est or not sel_actual), use_container_width=True):
-                    es_c = lote_est == "Cancelado"
-                    for idx in sel_actual:
-                        filas_norm[idx]["CANCELADO"] = es_c
-                        filas_norm[idx]["ESTADO PAGO"] = "🟢 Cancelado" if es_c else "🔴 Pendiente"
-                    st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_norm
-                    st.rerun()
-
-                if b_l4.button("Aplicar método", disabled=(not lote_met or not sel_actual), use_container_width=True):
-                    for idx in sel_actual:
-                        filas_norm[idx]["MÉTODO PAGO"] = lote_met
-                    st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_norm
-                    st.rerun()
-
-                if b_l5.button(f"🗑️ Eliminar ({len(sel_actual)})", disabled=(not sel_actual), use_container_width=True):
-                    set_rm = set(sel_actual)
-                    filas_norm = [r for i, r in enumerate(filas_norm) if i not in set_rm]
-                    st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_norm
-                    st.session_state["pres_sel_indices"] = []
-                    st.rerun()
-
-                opciones_filas = [
-                    f"{i}: {f['ORDEN']} | {f['INSUMO']} ({f['PROVEEDOR'] or 'SIN PROV.'})"
-                    for i, f in enumerate(filas_norm)
-                ]
-                pick_filas = st.multiselect(
-                    "Seleccionar filas para acción en lote",
-                    options=list(range(len(filas_norm))),
-                    default=sel_actual,
-                    format_func=lambda i: opciones_filas[i],
-                    key="ms_pres_sel_filas",
-                )
-                st.session_state["pres_sel_indices"] = pick_filas
-
             if _fosso_grid is not None:
                 res_grid = _fosso_grid(
                     rows=filas_norm,
@@ -1443,8 +1384,6 @@ elif modulo == "Presupuestos":
                     proveedores=proveedores_opts,
                     rubros=rubros_opts,
                     metodos=metodos_opts,
-                    allow_total_edit=True,
-                    show_formula_hint=False,
                     key="fosso_grid_pres_activo",
                 )
                 if isinstance(res_grid, list) and len(res_grid) > 0:
@@ -1453,13 +1392,6 @@ elif modulo == "Presupuestos":
                         prev = filas_norm[i] if i < len(filas_norm) else {}
                         merged = dict(prev)
                         merged.update(r)
-                        if prev and _num_seguro(r.get("TOTAL"), 0.0) != _num_seguro(prev.get("TOTAL"), 0.0):
-                            if (
-                                _num_seguro(r.get("CANTIDAD"), 0.0) == _num_seguro(prev.get("CANTIDAD"), 0.0)
-                                and _num_seguro(r.get("PRECIO"), 0.0) == _num_seguro(prev.get("PRECIO"), 0.0)
-                                and _num_seguro(r.get("DESCUENTO"), 0.0) == _num_seguro(prev.get("DESCUENTO"), 0.0)
-                            ):
-                                merged["TOTAL_MANUAL"] = True
                         filas_recalc.append(_norm_fila_pres(merged))
                     if filas_recalc != filas_norm:
                         st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_recalc
@@ -1482,33 +1414,17 @@ elif modulo == "Presupuestos":
                 )
                 filas_recalc = [_norm_fila_pres(r) for r in edit_fb.to_dict("records")]
 
-            total_bruto = round(sum(_num_seguro(f.get("TOTAL"), 0.0) for f in filas_recalc), 2)
-            total_sin_igv = round(sum(_num_seguro(f.get("COSTO SIN IGV"), 0.0) for f in filas_recalc), 2)
-            total_canc = round(sum(_num_seguro(f.get("TOTAL"), 0.0) for f in filas_recalc if f.get("CANCELADO")), 2)
-            total_pend = round(total_bruto - total_canc, 2)
-
             por_rubro: dict[str, float] = {}
             for f in filas_recalc:
                 rb = str(f.get("RUBRO") or "Sin rubro").strip()
                 por_rubro[rb] = round(por_rubro.get(rb, 0.0) + _num_seguro(f.get("TOTAL"), 0.0), 2)
 
             chips_rubro = " ".join(
-                f"<span style='background:#eef6f0;color:#1b6b3a;border:1px solid #cfe3d5;border-radius:12px;padding:2px 8px;font-size:11.5px;'>"
+                f"<span style='background:#eef6f0;color:#1b6b3a;border:1px solid #cfe3d5;border-radius:12px;padding:3px 10px;font-size:12px;'>"
                 f"<b>{rb}:</b> {_fmt_soles(mt)}</span>"
                 for rb, mt in sorted(por_rubro.items(), key=lambda x: -x[1])
             )
-
-            st.markdown(
-                f"<div style='display:flex;flex-wrap:wrap;gap:14px;font-size:12.5px;background:#f8fafc;"
-                f"border:1px solid #e2e8f0;border-radius:6px;padding:8px 12px;margin:6px 0 6px 0;'>"
-                f"<span>Total: <b>{_fmt_soles(total_bruto)}</b></span>"
-                f"<span>Sin IGV: <b>{_fmt_soles(total_sin_igv)}</b></span>"
-                f"<span>🟢 Cancelado: <b>{_fmt_soles(total_canc)}</b></span>"
-                f"<span>🔴 Pendiente: <b>{_fmt_soles(total_pend)}</b></span>"
-                f"</div>"
-                f"<div style='display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;'>{chips_rubro}</div>",
-                unsafe_allow_html=True,
-            )
+            st.markdown(f"<div style='display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 12px 0;'>{chips_rubro}</div>", unsafe_allow_html=True)
 
             st.markdown("### ADJUNTAR COMPROBANTES")
             ordenes_disp = sorted({f["ORDEN"] for f in filas_recalc if f.get("ORDEN")})
