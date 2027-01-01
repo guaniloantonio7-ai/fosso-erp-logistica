@@ -100,6 +100,7 @@ st.session_state.setdefault("presupuestos_guardados_bd", {})
 st.session_state.setdefault("_cxp_force_reload", True)
 st.session_state.setdefault("_cxp_editor_nonce", 0)
 st.session_state.setdefault("_ord_editor_nonce", 0)
+st.session_state.setdefault("_pres_grid_nonce", 0)
 st.session_state.setdefault("_pres_fecha_ref", str(date.today()))
 
 
@@ -491,82 +492,6 @@ def _fusionar_estado_editor_orden(base_rows: list[dict], df_actual: pd.DataFrame
             if bool(r.get("SEL", False)):
                 sel_indices.append(len(limpias) - 1)
     return limpias, sel_indices
-
-
-def _recalcular_fila_presupuesto(r: dict, fallback_fecha: str = "") -> dict:
-    prov_limpio = _limpiar_prov(r.get("PROVEEDOR"))
-    ins = str(r.get("INSUMO") or "").strip().upper()
-    rub = str(r.get("RUBRO") or "").strip() or _clasificar_rubro_inteligente(ins, prov_limpio)
-    cant = round(float(r.get("CANTIDAD") or 0.0), 2)
-    prec = round(float(r.get("PRECIO") or 0.0), 2)
-    desc = round(float(r.get("DESCUENTO") or 0.0), 2)
-    manual_total = bool(r.get("TOTAL_MANUAL", False))
-
-    if manual_total and r.get("TOTAL") not in (None, ""):
-        tot = round(float(r.get("TOTAL") or 0.0), 2)
-        if cant > 0:
-            prec = round((tot + desc) / cant, 2)
-    else:
-        tot = round((cant * prec) - desc, 2)
-
-    if "ESTADO PAGO" in r and str(r.get("ESTADO PAGO") or "").strip():
-        cancelado = _parse_cancelado(r.get("ESTADO PAGO"), fallback=bool(r.get("CANCELADO", False)))
-    else:
-        cancelado = bool(r.get("CANCELADO", False))
-    orden_limpia = str(r.get("ORDEN") or "").strip().upper()
-    return {
-        "ORDEN": orden_limpia,
-        "AÑO": str(r.get("AÑO") or "2026").strip(),
-        "OP": str(r.get("OP") or "ACP").strip().upper(),
-        "SEM": _norm_sem(r.get("SEM")) or "0",
-        "FECHA_PEDIDO": str(r.get("FECHA_PEDIDO") or fallback_fecha or date.today()),
-        "PROVEEDOR": prov_limpio,
-        "RUBRO": rub,
-        "INSUMO": ins,
-        "UNIDAD": str(r.get("UNIDAD") or "und").strip() or "und",
-        "CANTIDAD": cant,
-        "PRECIO": prec,
-        "DESCUENTO": desc,
-        "TOTAL": tot,
-        "TOTAL_MANUAL": manual_total,
-        "COSTO SIN IGV": _calc_sin_igv(tot, rub),
-        "NÚMERO DE FACTURA": str(r.get("NÚMERO DE FACTURA") or "").strip().upper(),
-        "CANCELADO": cancelado,
-        "ESTADO PAGO": "🟢 Cancelado" if cancelado else "🔴 Pendiente",
-        "MÉTODO PAGO": str(r.get("MÉTODO PAGO") or "").strip(),
-        "OBSERVACIONES": str(r.get("OBSERVACIONES") or "").strip(),
-    }
-
-
-def _aplicar_ediciones_editor_a_filas(base_rows: list[dict], editor_key: str, fallback_fecha: str) -> list[dict]:
-    state = st.session_state.get(editor_key)
-    if not isinstance(state, dict):
-        return [_recalcular_fila_presupuesto(dict(x), fallback_fecha) for x in base_rows]
-
-    edited = state.get("edited_rows") or {}
-    added = state.get("added_rows") or []
-    deleted = set(state.get("deleted_rows") or [])
-
-    filas = [dict(x) for x in base_rows]
-    for idx_str, cambios in edited.items():
-        idx = int(idx_str)
-        if 0 <= idx < len(filas):
-            fila_upd = dict(filas[idx])
-            fila_upd.update(cambios)
-            if "TOTAL" in cambios and "CANTIDAD" not in cambios and "PRECIO" not in cambios and "DESCUENTO" not in cambios:
-                fila_upd["TOTAL_MANUAL"] = True
-            if "ESTADO PAGO" in cambios:
-                fila_upd["CANCELADO"] = _parse_cancelado(cambios["ESTADO PAGO"], fila_upd.get("CANCELADO", False))
-            filas[idx] = fila_upd
-
-    for fila_add in added:
-        if str(fila_add.get("INSUMO") or "").strip():
-            filas.append(dict(fila_add))
-
-    if deleted:
-        filas = [row for i, row in enumerate(filas) if i not in deleted]
-
-    return [_recalcular_fila_presupuesto(r, fallback_fecha) for r in filas if str(r.get("INSUMO") or "").strip()]
 
 
 # ---------- EXPORTADORES FORMATO FOSSO ----------
@@ -1253,6 +1178,7 @@ if modulo == "Orden de pedido":
             filas_sinc = _sincronizar_ordenes_y_cuentas(filas_pres, anio_def=anio_ord)
             st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_sinc
             st.session_state["_pres_fecha_ref"] = str(fecha_ord)
+            st.session_state["_pres_grid_nonce"] += 1
             st.session_state.borrador_orden_items = []
             st.session_state["_ord_editor_nonce"] += 1
             st.session_state.modulo_activo = "Presupuestos"
@@ -1367,6 +1293,16 @@ elif modulo == "Presupuestos":
 
             filas_norm = [_norm_fila_pres(r) for r in filas_activas]
 
+            ops_hdr = sorted({str(f.get("OP") or "").strip() for f in filas_norm if f.get("OP")})
+            sems_hdr = sorted({str(f.get("SEM") or "").strip() for f in filas_norm if f.get("SEM")})
+            anios_hdr = sorted({str(f.get("AÑO") or "").strip() for f in filas_norm if f.get("AÑO")})
+            st.markdown(
+                f"<div style='background:#f2f7f4;border-left:4px solid #1B6B3A;padding:8px 12px;border-radius:4px;margin-bottom:8px;'>"
+                f"<b>Editando presupuesto:</b> OP <b>{', '.join(ops_hdr) or '—'}</b> · "
+                f"Semana <b>{', '.join(sems_hdr) or '—'}</b> · Año <b>{', '.join(anios_hdr) or '2026'}</b></div>",
+                unsafe_allow_html=True,
+            )
+
             sin_precio_ord = sorted({
                 str(f.get("ORDEN") or "")
                 for f in filas_norm
@@ -1377,6 +1313,7 @@ elif modulo == "Presupuestos":
             else:
                 st.success("Todas las órdenes tienen precio unitario asignado.")
 
+            grid_key = f"fosso_grid_pres_activo_{st.session_state.get('_pres_grid_nonce', 0)}"
             if _fosso_grid is not None:
                 res_grid = _fosso_grid(
                     rows=filas_norm,
@@ -1384,15 +1321,23 @@ elif modulo == "Presupuestos":
                     proveedores=proveedores_opts,
                     rubros=rubros_opts,
                     metodos=metodos_opts,
-                    key="fosso_grid_pres_activo",
+                    key=grid_key,
                 )
-                if isinstance(res_grid, list) and len(res_grid) > 0:
+                if isinstance(res_grid, list):
+                    if len(res_grid) == 0 and len(filas_norm) > 0:
+                        st.session_state.presupuestos_guardados_bd["ACTIVO"] = []
+                        st.session_state["_pres_grid_nonce"] = st.session_state.get("_pres_grid_nonce", 0) + 1
+                        st.rerun()
                     filas_recalc = []
                     for i, r in enumerate(res_grid):
                         prev = filas_norm[i] if i < len(filas_norm) else {}
                         merged = dict(prev)
                         merged.update(r)
                         filas_recalc.append(_norm_fila_pres(merged))
+                    if len(filas_recalc) != len(filas_norm):
+                        st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_recalc
+                        st.session_state["_pres_grid_nonce"] = st.session_state.get("_pres_grid_nonce", 0) + 1
+                        st.rerun()
                     if filas_recalc != filas_norm:
                         st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_recalc
                 else:
