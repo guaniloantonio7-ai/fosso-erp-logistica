@@ -1,555 +1,318 @@
-<!doctype html>
-<html>
+<!DOCTYPE html>
+<html lang="es">
 <head>
-  <meta charset="utf-8" />
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <style>
-    body { margin: 0; font-family: sans-serif; font-size: 12px; color: #0f172a; user-select: none; }
-    .wrap { max-height: 450px; overflow: auto; border: 1px solid #cbd5e1; border-radius: 6px; }
-    table { width: 100%; border-collapse: collapse; }
-    th {
-      position: sticky; top: 0; z-index: 2; background: #1B6B3A; color: #fff;
-      padding: 6px; border: 1px solid #cbd5e1; white-space: nowrap; font-size: 11.5px;
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+    body { margin: 0; padding: 0; background: #fff; color: #1f2937; }
+    .grid-wrap { width: 100%; overflow-x: auto; border: 1px solid #d1d5db; border-radius: 6px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    thead th {
+      background: #1B6B3A; color: #fff; font-weight: 600; padding: 8px 6px;
+      border-right: 1px solid #2e8550; text-align: center; white-space: nowrap;
     }
-    td { padding: 3px; border: 1px solid #e2e8f0; background: #fff; position: relative; }
-    td.sel-gutter { cursor: crosshair; text-align: center; background: #f8fafc; font-weight: 700; color: #475569; }
-    tr.in-block td { background: #eaf7ee; }
-    tr.in-block td.sel-gutter { background: #1B6B3A; color: #fff; }
-    td.fill-preview { box-shadow: inset 0 0 0 2px #1B6B3A; background: #dcfce7 !important; }
-    input, select { width: 100%; box-sizing: border-box; font-size: 12px; padding: 2px 4px; border: 1px solid #cbd5e1; border-radius: 3px; }
-    .ord-cell { display: flex; align-items: center; gap: 4px; }
-    .ord-folder {
-      font-size: 13px; line-height: 1; flex: 0 0 auto; cursor: pointer;
-      padding: 1px 2px; border-radius: 3px;
+    tbody td { border-bottom: 1px solid #e5e7eb; border-right: 1px solid #e5e7eb; padding: 4px; }
+    tbody tr:nth-child(even) { background: #f9fafb; }
+    input, select {
+      width: 100%; border: 1px solid #d1d5db; border-radius: 4px;
+      padding: 4px 6px; font-size: 12px; background: #fff;
     }
-    .ord-folder:hover { background: #fee2e2; }
+    input[type="checkbox"] { width: 16px; height: 16px; cursor: pointer; }
     .num { text-align: right; }
-    .tot-input { text-align: right; font-weight: 700; background: #f0fdf4; border: 1px solid #86efac; }
-    .calc { background: #f8fafc; font-weight: 600; text-align: right; padding: 4px 6px; }
-    .bar { display: flex; justify-content: flex-start; align-items: center; gap: 8px; margin-top: 8px; }
-    button { border: none; padding: 6px 14px; border-radius: 4px; cursor: pointer; font-weight: 600; }
-    #delSelBtn { background: #b91c1c; color: #fff; }
-    #delSelBtn:hover:not(:disabled) { background: #991b1b; }
-    #delSelBtn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .total-cell { background: #eef6f0; font-weight: 700; color: #14532d; text-align: right; padding-right: 8px; }
+    .igv-cell { text-align: right; padding-right: 8px; color: #374151; }
+    .actions { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+    .btn-add {
+      background: #1B6B3A; color: #fff; border: none; border-radius: 6px;
+      padding: 6px 14px; font-weight: 700; font-size: 15px; cursor: pointer; line-height: 1;
+    }
+    .btn-add:hover { background: #14532d; }
+    .btn-delete {
+      background: #dc2626; color: #fff; border: none; border-radius: 6px;
+      padding: 6px 12px; font-weight: 600; font-size: 12.5px; cursor: pointer;
+    }
+    .btn-delete:hover { background: #b91c1c; }
+    .btn-clear-adj {
+      background: #fff; color: #374151; border: 1px solid #d1d5db; border-radius: 6px;
+      padding: 6px 10px; font-size: 12px; cursor: pointer;
+    }
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <table id="t">
+  <div class="grid-wrap">
+    <table>
       <thead>
         <tr>
-          <th style="width:34px;" title="Arrastra o Shift+clic para seleccionar bloque"><input type="checkbox" id="chkAll" /></th>
-          <th>ORDEN</th><th>PROVEEDOR</th><th>RUBRO</th><th>INSUMO</th><th>UNIDAD</th>
-          <th>CANTIDAD</th><th>PRECIO</th><th>DESCUENTO</th><th>TOTAL</th><th>SIN IGV</th>
-          <th>FACTURA</th><th>ESTADO</th><th>MÉTODO PAGO</th><th>OBS</th>
+          <th style="width:36px;"><input type="checkbox" id="chk-all" /></th>
+          <th>ORDEN</th>
+          <th>PROVEEDOR</th>
+          <th>RUBRO</th>
+          <th>INSUMO</th>
+          <th style="width:74px;">UNIDAD</th>
+          <th style="width:86px;">CANTIDAD</th>
+          <th style="width:92px;">PRECIO</th>
+          <th style="width:92px;">DESCUENTO</th>
+          <th style="width:100px;">TOTAL</th>
+          <th style="width:96px;">SIN IGV</th>
+          <th>FACTURA</th>
+          <th style="width:118px;">ESTADO</th>
+          <th>MÉTODO PAGO</th>
+          <th>OBS</th>
+          <th style="width:72px;">ADJ.</th>
         </tr>
       </thead>
-      <tbody></tbody>
+      <tbody id="grid-body"></tbody>
     </table>
   </div>
 
-  <div class="bar">
-    <button type="button" id="delSelBtn" disabled>Eliminar sel. (0)</button>
+  <div class="actions">
+    <button type="button" id="btn-add-row" class="btn-add" title="Agregar fila nueva">+</button>
+    <button type="button" id="btn-del-sel" class="btn-delete">
+      Eliminar sel. (<span id="sel-count">0</span>)
+    </button>
+    <select id="sel-clear-ord" style="width:auto;min-width:150px;"></select>
+    <button type="button" id="btn-clear-adj" class="btn-clear-adj">Quitar adjuntos</button>
   </div>
 
   <script>
-    const FILL_FIELDS = ["PROVEEDOR", "RUBRO", "ESTADO", "METODO"];
+    const Streamlit = {
+      setFrameHeight(height) {
+        window.parent.postMessage({ isStreamlitMessage: true, type: "streamlit:setFrameHeight", height }, "*");
+      },
+      setComponentValue(value) {
+        window.parent.postMessage({ isStreamlitMessage: true, type: "streamlit:setComponentValue", value }, "*");
+      },
+      setComponentReady() {
+        window.parent.postMessage({ isStreamlitMessage: true, type: "streamlit:componentReady", apiVersion: 1 }, "*");
+      },
+    };
+
     let currentRows = [];
-    let exonerados = new Set(["verduras", "frutas"]);
-    let adjuntosSet = new Set();
-    let selectedRows = new Set();
-    let anchorRow = null;
-    let isDraggingBlock = false;
-    let activeCell = null;
-    let dragColFill = null;
-    let syncTimer = null;
-    let initialized = false;
-    let lastRenderId = null;
-    let localVersion = 0;
+    let selectedSet = new Set();
+    let exonerados = ["verduras", "frutas"];
+    let proveedores = [];
+    let rubros = [];
+    let metodos = [];
+    let adjuntosOrdenes = [];
 
-    function cloneRows(rows) {
-      return (rows || []).map(r => ({ ...r }));
+    function round2(n) {
+      return Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
     }
 
-    function sendToStreamlit(value) {
-      const payload = Array.isArray(value) ? cloneRows(value) : value;
-      window.parent.postMessage({ isStreamlitMessage: true, type: "streamlit:setComponentValue", value: payload }, "*");
-    }
+    function recalcRow(row) {
+      const cant = Number(row.CANTIDAD || 0);
+      const prec = Number(row.PRECIO || 0);
+      const desc = Math.abs(Number(row.DESCUENTO || 0));
+      let total = Number(row.TOTAL || 0);
 
-    function flushSync() {
-      clearTimeout(syncTimer);
-      localVersion += 1;
-      sendToStreamlit(currentRows);
-    }
-
-    function scheduleSync(delay = 140) {
-      clearTimeout(syncTimer);
-      syncTimer = setTimeout(() => {
-        localVersion += 1;
-        sendToStreamlit(currentRows);
-      }, delay);
-    }
-
-    function setHeight(h) {
-      window.parent.postMessage({ isStreamlitMessage: true, type: "streamlit:setFrameHeight", height: h }, "*");
-    }
-
-    function escAttr(v) {
-      return String(v ?? "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
-    }
-
-    function syncFolderBadge(tr, ordVal) {
-      const badge = tr ? tr.querySelector(".ord-folder") : null;
-      if (!badge) return;
-      const clean = String(ordVal || "").trim().toUpperCase();
-      badge.style.display = (clean && adjuntosSet.has(clean)) ? "inline" : "none";
-      badge.dataset.ord = clean;
-    }
-
-    function syncBlockVisuals() {
-      const tbody = document.querySelector("#t tbody");
-      Array.from(tbody.children).forEach((tr, i) => {
-        const active = selectedRows.has(i);
-        tr.classList.toggle("in-block", active);
-        const chk = tr.querySelector(".row-chk");
-        if (chk) chk.checked = active;
-      });
-      const btn = document.getElementById("delSelBtn");
-      btn.textContent = `Eliminar sel. (${selectedRows.size})`;
-      btn.disabled = selectedRows.size === 0;
-    }
-
-    function selectRange(startIdx, endIdx, additive = false) {
-      if (!additive) selectedRows.clear();
-      const minI = Math.min(startIdx, endIdx);
-      const maxI = Math.max(startIdx, endIdx);
-      for (let i = minI; i <= maxI; i++) selectedRows.add(i);
-      syncBlockVisuals();
-    }
-
-    function getFieldValue(row, field) {
-      if (field === "PROVEEDOR") return row.PROVEEDOR || "";
-      if (field === "RUBRO") return row.RUBRO || "";
-      if (field === "ESTADO") return row.CANCELADO ? "Cancelado" : "Pendiente";
-      if (field === "METODO") return row["MÉTODO PAGO"] || "";
-      return "";
-    }
-
-    function getNextOrderCode(rows, excludeSet = new Set()) {
-      let year = "2027";
-      let maxNum = 0;
-      rows.forEach((r, i) => {
-        if (excludeSet.has(i)) return;
-        const m = String(r.ORDEN || "").trim().toUpperCase().match(/^ORD-(\d{4})-(\d+)$/);
-        if (m) {
-          year = m[1];
-          const n = parseInt(m[2], 10);
-          if (n > maxNum) maxNum = n;
-        }
-      });
-      return `ORD-${year}-${maxNum + 1}`;
-    }
-
-    function syncOrdersForRows(indices) {
-      const idxList = Array.from(new Set(indices)).filter(i => i >= 0 && i < currentRows.length);
-      if (!idxList.length) return;
-      const excludeSet = new Set(idxList);
-      const provToOrd = new Map();
-
-      currentRows.forEach((r, i) => {
-        if (excludeSet.has(i)) return;
-        const p = String(r.PROVEEDOR || "").trim().toUpperCase();
-        const o = String(r.ORDEN || "").trim().toUpperCase();
-        if (p && o && !provToOrd.has(p)) provToOrd.set(p, o);
-      });
-
-      const batchProvToOrd = new Map();
-      idxList.forEach(i => {
-        const cleanProv = String(currentRows[i].PROVEEDOR || "").trim().toUpperCase();
-        const currentOrd = String(currentRows[i].ORDEN || "").trim().toUpperCase();
-        let targetOrd = currentOrd;
-
-        if (provToOrd.has(cleanProv)) {
-          targetOrd = provToOrd.get(cleanProv);
-        } else if (batchProvToOrd.has(cleanProv)) {
-          targetOrd = batchProvToOrd.get(cleanProv);
-        } else {
-          const othersSameOrd = currentRows.some((r, k) => k !== i && String(r.ORDEN || "").trim().toUpperCase() === currentOrd);
-          if (!currentOrd || othersSameOrd) {
-            targetOrd = getNextOrderCode(currentRows, new Set([i]));
-          }
-          if (cleanProv) batchProvToOrd.set(cleanProv, targetOrd);
-        }
-
-        currentRows[i].ORDEN = targetOrd;
-        const tr = document.querySelector(`#t tbody tr[data-idx="${i}"]`);
-        const ordInput = tr ? tr.querySelector(".ord") : null;
-        if (ordInput) ordInput.value = targetOrd;
-        syncFolderBadge(tr, targetOrd);
-      });
-    }
-
-    function setFieldValue(idx, field, val) {
-      const tr = document.querySelector(`#t tbody tr[data-idx="${idx}"]`);
-      if (!tr || !currentRows[idx]) return;
-      if (field === "PROVEEDOR") {
-        const cleanProv = String(val || "").trim().toUpperCase();
-        currentRows[idx].PROVEEDOR = cleanProv;
-        const sel = tr.querySelector(".prov");
-        if (sel) sel.value = cleanProv;
-      } else if (field === "RUBRO") {
-        const cleanRub = String(val || "").trim();
-        currentRows[idx].RUBRO = cleanRub;
-        const sel = tr.querySelector(".rub");
-        if (sel) sel.value = cleanRub;
-        recalcRow(tr, idx, "RUBRO");
-      } else if (field === "ESTADO") {
-        const isCanc = String(val).toLowerCase().includes("canc");
-        currentRows[idx].CANCELADO = isCanc;
-        currentRows[idx]["ESTADO PAGO"] = isCanc ? "🟢 Cancelado" : "🔴 Pendiente";
-        const sel = tr.querySelector(".est");
-        if (sel) sel.value = isCanc ? "Cancelado" : "Pendiente";
-      } else if (field === "METODO") {
-        const cleanMet = String(val || "").trim();
-        currentRows[idx]["MÉTODO PAGO"] = cleanMet;
-        const sel = tr.querySelector(".met");
-        if (sel) sel.value = cleanMet;
-      }
-    }
-
-    function applyToSelectedBlock(sourceIdx, field, val) {
-      if (selectedRows.size <= 1 || !selectedRows.has(sourceIdx)) return;
-      selectedRows.forEach(k => {
-        setFieldValue(k, field, val);
-      });
-    }
-
-    function recalcRow(tr, idx, sourceField) {
-      const cant = parseFloat(tr.querySelector(".cant").value) || 0;
-      let prec = parseFloat(tr.querySelector(".prec").value) || 0;
-      const desc = parseFloat(tr.querySelector(".desc").value) || 0;
-      const rubro = tr.querySelector(".rub").value || "";
-      const totInput = tr.querySelector(".tot-input");
-      const precInput = tr.querySelector(".prec");
-
-      let total;
-      if (sourceField === "TOTAL") {
-        total = Math.round((parseFloat(totInput.value) || 0) * 100) / 100;
-        if (cant > 0) {
-          prec = Math.round(((total + desc) / cant) * 100) / 100;
-          precInput.value = prec.toFixed(2);
-        }
-        currentRows[idx].TOTAL_MANUAL = true;
-      } else if (sourceField === "INIT" && currentRows[idx].TOTAL_MANUAL && currentRows[idx].TOTAL !== undefined && currentRows[idx].TOTAL !== null) {
-        total = Math.round((parseFloat(currentRows[idx].TOTAL) || 0) * 100) / 100;
-        totInput.value = total.toFixed(2);
+      if (row.TOTAL_MANUAL && row.TOTAL !== "" && row.TOTAL !== null && row.TOTAL !== undefined) {
+        total = round2(total);
+        if (cant > 0) row.PRECIO = round2((total + desc) / cant);
       } else {
-        total = Math.round(((cant * prec) - desc) * 100) / 100;
-        currentRows[idx].TOTAL_MANUAL = false;
-        totInput.value = total.toFixed(2);
+        total = round2((cant * prec) - desc);
       }
+      row.TOTAL = total;
+      row.DESCUENTO = round2(desc);
 
-      const sinIgv = exonerados.has(rubro.trim().toLowerCase()) ? total : Math.round((total / 1.18) * 100) / 100;
-      tr.querySelector(".sinigv").textContent = sinIgv.toFixed(2);
-
-      currentRows[idx].CANTIDAD = cant;
-      currentRows[idx].PRECIO = prec;
-      currentRows[idx].DESCUENTO = desc;
-      currentRows[idx].RUBRO = rubro;
-      currentRows[idx].TOTAL = total;
-      currentRows[idx]["COSTO SIN IGV"] = sinIgv;
+      const rub = String(row.RUBRO || "").trim().toLowerCase();
+      row["COSTO SIN IGV"] = exonerados.includes(rub) ? total : round2(total / 1.18);
     }
 
-    function clearFillPreview() {
-      document.querySelectorAll("#t tbody td.fill-preview").forEach(td => td.classList.remove("fill-preview"));
+    function syncToStreamlit() {
+      currentRows.forEach(recalcRow);
+      Streamlit.setComponentValue(currentRows);
     }
 
-    function paintFillPreview(field, startIdx, endIdx) {
-      clearFillPreview();
-      const clsMap = { PROVEEDOR: "prov", RUBRO: "rub", ESTADO: "est", METODO: "met" };
-      const cls = clsMap[field];
-      if (!cls) return;
-      const minI = Math.min(startIdx, endIdx);
-      const maxI = Math.max(startIdx, endIdx);
-      for (let k = minI; k <= maxI; k++) {
-        const el = document.querySelector(`#t tbody tr[data-idx="${k}"] .${cls}`);
-        if (el && el.parentElement) el.parentElement.classList.add("fill-preview");
+    function updateSelCount() {
+      document.getElementById("sel-count").textContent = String(selectedSet.size);
+      const chkAll = document.getElementById("chk-all");
+      chkAll.checked = currentRows.length > 0 && selectedSet.size === currentRows.length;
+    }
+
+    function makeSelect(options, value, onChange) {
+      const sel = document.createElement("select");
+      const opts = options.includes(value) ? options : [value, ...options];
+      for (const opt of [...new Set(opts)]) {
+        const o = document.createElement("option");
+        o.value = opt ?? "";
+        o.textContent = opt || "—";
+        if ((opt ?? "") === (value ?? "")) o.selected = true;
+        sel.appendChild(o);
       }
+      sel.addEventListener("change", (e) => onChange(e.target.value));
+      return sel;
     }
 
-    function reindexDomRows() {
-      Array.from(document.querySelectorAll("#t tbody tr")).forEach((tr, i) => {
-        tr.dataset.idx = i;
-        const g = tr.querySelector(".sel-gutter");
-        if (g) {
-          const chk = g.querySelector(".row-chk");
-          g.textContent = "";
-          if (chk) g.appendChild(chk);
-          g.appendChild(document.createTextNode(String(i + 1)));
-        }
-      });
-      syncBlockVisuals();
-    }
-
-    function render(rows, exoList, provs, rubros, metodos) {
-      currentRows = cloneRows(rows);
-      exonerados = new Set((exoList || ["verduras", "frutas"]).map(s => String(s).toLowerCase()));
-      selectedRows.clear();
-      anchorRow = null;
-      activeCell = null;
-      dragColFill = null;
-
-      const tbody = document.querySelector("#t tbody");
+    function render() {
+      const tbody = document.getElementById("grid-body");
       tbody.innerHTML = "";
-      const provList = [""].concat((provs || []).filter(p => String(p || "").trim() !== ""));
+      const adjSet = new Set((adjuntosOrdenes || []).map((x) => String(x).toUpperCase()));
 
-      currentRows.forEach((r, idx) => {
+      currentRows.forEach((row, idx) => {
+        recalcRow(row);
         const tr = document.createElement("tr");
-        tr.dataset.idx = idx;
-        const ordVal = String(r.ORDEN || "").trim().toUpperCase();
-        const hasAdj = Boolean(ordVal && adjuntosSet.has(ordVal));
-        const estRaw = String(r["ESTADO PAGO"] || (r.CANCELADO ? "Cancelado" : "Pendiente"));
-        const isCanc = r.CANCELADO === true || estRaw.toLowerCase().includes("canc");
-        const provVal = String(r.PROVEEDOR || "").trim().toUpperCase();
-        const provOpts = provList.map(p => `<option value="${escAttr(p)}" ${p === provVal ? "selected" : ""}>${escAttr(p)}</option>`).join("");
-        const rubOpts = (rubros || []).map(rb => `<option value="${escAttr(rb)}" ${rb === r.RUBRO ? "selected" : ""}>${escAttr(rb)}</option>`).join("");
-        const metVal = String(r["MÉTODO PAGO"] || "").trim();
-        const metOpts = [""].concat(metodos || []).map(m => `<option value="${escAttr(m)}" ${m === metVal ? "selected" : ""}>${escAttr(m)}</option>`).join("");
 
-        tr.innerHTML = `
-          <td class="sel-gutter"><input type="checkbox" class="row-chk" style="display:none;" />${idx + 1}</td>
-          <td>
-            <div class="ord-cell">
-              <input class="ord" value="${escAttr(r.ORDEN || "")}" style="width:92px;">
-              <span class="ord-folder" data-ord="${escAttr(ordVal)}" title="Clic para eliminar archivos adjuntos de esta orden" style="display:${hasAdj ? "inline" : "none"};">📁</span>
-            </div>
-          </td>
-          <td><select class="prov" data-field="PROVEEDOR" style="width:145px;">${provOpts}</select></td>
-          <td><select class="rub" data-field="RUBRO" style="width:135px;">${rubOpts}</select></td>
-          <td><input class="ins" value="${escAttr(r.INSUMO || "")}" style="width:210px;"></td>
-          <td><input class="und" value="${escAttr(r.UNIDAD || "und")}" style="width:60px;"></td>
-          <td><input class="cant num" type="number" step="0.5" value="${r.CANTIDAD ?? 0}" style="width:74px;"></td>
-          <td><input class="prec num" type="number" step="0.01" value="${r.PRECIO ?? 0}" style="width:80px;"></td>
-          <td><input class="desc num" type="number" step="0.01" value="${r.DESCUENTO ?? 0}" style="width:74px;"></td>
-          <td><input class="tot-input" type="number" step="0.01" value="${Number(r.TOTAL ?? 0).toFixed(2)}" style="width:88px;"></td>
-          <td class="sinigv calc">0.00</td>
-          <td><input class="fac" value="${escAttr(r["NÚMERO DE FACTURA"] || "")}" style="width:112px;"></td>
-          <td>
-            <select class="est" data-field="ESTADO" style="width:108px;">
-              <option value="Pendiente" ${!isCanc ? "selected" : ""}>Pendiente</option>
-              <option value="Cancelado" ${isCanc ? "selected" : ""}>Cancelado</option>
-            </select>
-          </td>
-          <td><select class="met" data-field="METODO" style="width:135px;">${metOpts}</select></td>
-          <td><input class="obs" value="${escAttr(r.OBSERVACIONES || "")}" style="width:135px;"></td>
-        `;
+        const tdSel = document.createElement("td");
+        tdSel.style.textAlign = "center";
+        const chk = document.createElement("input");
+        chk.type = "checkbox";
+        chk.checked = selectedSet.has(idx);
+        chk.addEventListener("change", () => {
+          if (chk.checked) selectedSet.add(idx);
+          else selectedSet.delete(idx);
+          updateSelCount();
+        });
+        tdSel.appendChild(chk);
+        tr.appendChild(tdSel);
+
+        const addText = (field, cls = "") => {
+          const td = document.createElement("td");
+          const inp = document.createElement("input");
+          inp.type = "text";
+          inp.value = row[field] ?? "";
+          if (cls) inp.className = cls;
+          inp.addEventListener("change", (e) => {
+            row[field] = e.target.value;
+            syncToStreamlit();
+          });
+          td.appendChild(inp);
+          tr.appendChild(td);
+        };
+
+        const addNum = (field, isTotal = false) => {
+          const td = document.createElement("td");
+          const inp = document.createElement("input");
+          inp.type = "number";
+          inp.step = "0.01";
+          inp.className = "num";
+          inp.value = row[field] ?? 0;
+          inp.addEventListener("change", (e) => {
+            row[field] = Number(e.target.value || 0);
+            if (isTotal) row.TOTAL_MANUAL = true;
+            else if (field === "CANTIDAD" || field === "PRECIO" || field === "DESCUENTO") row.TOTAL_MANUAL = false;
+            recalcRow(row);
+            render();
+            syncToStreamlit();
+          });
+          td.appendChild(inp);
+          tr.appendChild(td);
+        };
+
+        addText("ORDEN");
+
+        const tdProv = document.createElement("td");
+        tdProv.appendChild(makeSelect([""].concat(proveedores), row.PROVEEDOR || "", (v) => {
+          row.PROVEEDOR = v;
+          syncToStreamlit();
+        }));
+        tr.appendChild(tdProv);
+
+        const tdRub = document.createElement("td");
+        tdRub.appendChild(makeSelect(rubros, row.RUBRO || "Abarrotes", (v) => {
+          row.RUBRO = v;
+          recalcRow(row);
+          render();
+          syncToStreamlit();
+        }));
+        tr.appendChild(tdRub);
+
+        addText("INSUMO");
+        addText("UNIDAD");
+        addNum("CANTIDAD");
+        addNum("PRECIO");
+        addNum("DESCUENTO");
+        addNum("TOTAL", true);
+
+        const tdIgv = document.createElement("td");
+        tdIgv.className = "igv-cell";
+        tdIgv.textContent = Number(row["COSTO SIN IGV"] || 0).toFixed(2);
+        tr.appendChild(tdIgv);
+
+        addText("NÚMERO DE FACTURA");
+
+        const tdEst = document.createElement("td");
+        const estVal = row.CANCELADO ? "Cancelado" : "Pendiente";
+        tdEst.appendChild(makeSelect(["Pendiente", "Cancelado"], estVal, (v) => {
+          row.CANCELADO = v === "Cancelado";
+          row["ESTADO PAGO"] = row.CANCELADO ? "🟢 Cancelado" : "🔴 Pendiente";
+          syncToStreamlit();
+        }));
+        tr.appendChild(tdEst);
+
+        const tdMet = document.createElement("td");
+        tdMet.appendChild(makeSelect([""].concat(metodos), row["MÉTODO PAGO"] || "", (v) => {
+          row["MÉTODO PAGO"] = v;
+          syncToStreamlit();
+        }));
+        tr.appendChild(tdMet);
+
+        addText("OBSERVACIONES");
+
+        const tdAdj = document.createElement("td");
+        tdAdj.style.textAlign = "center";
+        const ordKey = String(row.ORDEN || "").toUpperCase();
+        tdAdj.textContent = ordKey && adjSet.has(ordKey) ? "📎 OK" : "—";
+        tr.appendChild(tdAdj);
+
         tbody.appendChild(tr);
-        recalcRow(tr, idx, "INIT");
-
-        const getRowIdx = () => Array.from(tbody.children).indexOf(tr);
-
-        const folderBadge = tr.querySelector(".ord-folder");
-        folderBadge.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const cleanOrd = String(folderBadge.dataset.ord || currentRows[getRowIdx()]?.ORDEN || "").trim().toUpperCase();
-          if (!cleanOrd) return;
-          adjuntosSet.delete(cleanOrd);
-          document.querySelectorAll(`#t tbody tr .ord-folder[data-ord="${cleanOrd}"]`).forEach(el => {
-            el.style.display = "none";
-          });
-          localVersion += 1;
-          sendToStreamlit({ __action: "clear_attachments", orden: cleanOrd, nonce: localVersion });
-        });
-
-        const gutter = tr.querySelector(".sel-gutter");
-        gutter.addEventListener("mousedown", (e) => {
-          e.preventDefault();
-          const curIdx = getRowIdx();
-          if (e.shiftKey && anchorRow !== null) {
-            selectRange(anchorRow, curIdx, e.ctrlKey || e.metaKey);
-          } else {
-            anchorRow = curIdx;
-            if (e.ctrlKey || e.metaKey) {
-              if (selectedRows.has(curIdx)) selectedRows.delete(curIdx);
-              else selectedRows.add(curIdx);
-              syncBlockVisuals();
-            } else {
-              isDraggingBlock = true;
-              selectRange(curIdx, curIdx, false);
-            }
-          }
-        });
-        gutter.addEventListener("mouseenter", () => {
-          if (!isDraggingBlock || anchorRow === null) return;
-          selectRange(anchorRow, getRowIdx(), false);
-        });
-
-        tr.querySelectorAll("select.prov, select.rub, select.est, select.met").forEach(sel => {
-          const field = sel.dataset.field;
-          sel.addEventListener("focus", () => { activeCell = { idx: getRowIdx(), field }; });
-          sel.addEventListener("mousedown", (e) => {
-            const curIdx = getRowIdx();
-            activeCell = { idx: curIdx, field };
-            const rect = sel.getBoundingClientRect();
-            if (e.altKey || (rect.bottom - e.clientY) <= 4) {
-              e.preventDefault();
-              dragColFill = { startIdx: curIdx, endIdx: curIdx, field };
-              paintFillPreview(field, curIdx, curIdx);
-            }
-          });
-          sel.addEventListener("mouseenter", () => {
-            if (!dragColFill || dragColFill.field !== field) return;
-            dragColFill.endIdx = getRowIdx();
-            paintFillPreview(field, dragColFill.startIdx, dragColFill.endIdx);
-          });
-        });
-
-        tr.querySelectorAll(".cant, .prec, .desc").forEach(el => {
-          el.addEventListener("input", () => { recalcRow(tr, getRowIdx(), "FORMULA"); scheduleSync(350); });
-          el.addEventListener("change", () => { recalcRow(tr, getRowIdx(), "FORMULA"); flushSync(); });
-        });
-        tr.querySelector(".tot-input").addEventListener("input", () => { recalcRow(tr, getRowIdx(), "TOTAL"); scheduleSync(350); });
-        tr.querySelector(".tot-input").addEventListener("change", () => { recalcRow(tr, getRowIdx(), "TOTAL"); flushSync(); });
-
-        tr.querySelector(".prov").addEventListener("change", e => {
-          const curIdx = getRowIdx();
-          const val = String(e.target.value || "").trim().toUpperCase();
-          const targets = (selectedRows.size > 1 && selectedRows.has(curIdx))
-            ? Array.from(selectedRows)
-            : [curIdx];
-          setFieldValue(curIdx, "PROVEEDOR", val);
-          applyToSelectedBlock(curIdx, "PROVEEDOR", val);
-          syncOrdersForRows(targets);
-          flushSync();
-        });
-        tr.querySelector(".rub").addEventListener("change", e => {
-          const curIdx = getRowIdx();
-          const val = String(e.target.value || "").trim();
-          setFieldValue(curIdx, "RUBRO", val);
-          applyToSelectedBlock(curIdx, "RUBRO", val);
-          flushSync();
-        });
-        tr.querySelector(".est").addEventListener("change", e => {
-          const curIdx = getRowIdx();
-          const val = e.target.value;
-          setFieldValue(curIdx, "ESTADO", val);
-          applyToSelectedBlock(curIdx, "ESTADO", val);
-          flushSync();
-        });
-        tr.querySelector(".met").addEventListener("change", e => {
-          const curIdx = getRowIdx();
-          const val = String(e.target.value || "").trim();
-          setFieldValue(curIdx, "METODO", val);
-          applyToSelectedBlock(curIdx, "METODO", val);
-          flushSync();
-        });
-
-        tr.querySelector(".ord").addEventListener("change", e => {
-          currentRows[getRowIdx()].ORDEN = e.target.value;
-          syncFolderBadge(tr, e.target.value);
-          flushSync();
-        });
-        tr.querySelector(".ins").addEventListener("change", e => { currentRows[getRowIdx()].INSUMO = e.target.value; flushSync(); });
-        tr.querySelector(".und").addEventListener("change", e => { currentRows[getRowIdx()].UNIDAD = e.target.value; flushSync(); });
-        tr.querySelector(".fac").addEventListener("change", e => { currentRows[getRowIdx()]["NÚMERO DE FACTURA"] = e.target.value; flushSync(); });
-        tr.querySelector(".obs").addEventListener("change", e => { currentRows[getRowIdx()].OBSERVACIONES = e.target.value; flushSync(); });
       });
 
-      syncBlockVisuals();
-      setHeight(520);
+      const selOrd = document.getElementById("sel-clear-ord");
+      const ords = [...new Set(currentRows.map((r) => String(r.ORDEN || "").toUpperCase()).filter(Boolean))];
+      selOrd.innerHTML = "";
+      for (const o of ords) {
+        const op = document.createElement("option");
+        op.value = o;
+        op.textContent = o;
+        selOrd.appendChild(op);
+      }
+
+      updateSelCount();
+      Streamlit.setFrameHeight(Math.max(240, document.body.scrollHeight + 16));
     }
 
-    document.addEventListener("mouseup", () => {
-      isDraggingBlock = false;
-      if (dragColFill) {
-        const { startIdx, endIdx, field } = dragColFill;
-        const val = getFieldValue(currentRows[startIdx], field);
-        const minI = Math.min(startIdx, endIdx);
-        const maxI = Math.max(startIdx, endIdx);
-        const targets = [];
-        for (let k = minI; k <= maxI; k++) {
-          if (k !== startIdx) setFieldValue(k, field, val);
-          targets.push(k);
-        }
-        if (field === "PROVEEDOR") syncOrdersForRows(targets);
-        clearFillPreview();
-        dragColFill = null;
-        flushSync();
-      }
+    document.getElementById("chk-all").addEventListener("change", (e) => {
+      selectedSet.clear();
+      if (e.target.checked) currentRows.forEach((_, i) => selectedSet.add(i));
+      updateSelCount();
     });
 
-    document.addEventListener("keydown", (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d" && activeCell) {
-        e.preventDefault();
-        const { idx, field } = activeCell;
-        if (!FILL_FIELDS.includes(field) || !currentRows[idx]) return;
-        const val = getFieldValue(currentRows[idx], field);
-        const targets = selectedRows.size > 0
-          ? Array.from(selectedRows).filter(k => k !== idx)
-          : (idx + 1 < currentRows.length ? [idx + 1] : []);
-        targets.forEach(k => setFieldValue(k, field, val));
-        if (field === "PROVEEDOR") syncOrdersForRows([idx].concat(targets));
-        flushSync();
-      }
+    document.getElementById("btn-add-row").addEventListener("click", () => {
+      currentRows.forEach(recalcRow);
+      Streamlit.setComponentValue({ __action: "add_row", rows: currentRows });
     });
 
-    document.getElementById("chkAll").addEventListener("change", (e) => {
-      selectedRows.clear();
-      if (e.target.checked) {
-        for (let i = 0; i < currentRows.length; i++) selectedRows.add(i);
-      }
-      syncBlockVisuals();
+    document.getElementById("btn-del-sel").addEventListener("click", () => {
+      if (!selectedSet.size) return;
+      currentRows = currentRows.filter((_, i) => !selectedSet.has(i));
+      selectedSet.clear();
+      render();
+      syncToStreamlit();
     });
 
-    document.getElementById("delSelBtn").addEventListener("click", () => {
-      if (!selectedRows.size) return;
-      const toDelete = Array.from(selectedRows).sort((a, b) => b - a);
-      const tbody = document.querySelector("#t tbody");
-      const allTr = Array.from(tbody.children);
-
-      toDelete.forEach(i => {
-        if (allTr[i]) allTr[i].remove();
-      });
-
-      const delSet = new Set(toDelete);
-      currentRows = currentRows.filter((_, i) => !delSet.has(i));
-
-      selectedRows.clear();
-      anchorRow = null;
-      activeCell = null;
-      dragColFill = null;
-      const chkAll = document.getElementById("chkAll");
-      if (chkAll) chkAll.checked = false;
-
-      reindexDomRows();
-      flushSync();
+    document.getElementById("btn-clear-adj").addEventListener("click", () => {
+      const ord = document.getElementById("sel-clear-ord").value;
+      if (!ord) return;
+      Streamlit.setComponentValue({ __action: "clear_attachments", orden: ord });
     });
 
     window.addEventListener("message", (event) => {
-      if (event.data && event.data.type === "streamlit:render") {
-        const args = event.data.args || {};
-        const renderId = args.render_id ?? 0;
-        adjuntosSet = new Set((args.adjuntos_ordenes || []).map(x => String(x || "").trim().toUpperCase()));
-        if (!initialized || renderId !== lastRenderId) {
-          initialized = true;
-          lastRenderId = renderId;
-          render(
-            args.rows || [],
-            args.exonerados || [],
-            args.proveedores || [],
-            args.rubros || [],
-            args.metodos || []
-          );
-        } else {
-          document.querySelectorAll("#t tbody tr").forEach((tr, idx) => {
-            const ordVal = currentRows[idx]?.ORDEN || tr.querySelector(".ord")?.value || "";
-            syncFolderBadge(tr, ordVal);
-          });
-          setHeight(520);
-        }
-      }
+      const data = event.data;
+      if (!data || data.type !== "streamlit:render") return;
+      const args = data.args || {};
+      currentRows = Array.isArray(args.rows) ? args.rows.map((r) => ({ ...r })) : [];
+      exonerados = (args.exonerados || ["verduras", "frutas"]).map((x) => String(x).toLowerCase());
+      proveedores = args.proveedores || [];
+      rubros = args.rubros || [];
+      metodos = args.metodos || [];
+      adjuntosOrdenes = args.adjuntos_ordenes || [];
+      selectedSet.clear();
+      render();
     });
 
-    window.parent.postMessage({ isStreamlitMessage: true, type: "streamlit:componentReady", apiVersion: 1 }, "*");
+    Streamlit.setComponentReady();
+    Streamlit.setFrameHeight(280);
   </script>
 </body>
 </html>
