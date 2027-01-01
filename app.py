@@ -1571,7 +1571,8 @@ def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: 
             const saldoCell = tr.querySelector(".saldo-cell");
             const favorCell = tr.querySelector(".favor-cell");
 
-            let pag = parseNum(inpPag.value);
+            const rawVal = String(inpPag.value ?? "").trim();
+            let pag = rawVal === "" ? parseNum(r.MONTO_PAGADO) : parseNum(rawVal);
             if (pag < 0) pag = 0;
 
             const saldoRest = Math.max(0, Number((deuda - pag).toFixed(2)));
@@ -1580,7 +1581,7 @@ def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: 
             if (saldoCell) saldoCell.textContent = fmt(saldoRest);
             if (favorCell) favorCell.innerHTML = `<span class="ro-txt">${{fmt(saldoFavor)}}</span>`;
 
-            if (syncEstado) {{
+            if (syncEstado && rawVal !== "") {{
               if (deuda > 0 && pag >= deuda) {{
                 selEst.value = "Cancelado";
                 if (!inpFp.value.trim()) inpFp.value = new Date().toISOString().slice(0, 10);
@@ -1604,6 +1605,7 @@ def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: 
                 ORDEN: r.ORDEN || "",
                 PROVEEDOR: r.PROVEEDOR || "",
                 SEL: tr.querySelector(".row-chk").checked,
+                DIRTY: tr.dataset.dirty === "1",
                 FECHA_PEDIDO: r.FECHA_PEDIDO || "",
                 FECHA_PAGO: tr.querySelector(".inp-fp").value.trim(),
                 SEM: r.SEM || "",
@@ -1620,6 +1622,7 @@ def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: 
             }});
             const payload = JSON.stringify(out);
             try {{
+              window.parent.__FOSSO_CXP_LAST_SYNC__ = payload;
               const doc = window.parent.document;
               const ta = Array.from(doc.querySelectorAll("textarea")).find(el => el.getAttribute("aria-label") === "__CXP_GRID_SYNC__");
               if (ta) {{
@@ -1633,6 +1636,7 @@ def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: 
 
           ROWS.forEach((r, idx) => {{
             const tr = document.createElement("tr");
+            tr.dataset.dirty = "0";
             const estOpts = ["Pendiente", "Cancelado"].map(o => `<option value="${{o}}" ${{r.ESTADO === o ? "selected" : ""}}>${{o}}</option>`).join("");
             tr.innerHTML = `
               <td class="chk-col"><input type="checkbox" class="row-chk" data-idx="${{idx}}" /></td>
@@ -1708,16 +1712,21 @@ def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: 
           window.addEventListener("mouseup", () => {{ isDragging = false; }});
 
           tbody.addEventListener("input", (ev) => {{
+            const tr = ev.target.closest("tr");
+            if (!tr) return;
+            tr.dataset.dirty = "1";
             if (ev.target.classList.contains("inp-pag")) {{
-              const tr = ev.target.closest("tr");
-              const idx = Number(tr?.querySelector(".row-chk")?.dataset.idx ?? -1);
+              const idx = Number(tr.querySelector(".row-chk")?.dataset.idx ?? -1);
               if (idx >= 0) recalcRow(tr, ROWS[idx] || {{}}, true);
             }}
             syncParent();
           }});
+
           tbody.addEventListener("change", (ev) => {{
             const tr = ev.target.closest("tr");
-            const idx = Number(tr?.querySelector(".row-chk")?.dataset.idx ?? -1);
+            if (!tr) return;
+            tr.dataset.dirty = "1";
+            const idx = Number(tr.querySelector(".row-chk")?.dataset.idx ?? -1);
             const r = idx >= 0 ? (ROWS[idx] || {{}}) : {{}};
             if (ev.target.classList.contains("sel-est")) {{
               const inpPag = tr.querySelector(".inp-pag");
@@ -1730,9 +1739,27 @@ def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: 
                 if (parseNum(inpPag.value) >= deuda && deuda > 0) inpPag.value = "0.00";
                 inpFp.value = "";
               }}
+            }} else if (ev.target.classList.contains("inp-pag")) {{
+              if (String(ev.target.value ?? "").trim() === "") ev.target.value = "0.00";
+              recalcRow(tr, r, true);
             }}
             syncParent();
           }});
+
+          tbody.addEventListener("blur", (ev) => {{
+            if (ev.target.matches("input, select")) {{
+              const tr = ev.target.closest("tr");
+              if (tr && ev.target.classList.contains("inp-pag")) {{
+                const idx = Number(tr.querySelector(".row-chk")?.dataset.idx ?? -1);
+                if (idx >= 0) {{
+                  if (String(ev.target.value ?? "").trim() === "") ev.target.value = "0.00";
+                  recalcRow(tr, ROWS[idx] || {{}}, true);
+                }}
+              }}
+              syncParent();
+            }}
+          }}, true);
+
           syncParent();
         }})();
       </script>
@@ -2502,7 +2529,7 @@ elif modulo == "Presupuestos":
                     key=f"btn_dl_guard_pdf_{sel_g}",
                 )
 
-# 3. CUENTAS POR PAGAR (SOLO PRESUPUESTOS GUARDADOS + ESTÉTICA FOTO + SELECCIÓN FLUIDA + SUMA DIRECTA)
+# 3. CUENTAS POR PAGAR (SOLO PRESUPUESTOS GUARDADOS + ESTÉTICA FOTO + EDICIÓN MANUAL Y ABONO RÁPIDO FLUIDOS)
 elif modulo == "Cuentas por pagar":
     @st.fragment
     def _render_modulo_cxp():
@@ -2552,53 +2579,58 @@ elif modulo == "Cuentas por pagar":
         st.markdown("<style>textarea[aria-label='__CXP_GRID_SYNC__']{display:none !important;}</style>", unsafe_allow_html=True)
         raw_sync = st.text_area("__CXP_GRID_SYNC__", value="", key=f"cxp_sync_ta_{nonce_cxp}", label_visibility="collapsed")
 
-        filas_para_guardar = filas_filtradas
+        parsed_sync_ok = None
         if raw_sync.strip():
             try:
-                parsed_sync = json.loads(raw_sync)
-                if isinstance(parsed_sync, list) and len(parsed_sync) == len(filas_filtradas):
-                    filas_para_guardar = parsed_sync
+                tmp_sync = json.loads(raw_sync)
+                if isinstance(tmp_sync, list) and len(tmp_sync) == len(filas_filtradas):
+                    parsed_sync_ok = tmp_sync
             except Exception:
-                pass
+                parsed_sync_ok = None
+
+        filas_para_guardar = parsed_sync_ok if parsed_sync_ok is not None else filas_filtradas
 
         a_col1, a_col2, a_col3 = st.columns([1.8, 1.8, 2.4], vertical_alignment="bottom")
         if a_col1.button("💾 Guardar cambios y sincronizar", type="primary", use_container_width=True, key="btn_save_cxp_fosso"):
-            pagos_map = dict(st.session_state.get("cxp_pagos_manuales_map") or {})
-            cuentas_map = dict(st.session_state.get("cxp_cuentas_yape_map") or {})
-            credito_map = dict(st.session_state.get("cxp_credito_prov_map") or {})
-            provs_editados = set()
+            if parsed_sync_ok is None:
+                st.warning("Espera un instante tras editar la celda (o presiona Enter/Tab) y vuelve a pulsar Guardar.")
+            else:
+                pagos_map = dict(st.session_state.get("cxp_pagos_manuales_map") or {})
+                cuentas_map = dict(st.session_state.get("cxp_cuentas_yape_map") or {})
+                credito_map = dict(st.session_state.get("cxp_credito_prov_map") or {})
+                provs_editados = set()
 
-            for orig, ed in zip(filas_filtradas, filas_para_guardar):
-                key_o = orig["KEY"]
-                prov_o = orig["PROVEEDOR"]
-                deuda_o = _parsear_monto_seguro(orig.get("MONTO_DEUDA"), 0.0)
-                pag_ed = max(0.0, _parsear_monto_seguro(ed.get("MONTO_PAGADO"), 0.0))
-                fp_ed = _limpiar_txt_ui(ed.get("FECHA_PAGO"), "")
+                for orig, ed in zip(filas_filtradas, parsed_sync_ok):
+                    key_o = orig["KEY"]
+                    prov_o = orig["PROVEEDOR"]
+                    deuda_o = _parsear_monto_seguro(orig.get("MONTO_DEUDA"), 0.0)
+                    pag_ed = max(0.0, _parsear_monto_seguro(ed.get("MONTO_PAGADO"), 0.0))
+                    fp_ed = _limpiar_txt_ui(ed.get("FECHA_PAGO"), "")
 
-                est_ed = "Cancelado" if (deuda_o > 0 and pag_ed >= deuda_o) else "Pendiente"
-                fp_ed = (fp_ed or str(date.today())) if est_ed == "Cancelado" else ""
+                    est_ed = "Cancelado" if (deuda_o > 0 and pag_ed >= deuda_o) else "Pendiente"
+                    fp_ed = (fp_ed or str(date.today())) if est_ed == "Cancelado" else ""
 
-                provs_editados.add(prov_o)
-                pagos_map[key_o] = {
-                    "monto_pagado": round(pag_ed, 2),
-                    "fecha_pago": fp_ed,
-                    "estado_forzado": est_ed,
-                }
-                _propagar_estado_cxp_a_presupuestos(key_o, prov_o, est_ed, fp_ed)
+                    provs_editados.add(prov_o)
+                    pagos_map[key_o] = {
+                        "monto_pagado": round(pag_ed, 2),
+                        "fecha_pago": fp_ed,
+                        "estado_forzado": est_ed,
+                    }
+                    _propagar_estado_cxp_a_presupuestos(key_o, prov_o, est_ed, fp_ed)
 
-                cta_ed = _limpiar_txt_ui(ed.get("CUENTA_YAPE"), "")
-                if cta_ed:
-                    cuentas_map[prov_o] = cta_ed
+                    cta_ed = _limpiar_txt_ui(ed.get("CUENTA_YAPE"), "")
+                    if cta_ed:
+                        cuentas_map[prov_o] = cta_ed
 
-            for p_ed in provs_editados:
-                credito_map.pop(p_ed, None)
+                for p_ed in provs_editados:
+                    credito_map.pop(p_ed, None)
 
-            st.session_state["cxp_pagos_manuales_map"] = pagos_map
-            st.session_state["cxp_cuentas_yape_map"] = cuentas_map
-            st.session_state["cxp_credito_prov_map"] = credito_map
-            _guardar_cxp_meta_disco()
-            st.session_state["_cxp_editor_nonce"] += 1
-            st.rerun(scope="fragment")
+                st.session_state["cxp_pagos_manuales_map"] = pagos_map
+                st.session_state["cxp_cuentas_yape_map"] = cuentas_map
+                st.session_state["cxp_credito_prov_map"] = credito_map
+                _guardar_cxp_meta_disco()
+                st.session_state["_cxp_editor_nonce"] += 1
+                st.rerun(scope="fragment")
 
         if prov_filtro != "Todos":
             abono_global = a_col2.number_input("Abono rápido al proveedor (S/)", min_value=0.0, value=0.0, step=50.0, key="cxp_abono_rapido")
