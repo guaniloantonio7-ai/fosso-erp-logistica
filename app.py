@@ -1,4 +1,5 @@
 import io
+import math
 import os
 import re
 from datetime import date
@@ -129,6 +130,17 @@ def _limpiar_cache_bd():
 
 
 # ---------- UTILIDADES ----------
+def _limpiar_prov(val) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, float) and math.isnan(val):
+        return ""
+    txt = re.sub(r"\s+", " ", str(val).strip().upper())
+    if txt in {"", "NONE", "NAN", "NULL", "SIN PROVEEDOR"}:
+        return ""
+    return txt
+
+
 def _es_verdura(rubro: str) -> bool:
     return str(rubro or "").strip().lower() in RUBROS_EXONERADOS_IGV
 
@@ -190,7 +202,7 @@ def _lista_proveedores() -> list[str]:
     )
     out = []
     for p in base:
-        limpio = re.sub(r"\s+", " ", str(p or "").strip().upper())
+        limpio = _limpiar_prov(p)
         if limpio and limpio not in out:
             out.append(limpio)
     return sorted(out)
@@ -242,7 +254,6 @@ def _predecir_rubro(insumo: str, proveedor: str) -> str:
 
 
 def _mapa_historico_proveedores_insumo(op_preferida: str = "") -> dict[str, str]:
-    """Busca en cierres y presupuestos guardados el último proveedor asignado a cada insumo."""
     mapa_global: dict[str, str] = {}
     mapa_op: dict[str, str] = {}
 
@@ -254,8 +265,8 @@ def _mapa_historico_proveedores_insumo(op_preferida: str = "") -> dict[str, str]
             return
         for f in filas:
             ins = _norm_ins(_obtener_insumo(f))
-            prov = re.sub(r"\s+", " ", str(f.get("PROVEEDOR") or "").strip().upper())
-            if not ins or not prov or prov in {"SIN PROVEEDOR", "NONE", ""}:
+            prov = _limpiar_prov(f.get("PROVEEDOR"))
+            if not ins or not prov:
                 continue
             op_f = str(f.get("OP") or "").strip().upper()
             mapa_global[ins] = prov
@@ -323,16 +334,87 @@ def _normalizar_filas_borrador(df_or_rows) -> list[dict]:
     out = []
     for r in records:
         ins = str(r.get("INSUMO") or "").strip().upper()
+        if ins in {"NONE", "NAN"}:
+            ins = ""
         und = str(r.get("UNIDAD") or "und").strip() or "und"
         try:
             cant = float(r.get("CANTIDAD") if r.get("CANTIDAD") is not None else 0.0)
+            if math.isnan(cant):
+                cant = 0.0
         except (ValueError, TypeError):
             cant = 0.0
-        raw_prov = r.get("PROVEEDOR")
-        prov = "" if raw_prov is None or str(raw_prov).strip().lower() == "none" else re.sub(r"\s+", " ", str(raw_prov).strip().upper())
+        prov = _limpiar_prov(r.get("PROVEEDOR"))
         if ins or und != "und" or cant or prov:
             out.append({"INSUMO": ins, "UNIDAD": und, "CANTIDAD": cant, "PROVEEDOR": prov})
     return out
+
+
+def _fusionar_estado_editor_orden(base_rows: list[dict], df_actual: pd.DataFrame, editor_key: str) -> tuple[list[dict], list[int]]:
+    """Fusiona base_rows + cambios pendientes del editor para no perder ningún check."""
+    filas = [
+        {
+            "SEL": False,
+            "INSUMO": r["INSUMO"],
+            "UNIDAD": r["UNIDAD"],
+            "CANTIDAD": r["CANTIDAD"],
+            "PROVEEDOR": r["PROVEEDOR"],
+        }
+        for r in _normalizar_filas_borrador(base_rows)
+    ]
+
+    state = st.session_state.get(editor_key)
+    if isinstance(state, dict):
+        edited = state.get("edited_rows") or {}
+        added = state.get("added_rows") or []
+        deleted = {int(i) for i in (state.get("deleted_rows") or [])}
+
+        for idx_k, cambios in edited.items():
+            idx = int(idx_k)
+            if 0 <= idx < len(filas) and isinstance(cambios, dict):
+                filas[idx].update(cambios)
+
+        for row_add in added:
+            if isinstance(row_add, dict):
+                filas.append({
+                    "SEL": bool(row_add.get("SEL", False)),
+                    "INSUMO": str(row_add.get("INSUMO") or "").strip().upper(),
+                    "UNIDAD": str(row_add.get("UNIDAD") or "und").strip() or "und",
+                    "CANTIDAD": float(row_add.get("CANTIDAD") or 0.0),
+                    "PROVEEDOR": _limpiar_prov(row_add.get("PROVEEDOR")),
+                })
+
+        if deleted:
+            filas = [r for i, r in enumerate(filas) if i not in deleted]
+    elif isinstance(df_actual, pd.DataFrame) and not df_actual.empty:
+        filas = []
+        for r in df_actual.to_dict("records"):
+            filas.append({
+                "SEL": bool(r.get("SEL", False)),
+                "INSUMO": str(r.get("INSUMO") or "").strip().upper(),
+                "UNIDAD": str(r.get("UNIDAD") or "und").strip() or "und",
+                "CANTIDAD": float(r.get("CANTIDAD") or 0.0),
+                "PROVEEDOR": _limpiar_prov(r.get("PROVEEDOR")),
+            })
+
+    limpias: list[dict] = []
+    sel_indices: list[int] = []
+    for r in filas:
+        ins = str(r.get("INSUMO") or "").strip().upper()
+        if ins in {"NONE", "NAN"}:
+            ins = ""
+        und = str(r.get("UNIDAD") or "und").strip() or "und"
+        try:
+            cant = float(r.get("CANTIDAD") if r.get("CANTIDAD") is not None else 0.0)
+            if math.isnan(cant):
+                cant = 0.0
+        except (ValueError, TypeError):
+            cant = 0.0
+        prov = _limpiar_prov(r.get("PROVEEDOR"))
+        if ins or und != "und" or cant or prov:
+            limpias.append({"INSUMO": ins, "UNIDAD": und, "CANTIDAD": cant, "PROVEEDOR": prov})
+            if bool(r.get("SEL", False)):
+                sel_indices.append(len(limpias) - 1)
+    return limpias, sel_indices
 
 
 def _recalcular_fila_presupuesto(r: dict, fallback_fecha: str = "") -> dict:
@@ -346,13 +428,14 @@ def _recalcular_fila_presupuesto(r: dict, fallback_fecha: str = "") -> dict:
     else:
         cancelado = bool(r.get("CANCELADO", False))
     orden_limpia = str(r.get("ORDEN") or "").strip().upper()
+    prov_limpio = _limpiar_prov(r.get("PROVEEDOR")) or "SIN PROVEEDOR"
     return {
         "ORDEN": orden_limpia,
         "AÑO": str(r.get("AÑO") or "2026").strip(),
         "OP": str(r.get("OP") or "ACP").strip().upper(),
         "SEM": _norm_sem(r.get("SEM")) or "0",
         "FECHA_PEDIDO": str(r.get("FECHA_PEDIDO") or fallback_fecha or date.today()),
-        "PROVEEDOR": str(r.get("PROVEEDOR") or "SIN PROVEEDOR").strip().upper(),
+        "PROVEEDOR": prov_limpio,
         "RUBRO": rub,
         "INSUMO": str(r.get("INSUMO") or "").strip().upper(),
         "UNIDAD": str(r.get("UNIDAD") or "und").strip() or "und",
@@ -695,7 +778,7 @@ def _sincronizar_ordenes_y_cuentas(filas_pres: list[dict], anio_def: str = "2026
     for f in filas_pres:
         op = str(f.get("OP") or "ACP").strip().upper()
         sem = _norm_sem(f.get("SEM")) or "0"
-        prov = str(f.get("PROVEEDOR") or "SIN PROVEEDOR").strip().upper()
+        prov = _limpiar_prov(f.get("PROVEEDOR")) or "SIN PROVEEDOR"
         anio = str(f.get("AÑO") or anio_def).strip()
         grupos.setdefault((anio, op, sem, prov), []).append(f)
 
@@ -806,7 +889,7 @@ with st.sidebar:
     with st.expander("Agregar proveedor"):
         nuevo_prov = st.text_input("Nombre proveedor", key="txt_nuevo_prov_global")
         if st.button("Guardar proveedor", use_container_width=True):
-            limpio = re.sub(r"\s+", " ", nuevo_prov.strip().upper())
+            limpio = _limpiar_prov(nuevo_prov)
             if limpio and limpio not in st.session_state.proveedores_extra:
                 st.session_state.proveedores_extra.append(limpio)
                 st.toast(f"Proveedor {limpio} agregado.", icon="🟢")
@@ -924,25 +1007,7 @@ if modulo == "Orden de pedido":
             key=editor_key,
         )
 
-        filas_edit = []
-        sel_indices = []
-        for r in df_ord_actual.to_dict("records"):
-            ins = str(r.get("INSUMO") or "").strip().upper()
-            und = str(r.get("UNIDAD") or "und").strip() or "und"
-            try:
-                cant = float(r.get("CANTIDAD") if r.get("CANTIDAD") is not None else 0.0)
-            except (ValueError, TypeError):
-                cant = 0.0
-            raw_prov = r.get("PROVEEDOR")
-            prov = (
-                ""
-                if raw_prov is None or str(raw_prov).strip().lower() == "none"
-                else re.sub(r"\s+", " ", str(raw_prov).strip().upper())
-            )
-            if ins or und != "und" or cant or prov:
-                filas_edit.append({"INSUMO": ins, "UNIDAD": und, "CANTIDAD": cant, "PROVEEDOR": prov})
-                if bool(r.get("SEL", False)):
-                    sel_indices.append(len(filas_edit) - 1)
+        filas_edit, sel_indices = _fusionar_estado_editor_orden(base_rows, df_ord_actual, editor_key)
 
         st.subheader("PROVEEDORES")
         p1, p2, p3 = st.columns([1.8, 2.0, 1.4])
@@ -968,27 +1033,31 @@ if modulo == "Orden de pedido":
         prov_sel = p2.selectbox("Aplicar a (proveedor)", [""] + proveedores_opts, key="sel_prov_manual_ord")
         solo_vacios = p3.checkbox("Solo espacios en blanco", value=True, key="chk_solo_vacios_ord")
 
-        if st.button(
-            "Aplicar a selección",
+        col_ap1, col_ap2 = st.columns([1.6, 3.4])
+        if col_ap1.button(
+            f"Aplicar a selección ({len(sel_indices)})",
             type="primary",
             disabled=(not prov_sel or not sel_indices),
             key="btn_aplicar_sel_prov_ord",
+            use_container_width=True,
         ):
-            prov_limpio = prov_sel.strip().upper()
+            prov_limpio = _limpiar_prov(prov_sel)
             aplicados = 0
             for idx in sel_indices:
-                if not solo_vacios or not filas_edit[idx].get("PROVEEDOR"):
-                    filas_edit[idx]["PROVEEDOR"] = prov_limpio
-                    aplicados += 1
+                if 0 <= idx < len(filas_edit):
+                    if not solo_vacios or not _limpiar_prov(filas_edit[idx].get("PROVEEDOR")):
+                        filas_edit[idx]["PROVEEDOR"] = prov_limpio
+                        aplicados += 1
             st.session_state.borrador_orden_items = filas_edit
             st.session_state["_ord_editor_nonce"] += 1
             st.toast(f"Proveedor {prov_limpio} aplicado a {aplicados} fila(s).", icon="🟢")
             st.rerun(scope="fragment")
+        col_ap2.caption(f"Seleccionados: **{len(sel_indices)}** fila(s). Marca los checks y haz clic en *Aplicar a selección*.")
 
         filas_validas = [r for r in filas_edit if r.get("INSUMO")]
         resumen_bloques = {}
         for r in filas_validas:
-            p = r.get("PROVEEDOR") or "SIN PROVEEDOR"
+            p = _limpiar_prov(r.get("PROVEEDOR")) or "SIN PROVEEDOR"
             resumen_bloques[p] = resumen_bloques.get(p, 0) + 1
         if resumen_bloques:
             st.caption(
@@ -1005,7 +1074,7 @@ if modulo == "Orden de pedido":
         if b_col2.button("SIGUIENTE → ENVIAR A PRESUPUESTOS", type="primary", use_container_width=True, disabled=(not filas_validas)):
             filas_pres = []
             for r in filas_validas:
-                prov = r.get("PROVEEDOR") or "SIN PROVEEDOR"
+                prov = _limpiar_prov(r.get("PROVEEDOR")) or "SIN PROVEEDOR"
                 ins = r["INSUMO"]
                 rub_pred = _predecir_rubro(ins, prov)
                 filas_pres.append({
@@ -1194,7 +1263,7 @@ elif modulo == "Presupuestos":
                         "filas": grp,
                     }
                     if callable(fn_save_c):
-                        fn_save_c(clave_c, paq_upd := paquete)
+                        fn_save_c(clave_c, paquete)
                 _limpiar_cache_bd()
                 st.session_state.modulo_activo = "Cerrar presupuestos"
                 st.session_state.pendiente_modulo = "Cerrar presupuestos"
@@ -1638,7 +1707,7 @@ elif modulo == "Control de precios":
                 registros.append({
                     "SEM": _norm_sem(f.get("SEM") or paq.get("sem") or "") or "0",
                     "OP": str(f.get("OP") or paq.get("op") or "").strip().upper(),
-                    "PROVEEDOR": str(f.get("PROVEEDOR") or "").strip().upper(),
+                    "PROVEEDOR": _limpiar_prov(f.get("PROVEEDOR")),
                     "INSUMO": ins,
                     "PRECIO": prec,
                 })
