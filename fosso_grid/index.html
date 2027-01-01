@@ -401,12 +401,24 @@
 
     document.getElementById("delSelBtn").addEventListener("click", () => {
       if (!selectedRows.size) return;
+      const toDelete = Array.from(selectedRows).sort((a, b) => b - a);
       const tbody = document.querySelector("#t tbody");
       const allTr = Array.from(tbody.children);
-      selectedRows.forEach(i => { if (allTr[i]) allTr[i].remove(); });
-      currentRows = currentRows.filter((_, i) => !selectedRows.has(i));
+
+      toDelete.forEach(i => {
+        if (allTr[i]) allTr[i].remove();
+      });
+
+      const delSet = new Set(toDelete);
+      currentRows = currentRows.filter((_, i) => !delSet.has(i));
+
       selectedRows.clear();
       anchorRow = null;
+      activeCell = null;
+      dragColFill = null;
+      const chkAll = document.getElementById("chkAll");
+      if (chkAll) chkAll.checked = false;
+
       reindexDomRows();
       flushSync();
     });
