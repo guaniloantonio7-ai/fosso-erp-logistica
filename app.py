@@ -1548,7 +1548,7 @@ def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: 
             const saldoFavor = Math.max(0, Number((pag - deuda).toFixed(2)));
 
             if (saldoCell) saldoCell.textContent = fmt(saldoRest);
-            if (favorCell) favorCell.textContent = fmt(saldoFavor);
+            if (favorCell) favorCell.innerHTML = `<span class="ro-txt">${{fmt(saldoFavor)}}</span>`;
 
             if (deuda > 0 && pag >= deuda) {{
               selEst.value = "Cancelado";
@@ -2598,34 +2598,74 @@ elif modulo == "Cuentas por pagar":
             if a_col3.button("Aplicar abono", use_container_width=True, disabled=(abono_global <= 0)):
                 pagos_map = dict(st.session_state.get("cxp_pagos_manuales_map") or {})
                 credito_map = dict(st.session_state.get("cxp_credito_prov_map") or {})
+
+                # Conserva montos manuales escritos en la tabla aunque no se haya pulsado Guardar antes
+                base_abono = []
+                for orig, ed in zip(filas_filtradas, filas_para_guardar):
+                    item = dict(orig)
+                    deuda_o = round(float(orig.get("MONTO_DEUDA") or 0.0), 2)
+                    pag_ed = round(max(0.0, float(ed.get("MONTO_PAGADO") or 0.0)), 2)
+                    item["MONTO_PAGADO"] = pag_ed
+                    item["SALDO_RESTANTE"] = round(max(0.0, deuda_o - pag_ed), 2)
+                    item["FECHA_PAGO"] = _limpiar_txt_ui(ed.get("FECHA_PAGO"), orig.get("FECHA_PAGO", ""))
+                    base_abono.append(item)
+
                 restante_ab = round(float(abono_global), 2)
-                for f_p in filas_filtradas:
+                for idx_f, f_p in enumerate(base_abono):
+                    deuda_p = round(float(f_p.get("MONTO_DEUDA") or 0.0), 2)
+                    pag_actual = round(float(f_p.get("MONTO_PAGADO") or 0.0), 2)
+                    saldo_p = round(max(0.0, deuda_p - pag_actual), 2)
+
                     if restante_ab <= 0:
-                        break
-                    if f_p["SALDO_RESTANTE"] <= 0:
+                        if pag_actual != round(float(filas_filtradas[idx_f].get("MONTO_PAGADO") or 0.0), 2):
+                            est_prev = "Cancelado" if (deuda_p > 0 and pag_actual >= deuda_p) else "Pendiente"
+                            fp_prev = f_p["FECHA_PAGO"] or (str(date.today()) if est_prev == "Cancelado" else "")
+                            pagos_map[f_p["KEY"]] = {
+                                "monto_pagado": pag_actual,
+                                "fecha_pago": fp_prev if est_prev == "Cancelado" else "",
+                                "estado_forzado": est_prev,
+                            }
+                            _propagar_estado_cxp_a_presupuestos(f_p["KEY"], prov_filtro, est_prev, fp_prev)
                         continue
-                    aplicar = round(min(restante_ab, f_p["SALDO_RESTANTE"]), 2)
-                    nuevo_pagado = round(f_p["MONTO_PAGADO"] + aplicar, 2)
+
+                    aplicar = round(min(restante_ab, saldo_p), 2) if saldo_p > 0 else 0.0
+                    nuevo_pagado = round(pag_actual + aplicar, 2)
                     restante_ab = round(restante_ab - aplicar, 2)
-                    est_n = "Cancelado" if nuevo_pagado >= f_p["MONTO_DEUDA"] else "Pendiente"
-                    fp_n = str(date.today()) if est_n == "Cancelado" else ""
-                    pagos_map[f_p["KEY"]] = {"monto_pagado": nuevo_pagado, "fecha_pago": fp_n, "estado_forzado": "Cancelado" if est_n == "Cancelado" else ""}
-                    if est_n == "Cancelado":
-                        _propagar_estado_cxp_a_presupuestos(f_p["KEY"], prov_filtro, est_n, fp_n)
+
+                    est_n = "Cancelado" if (deuda_p > 0 and nuevo_pagado >= deuda_p) else "Pendiente"
+                    fp_n = f_p["FECHA_PAGO"] or (str(date.today()) if est_n == "Cancelado" else "")
+                    pagos_map[f_p["KEY"]] = {
+                        "monto_pagado": nuevo_pagado,
+                        "fecha_pago": fp_n if est_n == "Cancelado" else "",
+                        "estado_forzado": "Cancelado" if est_n == "Cancelado" else "Pendiente",
+                    }
+                    _propagar_estado_cxp_a_presupuestos(f_p["KEY"], prov_filtro, est_n, fp_n)
+
                 if restante_ab > 0:
                     credito_map[prov_filtro] = round(float(credito_map.get(prov_filtro) or 0.0) + restante_ab, 2)
+
                 st.session_state["cxp_pagos_manuales_map"] = pagos_map
                 st.session_state["cxp_credito_prov_map"] = credito_map
                 _guardar_cxp_meta_disco()
                 st.session_state["_cxp_editor_nonce"] += 1
                 st.rerun(scope="fragment")
 
-        creditos_activos = {p: round(float(m), 2) for p, m in (st.session_state.get("cxp_credito_prov_map") or {}).items() if float(m or 0.0) > 0}
-        credito_prov_val = creditos_activos.get(prov_filtro, 0.0) if prov_filtro != "Todos" else 0.0
-        if credito_prov_val > 0:
+        favor_filas_prov = sum(
+            round(float(f.get("SALDO_A_FAVOR") or 0.0), 2)
+            for f in (filas_filtradas if prov_filtro != "Todos" else filas_cxp_all)
+        )
+        credito_mapa_val = (
+            round(float((st.session_state.get("cxp_credito_prov_map") or {}).get(prov_filtro) or 0.0), 2)
+            if prov_filtro != "Todos"
+            else round(sum(float(v or 0.0) for v in (st.session_state.get("cxp_credito_prov_map") or {}).values()), 2)
+        )
+        saldo_favor_total = round(max(favor_filas_prov, credito_mapa_val), 2)
+
+        if saldo_favor_total > 0:
+            etiqueta_prov = prov_filtro if prov_filtro != "Todos" else "todos los proveedores"
             credito_slot.markdown(
                 f"<div style='margin-top:6px;font-size:11.5px;color:#15803d;'>"
-                f"Crédito / saldo a favor de <b>{prov_filtro}</b>: <b>{_fmt_soles(credito_prov_val)}</b>"
+                f"🟢 Saldo a favor / crédito ({etiqueta_prov}): <b>{_fmt_soles(saldo_favor_total)}</b>"
                 f"</div>",
                 unsafe_allow_html=True,
             )
