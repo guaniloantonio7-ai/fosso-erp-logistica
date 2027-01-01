@@ -53,6 +53,7 @@
 
   <script>
     const FILL_FIELDS = ["PROVEEDOR", "RUBRO", "ESTADO", "METODO"];
+    const BACKUP_KEY = "fosso_grid_backup_v1";
     let currentRows = [];
     let exonerados = new Set(["verduras", "frutas"]);
     let provsCache = [];
@@ -73,8 +74,15 @@
       return (rows || []).map(r => ({ ...r }));
     }
 
+    function saveLocalBackup(rows) {
+      try {
+        localStorage.setItem(BACKUP_KEY, JSON.stringify({ ts: Date.now(), rows: cloneRows(rows) }));
+      } catch (_) {}
+    }
+
     function sendToStreamlit(value) {
       const payload = Array.isArray(value) ? cloneRows(value) : value;
+      if (Array.isArray(value)) saveLocalBackup(value);
       window.parent.postMessage({ isStreamlitMessage: true, type: "streamlit:setComponentValue", value: payload }, "*");
     }
 
@@ -86,6 +94,7 @@
 
     function scheduleSync(delay = 140) {
       clearTimeout(syncTimer);
+      saveLocalBackup(currentRows);
       syncTimer = setTimeout(() => {
         localVersion += 1;
         sendToStreamlit(currentRows);
@@ -316,20 +325,6 @@
       }
     }
 
-    function reindexDomRows() {
-      Array.from(document.querySelectorAll("#t tbody tr")).forEach((tr, i) => {
-        tr.dataset.idx = i;
-        const g = tr.querySelector(".sel-gutter");
-        if (g) {
-          const chk = g.querySelector(".row-chk");
-          g.textContent = "";
-          if (chk) g.appendChild(chk);
-          g.appendChild(document.createTextNode(String(i + 1)));
-        }
-      });
-      syncBlockVisuals();
-    }
-
     function render(rows, exoList, provs, rubros, metodos) {
       currentRows = cloneRows(rows);
       ensureTrailingBlankRow();
@@ -457,9 +452,7 @@
         tr.querySelector(".prov").addEventListener("change", e => {
           const curIdx = getRowIdx();
           const val = String(e.target.value || "").trim().toUpperCase();
-          const targets = (selectedRows.size > 1 && selectedRows.has(curIdx))
-            ? Array.from(selectedRows)
-            : [curIdx];
+          const targets = (selectedRows.size > 1 && selectedRows.has(curIdx)) ? Array.from(selectedRows) : [curIdx];
           setFieldValue(curIdx, "PROVEEDOR", val);
           applyToSelectedBlock(curIdx, "PROVEEDOR", val);
           syncOrdersForRows(targets);
@@ -564,24 +557,15 @@
     document.getElementById("delSelBtn").addEventListener("click", () => {
       if (!selectedRows.size) return;
       const toDelete = Array.from(selectedRows).sort((a, b) => b - a);
-      const tbody = document.querySelector("#t tbody");
-      const allTr = Array.from(tbody.children);
-
-      toDelete.forEach(i => {
-        if (allTr[i]) allTr[i].remove();
-      });
-
       const delSet = new Set(toDelete);
       currentRows = currentRows.filter((_, i) => !delSet.has(i));
       ensureTrailingBlankRow();
-
       selectedRows.clear();
       anchorRow = null;
       activeCell = null;
       dragColFill = null;
       const chkAll = document.getElementById("chkAll");
       if (chkAll) chkAll.checked = false;
-
       render(currentRows, Array.from(exonerados), provsCache, rubrosCache, metodosCache);
       flushSync();
     });
@@ -609,6 +593,10 @@
           setHeight(520);
         }
       }
+    });
+
+    window.addEventListener("beforeunload", () => {
+      saveLocalBackup(currentRows);
     });
 
     window.parent.postMessage({ isStreamlitMessage: true, type: "streamlit:componentReady", apiVersion: 1 }, "*");
