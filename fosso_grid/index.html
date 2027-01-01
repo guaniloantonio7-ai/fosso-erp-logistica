@@ -119,6 +119,59 @@
       return "";
     }
 
+    function getNextOrderCode(rows, excludeSet = new Set()) {
+      let year = "2027";
+      let maxNum = 0;
+      rows.forEach((r, i) => {
+        if (excludeSet.has(i)) return;
+        const m = String(r.ORDEN || "").trim().toUpperCase().match(/^ORD-(\d{4})-(\d+)$/);
+        if (m) {
+          year = m[1];
+          const n = parseInt(m[2], 10);
+          if (n > maxNum) maxNum = n;
+        }
+      });
+      return `ORD-${year}-${maxNum + 1}`;
+    }
+
+    function syncOrdersForRows(indices) {
+      const idxList = Array.from(new Set(indices)).filter(i => i >= 0 && i < currentRows.length);
+      if (!idxList.length) return;
+      const excludeSet = new Set(idxList);
+      const provToOrd = new Map();
+
+      currentRows.forEach((r, i) => {
+        if (excludeSet.has(i)) return;
+        const p = String(r.PROVEEDOR || "").trim().toUpperCase();
+        const o = String(r.ORDEN || "").trim().toUpperCase();
+        if (p && o && !provToOrd.has(p)) provToOrd.set(p, o);
+      });
+
+      const batchProvToOrd = new Map();
+      idxList.forEach(i => {
+        const cleanProv = String(currentRows[i].PROVEEDOR || "").trim().toUpperCase();
+        const currentOrd = String(currentRows[i].ORDEN || "").trim().toUpperCase();
+        let targetOrd = currentOrd;
+
+        if (provToOrd.has(cleanProv)) {
+          targetOrd = provToOrd.get(cleanProv);
+        } else if (batchProvToOrd.has(cleanProv)) {
+          targetOrd = batchProvToOrd.get(cleanProv);
+        } else {
+          const othersSameOrd = currentRows.some((r, k) => k !== i && String(r.ORDEN || "").trim().toUpperCase() === currentOrd);
+          if (!currentOrd || othersSameOrd) {
+            targetOrd = getNextOrderCode(currentRows, new Set([i]));
+          }
+          if (cleanProv) batchProvToOrd.set(cleanProv, targetOrd);
+        }
+
+        currentRows[i].ORDEN = targetOrd;
+        const tr = document.querySelector(`#t tbody tr[data-idx="${i}"]`);
+        const ordInput = tr ? tr.querySelector(".ord") : null;
+        if (ordInput) ordInput.value = targetOrd;
+      });
+    }
+
     function setFieldValue(idx, field, val) {
       const tr = document.querySelector(`#t tbody tr[data-idx="${idx}"]`);
       if (!tr || !currentRows[idx]) return;
@@ -324,8 +377,12 @@
         tr.querySelector(".prov").addEventListener("change", e => {
           const curIdx = getRowIdx();
           const val = String(e.target.value || "").trim().toUpperCase();
+          const targets = (selectedRows.size > 1 && selectedRows.has(curIdx))
+            ? Array.from(selectedRows)
+            : [curIdx];
           setFieldValue(curIdx, "PROVEEDOR", val);
           applyToSelectedBlock(curIdx, "PROVEEDOR", val);
+          syncOrdersForRows(targets);
           flushSync();
         });
         tr.querySelector(".rub").addEventListener("change", e => {
@@ -368,9 +425,12 @@
         const val = getFieldValue(currentRows[startIdx], field);
         const minI = Math.min(startIdx, endIdx);
         const maxI = Math.max(startIdx, endIdx);
+        const targets = [];
         for (let k = minI; k <= maxI; k++) {
           if (k !== startIdx) setFieldValue(k, field, val);
+          targets.push(k);
         }
+        if (field === "PROVEEDOR") syncOrdersForRows(targets);
         clearFillPreview();
         dragColFill = null;
         flushSync();
@@ -387,6 +447,7 @@
           ? Array.from(selectedRows).filter(k => k !== idx)
           : (idx + 1 < currentRows.length ? [idx + 1] : []);
         targets.forEach(k => setFieldValue(k, field, val));
+        if (field === "PROVEEDOR") syncOrdersForRows([idx].concat(targets));
         flushSync();
       }
     });
