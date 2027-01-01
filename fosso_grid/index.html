@@ -3,26 +3,62 @@
 <head>
   <meta charset="utf-8" />
   <style>
-    body { margin: 0; font-family: sans-serif; font-size: 12px; }
-    .wrap { max-height: 440px; overflow: auto; border: 1px solid #cbd5e1; border-radius: 6px; }
+    body { margin: 0; font-family: sans-serif; font-size: 12px; color: #0f172a; }
+    .toolbar {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+      margin-bottom: 6px; padding: 5px 8px; background: #f8fafc;
+      border: 1px solid #cbd5e1; border-radius: 6px;
+    }
+    .toolbar .lbl { font-weight: 700; color: #1B6B3A; margin-right: 4px; }
+    .toolbar button {
+      background: #1B6B3A; color: #fff; border: none; padding: 4px 10px;
+      border-radius: 4px; cursor: pointer; font-size: 11.5px; font-weight: 600;
+    }
+    .toolbar button:hover { background: #14532d; }
+    .toolbar button.sec { background: #334155; }
+    .toolbar button.sec:hover { background: #1e293b; }
+    .toolbar button.danger { background: #b91c1c; }
+    .toolbar button.danger:hover { background: #991b1b; }
+    .toolbar .info { margin-left: auto; color: #475569; font-size: 11px; }
+
+    .wrap { max-height: 430px; overflow: auto; border: 1px solid #cbd5e1; border-radius: 6px; }
     table { width: 100%; border-collapse: collapse; }
-    th { position: sticky; top: 0; background: #1B6B3A; color: #fff; padding: 6px; border: 1px solid #cbd5e1; white-space: nowrap; }
-    td { padding: 3px; border: 1px solid #e2e8f0; }
-    input, select { width: 100%; box-sizing: border-box; font-size: 12px; padding: 2px 4px; }
+    th {
+      position: sticky; top: 0; z-index: 2; background: #1B6B3A; color: #fff;
+      padding: 6px; border: 1px solid #cbd5e1; white-space: nowrap; font-size: 11.5px;
+    }
+    td { padding: 3px; border: 1px solid #e2e8f0; background: #fff; }
+    tr.selected td { background: #ecfdf5; }
+    tr.drag-target td { outline: 2px dashed #1B6B3A; outline-offset: -2px; background: #d1fae5; }
+    input, select { width: 100%; box-sizing: border-box; font-size: 12px; padding: 2px 4px; border: 1px solid #cbd5e1; border-radius: 3px; }
     .num { text-align: right; }
-    .tot-input { text-align: right; font-weight: 600; background: #f0fdf4; border: 1px solid #86efac; border-radius: 3px; }
+    .tot-input { text-align: right; font-weight: 700; background: #f0fdf4; border: 1px solid #86efac; }
     .calc { background: #f8fafc; font-weight: 600; text-align: right; padding: 4px 6px; }
-    .bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 8px; }
-    .hint { color: #64748b; font-size: 11px; }
-    button { background: #1B6B3A; color: #fff; border: none; padding: 6px 14px; border-radius: 4px; cursor: pointer; font-weight: 600; }
-    button:hover { background: #14532d; }
+    .fill-handle {
+      display: inline-block; width: 10px; height: 10px; background: #1B6B3A;
+      cursor: ns-resize; border-radius: 2px; margin-left: 3px; vertical-align: middle;
+    }
+    .bar { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 8px; }
+    #syncBtn { background: #1B6B3A; color: #fff; border: none; padding: 6px 14px; border-radius: 4px; cursor: pointer; font-weight: 600; }
+    #syncBtn:hover { background: #14532d; }
   </style>
 </head>
 <body>
+  <div class="toolbar">
+    <span class="lbl">Relleno rápido (tipo Excel):</span>
+    <button type="button" class="sec" id="fillProvBtn">↓ Proveedor</button>
+    <button type="button" class="sec" id="fillRubBtn">↓ Rubro</button>
+    <button type="button" class="sec" id="fillEstBtn">↓ Estado</button>
+    <button type="button" class="sec" id="fillMetBtn">↓ Método pago</button>
+    <button type="button" class="danger" id="delSelBtn">Eliminar sel.</button>
+    <span class="info" id="selInfo">0 filas seleccionadas · Tip: marca o arrastra el cuadrito verde</span>
+  </div>
+
   <div class="wrap">
     <table id="t">
       <thead>
         <tr>
+          <th style="width:32px;"><input type="checkbox" id="chkAll" title="Seleccionar todo" /></th>
           <th>ORDEN</th><th>PROVEEDOR</th><th>RUBRO</th><th>INSUMO</th><th>UNIDAD</th>
           <th>CANTIDAD</th><th>PRECIO</th><th>DESCUENTO</th><th>TOTAL</th><th>SIN IGV</th>
           <th>FACTURA</th><th>ESTADO</th><th>MÉTODO PAGO</th><th>OBS</th>
@@ -31,13 +67,18 @@
       <tbody></tbody>
     </table>
   </div>
+
   <div class="bar">
-    <span id="formulaHint" class="hint" style="display:none;">TOTAL = (CANTIDAD × PRECIO) − DESCUENTO · SIN IGV = Verduras/Frutas exonerado, resto / 1.18</span>
-    <button id="syncBtn">Aplicar cambios al ERP</button>
+    <button type="button" id="syncBtn">Aplicar cambios al ERP</button>
   </div>
+
   <script>
     let currentRows = [];
     let exonerados = new Set(["verduras", "frutas"]);
+    let selectedRows = new Set();
+    let lastCheckedIdx = null;
+    let dragSource = null; // { idx, field }
+    let dragTargets = new Set();
 
     function sendToStreamlit(value) {
       window.parent.postMessage({ isStreamlitMessage: true, type: "streamlit:setComponentValue", value }, "*");
@@ -48,17 +89,26 @@
     function escAttr(v) {
       return String(v ?? "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
     }
+    function updateSelInfo() {
+      document.getElementById("selInfo").textContent =
+        `${selectedRows.size} fila(s) seleccionada(s) · Tip: arrastra el cuadrito verde hacia abajo`;
+    }
 
     function recalcRow(tr, idx, sourceField) {
       const cant = parseFloat(tr.querySelector(".cant").value) || 0;
-      const prec = parseFloat(tr.querySelector(".prec").value) || 0;
+      let prec = parseFloat(tr.querySelector(".prec").value) || 0;
       const desc = parseFloat(tr.querySelector(".desc").value) || 0;
       const rubro = tr.querySelector(".rub").value || "";
       const totInput = tr.querySelector(".tot-input");
+      const precInput = tr.querySelector(".prec");
 
       let total;
       if (sourceField === "TOTAL") {
         total = Math.round((parseFloat(totInput.value) || 0) * 100) / 100;
+        if (cant > 0) {
+          prec = Math.round(((total + desc) / cant) * 100) / 100;
+          precInput.value = prec.toFixed(2);
+        }
         currentRows[idx].TOTAL_MANUAL = true;
       } else if (sourceField === "INIT" && currentRows[idx].TOTAL_MANUAL && currentRows[idx].TOTAL !== undefined && currentRows[idx].TOTAL !== null) {
         total = Math.round((parseFloat(currentRows[idx].TOTAL) || 0) * 100) / 100;
@@ -80,10 +130,37 @@
       currentRows[idx]["COSTO SIN IGV"] = sinIgv;
     }
 
-    function render(rows, exoList, provs, rubros, metodos, showHint) {
+    function applyFillDown(field) {
+      const indices = Array.from(selectedRows).sort((a, b) => a - b);
+      if (indices.length < 2) return;
+      const srcIdx = indices[0];
+      const srcRow = currentRows[srcIdx];
+
+      indices.slice(1).forEach(idx => {
+        const tr = document.querySelector(`#t tbody tr[data-idx="${idx}"]`);
+        if (!tr) return;
+        if (field === "PROVEEDOR") {
+          currentRows[idx].PROVEEDOR = srcRow.PROVEEDOR || "";
+          tr.querySelector(".prov").value = currentRows[idx].PROVEEDOR;
+        } else if (field === "RUBRO") {
+          currentRows[idx].RUBRO = srcRow.RUBRO || "";
+          tr.querySelector(".rub").value = currentRows[idx].RUBRO;
+          recalcRow(tr, idx, "RUBRO");
+        } else if (field === "ESTADO") {
+          currentRows[idx].CANCELADO = Boolean(srcRow.CANCELADO);
+          currentRows[idx]["ESTADO PAGO"] = srcRow["ESTADO PAGO"] || (srcRow.CANCELADO ? "🟢 Cancelado" : "🔴 Pendiente");
+          tr.querySelector(".est").value = srcRow.CANCELADO ? "Cancelado" : "Pendiente";
+        } else if (field === "METODO") {
+          currentRows[idx]["MÉTODO PAGO"] = srcRow["MÉTODO PAGO"] || "";
+          tr.querySelector(".met").value = currentRows[idx]["MÉTODO PAGO"];
+        }
+      });
+    }
+
+    function render(rows, exoList, provs, rubros, metodos) {
       currentRows = (rows || []).map(r => ({ ...r }));
       exonerados = new Set((exoList || ["verduras", "frutas"]).map(s => String(s).toLowerCase()));
-      document.getElementById("formulaHint").style.display = showHint ? "inline" : "none";
+      selectedRows.clear();
 
       const tbody = document.querySelector("#t tbody");
       tbody.innerHTML = "";
@@ -92,41 +169,75 @@
 
       currentRows.forEach((r, idx) => {
         const tr = document.createElement("tr");
+        tr.dataset.idx = idx;
         const est = String(r["ESTADO PAGO"] || (r.CANCELADO ? "Cancelado" : "Pendiente")).replace(/^[^a-zA-Z]+/, "");
         const provVal = String(r.PROVEEDOR || "").trim().toUpperCase();
-        const provOpts = provList
-          .map(p => `<option value="${escAttr(p)}" ${p === provVal ? "selected" : ""}>${escAttr(p)}</option>`)
-          .join("");
-        const rubOpts = (rubros || [])
-          .map(rb => `<option value="${escAttr(rb)}" ${rb === r.RUBRO ? "selected" : ""}>${escAttr(rb)}</option>`)
-          .join("");
-        const metOpts = [""].concat(metodos || [])
-          .map(m => `<option value="${escAttr(m)}" ${m === (r["MÉTODO PAGO"] || "") ? "selected" : ""}>${escAttr(m)}</option>`)
-          .join("");
+        const provOpts = provList.map(p => `<option value="${escAttr(p)}" ${p === provVal ? "selected" : ""}>${escAttr(p)}</option>`).join("");
+        const rubOpts = (rubros || []).map(rb => `<option value="${escAttr(rb)}" ${rb === r.RUBRO ? "selected" : ""}>${escAttr(rb)}</option>`).join("");
+        const metOpts = [""].concat(metodos || []).map(m => `<option value="${escAttr(m)}" ${m === (r["MÉTODO PAGO"] || "") ? "selected" : ""}>${escAttr(m)}</option>`).join("");
 
         tr.innerHTML = `
-          <td><input class="ord" value="${escAttr(r.ORDEN || "")}" style="width:110px;"></td>
-          <td><select class="prov" style="width:135px;">${provOpts}</select></td>
-          <td><select class="rub" style="width:125px;">${rubOpts}</select></td>
-          <td><input class="ins" value="${escAttr(r.INSUMO || "")}" style="width:210px;"></td>
-          <td><input class="und" value="${escAttr(r.UNIDAD || "und")}" style="width:60px;"></td>
-          <td><input class="cant num" type="number" step="0.5" value="${r.CANTIDAD ?? 0}" style="width:75px;"></td>
-          <td><input class="prec num" type="number" step="0.01" value="${r.PRECIO ?? 0}" style="width:80px;"></td>
-          <td><input class="desc num" type="number" step="0.01" value="${r.DESCUENTO ?? 0}" style="width:75px;"></td>
+          <td style="text-align:center;"><input type="checkbox" class="row-chk" /></td>
+          <td><input class="ord" value="${escAttr(r.ORDEN || "")}" style="width:105px;"></td>
+          <td><select class="prov" style="width:135px;">${provOpts}</select><span class="fill-handle" data-field="PROVEEDOR" title="Arrastrar proveedor hacia abajo"></span></td>
+          <td><select class="rub" style="width:125px;">${rubOpts}</select><span class="fill-handle" data-field="RUBRO" title="Arrastrar rubro hacia abajo"></span></td>
+          <td><input class="ins" value="${escAttr(r.INSUMO || "")}" style="width:205px;"></td>
+          <td><input class="und" value="${escAttr(r.UNIDAD || "und")}" style="width:58px;"></td>
+          <td><input class="cant num" type="number" step="0.5" value="${r.CANTIDAD ?? 0}" style="width:72px;"></td>
+          <td><input class="prec num" type="number" step="0.01" value="${r.PRECIO ?? 0}" style="width:78px;"></td>
+          <td><input class="desc num" type="number" step="0.01" value="${r.DESCUENTO ?? 0}" style="width:72px;"></td>
           <td><input class="tot-input" type="number" step="0.01" value="${Number(r.TOTAL ?? 0).toFixed(2)}" style="width:85px;"></td>
           <td class="sinigv calc">0.00</td>
-          <td><input class="fac" value="${escAttr(r["NÚMERO DE FACTURA"] || "")}" style="width:115px;"></td>
+          <td><input class="fac" value="${escAttr(r["NÚMERO DE FACTURA"] || "")}" style="width:110px;"></td>
           <td>
-            <select class="est" style="width:105px;">
+            <select class="est" style="width:100px;">
               <option value="Pendiente" ${est.toLowerCase().includes("pend") ? "selected" : ""}>Pendiente</option>
               <option value="Cancelado" ${est.toLowerCase().includes("canc") ? "selected" : ""}>Cancelado</option>
-            </select>
+            </select><span class="fill-handle" data-field="ESTADO" title="Arrastrar estado hacia abajo"></span>
           </td>
-          <td><select class="met" style="width:130px;">${metOpts}</select></td>
-          <td><input class="obs" value="${escAttr(r.OBSERVACIONES || "")}" style="width:140px;"></td>
+          <td><select class="met" style="width:125px;">${metOpts}</select><span class="fill-handle" data-field="METODO" title="Arrastrar método hacia abajo"></span></td>
+          <td><input class="obs" value="${escAttr(r.OBSERVACIONES || "")}" style="width:130px;"></td>
         `;
         tbody.appendChild(tr);
         recalcRow(tr, idx, "INIT");
+
+        const chk = tr.querySelector(".row-chk");
+        chk.addEventListener("click", (e) => {
+          if (e.shiftKey && lastCheckedIdx !== null) {
+            const start = Math.min(lastCheckedIdx, idx);
+            const end = Math.max(lastCheckedIdx, idx);
+            for (let k = start; k <= end; k++) {
+              selectedRows.add(k);
+              const kTr = tbody.querySelector(`tr[data-idx="${k}"]`);
+              if (kTr) { kTr.classList.add("selected"); kTr.querySelector(".row-chk").checked = true; }
+            }
+          } else {
+            if (chk.checked) { selectedRows.add(idx); tr.classList.add("selected"); }
+            else { selectedRows.delete(idx); tr.classList.remove("selected"); }
+          }
+          lastCheckedIdx = idx;
+          updateSelInfo();
+        });
+
+        tr.querySelectorAll(".fill-handle").forEach(h => {
+          h.addEventListener("mousedown", (e) => {
+            e.preventDefault();
+            dragSource = { idx, field: h.dataset.field };
+            dragTargets = new Set([idx]);
+          });
+        });
+        tr.addEventListener("mouseenter", () => {
+          if (!dragSource) return;
+          const start = Math.min(dragSource.idx, idx);
+          const end = Math.max(dragSource.idx, idx);
+          dragTargets.clear();
+          tbody.querySelectorAll("tr").forEach(rTr => rTr.classList.remove("drag-target"));
+          for (let k = start; k <= end; k++) {
+            dragTargets.add(k);
+            const kTr = tbody.querySelector(`tr[data-idx="${k}"]`);
+            if (kTr) kTr.classList.add("drag-target");
+          }
+        });
 
         tr.querySelectorAll(".cant, .prec, .desc").forEach(el => {
           el.addEventListener("input", () => recalcRow(tr, idx, "FORMULA"));
@@ -149,8 +260,50 @@
         tr.querySelector(".met").addEventListener("change", e => currentRows[idx]["MÉTODO PAGO"] = e.target.value);
         tr.querySelector(".obs").addEventListener("input", e => currentRows[idx].OBSERVACIONES = e.target.value);
       });
-      setHeight(510);
+
+      updateSelInfo();
+      setHeight(520);
     }
+
+    document.addEventListener("mouseup", () => {
+      if (!dragSource) return;
+      const { idx: srcIdx, field } = dragSource;
+      const srcRow = currentRows[srcIdx];
+      dragTargets.forEach(k => {
+        if (k === srcIdx) return;
+        const tr = document.querySelector(`#t tbody tr[data-idx="${k}"]`);
+        if (!tr) return;
+        if (field === "PROVEEDOR") { currentRows[k].PROVEEDOR = srcRow.PROVEEDOR || ""; tr.querySelector(".prov").value = currentRows[k].PROVEEDOR; }
+        if (field === "RUBRO") { currentRows[k].RUBRO = srcRow.RUBRO || ""; tr.querySelector(".rub").value = currentRows[k].RUBRO; recalcRow(tr, k, "RUBRO"); }
+        if (field === "ESTADO") { currentRows[k].CANCELADO = Boolean(srcRow.CANCELADO); currentRows[k]["ESTADO PAGO"] = srcRow["ESTADO PAGO"] || (srcRow.CANCELADO ? "🟢 Cancelado" : "🔴 Pendiente"); tr.querySelector(".est").value = srcRow.CANCELADO ? "Cancelado" : "Pendiente"; }
+        if (field === "METODO") { currentRows[k]["MÉTODO PAGO"] = srcRow["MÉTODO PAGO"] || ""; tr.querySelector(".met").value = currentRows[k]["MÉTODO PAGO"]; }
+      });
+      document.querySelectorAll("#t tbody tr").forEach(rTr => rTr.classList.remove("drag-target"));
+      dragSource = null;
+      dragTargets.clear();
+    });
+
+    document.getElementById("chkAll").addEventListener("change", (e) => {
+      selectedRows.clear();
+      document.querySelectorAll("#t tbody tr").forEach((tr, i) => {
+        const chk = tr.querySelector(".row-chk");
+        chk.checked = e.target.checked;
+        if (e.target.checked) { selectedRows.add(i); tr.classList.add("selected"); }
+        else { tr.classList.remove("selected"); }
+      });
+      updateSelInfo();
+    });
+
+    document.getElementById("fillProvBtn").addEventListener("click", () => applyFillDown("PROVEEDOR"));
+    document.getElementById("fillRubBtn").addEventListener("click", () => applyFillDown("RUBRO"));
+    document.getElementById("fillEstBtn").addEventListener("click", () => applyFillDown("ESTADO"));
+    document.getElementById("fillMetBtn").addEventListener("click", () => applyFillDown("METODO"));
+
+    document.getElementById("delSelBtn").addEventListener("click", () => {
+      if (!selectedRows.size) return;
+      currentRows = currentRows.filter((_, i) => !selectedRows.has(i));
+      sendToStreamlit(currentRows);
+    });
 
     document.getElementById("syncBtn").addEventListener("click", () => {
       sendToStreamlit(currentRows);
@@ -159,14 +312,7 @@
     window.addEventListener("message", (event) => {
       if (event.data && event.data.type === "streamlit:render") {
         const args = event.data.args || {};
-        render(
-          args.rows || [],
-          args.exonerados || [],
-          args.proveedores || [],
-          args.rubros || [],
-          args.metodos || [],
-          Boolean(args.show_formula_hint)
-        );
+        render(args.rows || [], args.exonerados || [], args.proveedores || [], args.rubros || [], args.metodos || []);
       }
     });
 
