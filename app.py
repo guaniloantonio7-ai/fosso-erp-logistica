@@ -100,11 +100,12 @@ st.session_state.setdefault("_ia_factura_firma", "")
 st.session_state.setdefault("_draft_last_sig", "")
 st.session_state.setdefault("cxp_cuentas_yape_map", {})
 st.session_state.setdefault("cxp_pagos_manuales_map", {})
+st.session_state.setdefault("cxp_credito_prov_map", {})
 
 
 def _cargar_cxp_meta_disco() -> dict:
     if not os.path.exists(_CXP_CUENTAS_PATH):
-        return {"cuentas_yape": {}, "pagos_manuales": {}}
+        return {"cuentas_yape": {}, "pagos_manuales": {}, "credito_prov": {}}
     try:
         with open(_CXP_CUENTAS_PATH, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -112,10 +113,11 @@ def _cargar_cxp_meta_disco() -> dict:
             return {
                 "cuentas_yape": data.get("cuentas_yape") or {},
                 "pagos_manuales": data.get("pagos_manuales") or {},
+                "credito_prov": data.get("credito_prov") or {},
             }
     except Exception:
         pass
-    return {"cuentas_yape": {}, "pagos_manuales": {}}
+    return {"cuentas_yape": {}, "pagos_manuales": {}, "credito_prov": {}}
 
 
 def _guardar_cxp_meta_disco():
@@ -126,6 +128,7 @@ def _guardar_cxp_meta_disco():
                 {
                     "cuentas_yape": st.session_state.get("cxp_cuentas_yape_map") or {},
                     "pagos_manuales": st.session_state.get("cxp_pagos_manuales_map") or {},
+                    "credito_prov": st.session_state.get("cxp_credito_prov_map") or {},
                 },
                 f,
                 ensure_ascii=False,
@@ -139,6 +142,7 @@ if not st.session_state.get("cxp_cuentas_yape_map") and not st.session_state.get
     _cxp_meta_boot = _cargar_cxp_meta_disco()
     st.session_state["cxp_cuentas_yape_map"] = _cxp_meta_boot["cuentas_yape"]
     st.session_state["cxp_pagos_manuales_map"] = _cxp_meta_boot["pagos_manuales"]
+    st.session_state["cxp_credito_prov_map"] = _cxp_meta_boot["credito_prov"]
 
 
 def _limpiar_txt_ui(val, default: str = "") -> str:
@@ -734,7 +738,6 @@ def _aplicar_pegado_precios_a_filas(texto: str, filas: list[dict], rubros_opts: 
         if len(partes) == 2:
             prec = abs(_parsear_num_pegado(partes[1]))
         elif len(partes) == 3:
-            # INSUMO  PRECIO  TOTAL (ej. MAIZ MORADO  2  12)
             prec = abs(_parsear_num_pegado(partes[1]))
             tot = abs(_parsear_num_pegado(partes[2]))
         elif len(partes) >= 5 and re.search(r"[a-zA-Z]", partes[1]):
@@ -1239,104 +1242,99 @@ def _sincronizar_ordenes_y_cuentas(filas_pres: list[dict], anio_def: str = "2027
     return filas_actualizadas
 
 
-def _construir_cxp_consolidado() -> list[dict]:
-    cuentas_bd = _cached_cuentas() if st.session_state.get("_cxp_force_reload", True) else (st.session_state.get("cxp_rows_cache") or _cached_cuentas())
-    st.session_state["cxp_rows_cache"] = cuentas_bd
-    st.session_state["_cxp_force_reload"] = False
+def _eliminar_cxp_de_grupo(anio_d: str, op_d: str, sem_d: str, filas_borradas: list[dict]):
+    ordenes_borradas = {
+        _obtener_orden(f) for f in (filas_borradas or []) if _obtener_orden(f)
+    }
+    clave_grupo_corto = f"{anio_d}|{op_d}|{_norm_sem(sem_d) or '0'}"
 
+    pagos_map = dict(st.session_state.get("cxp_pagos_manuales_map") or {})
+    keys_a_quitar = [
+        k for k in pagos_map
+        if k in ordenes_borradas or k.startswith(clave_grupo_corto + "|")
+    ]
+    for k in keys_a_quitar:
+        pagos_map.pop(k, None)
+    st.session_state["cxp_pagos_manuales_map"] = pagos_map
+    _guardar_cxp_meta_disco()
+
+    for fn_name in (
+        "eliminar_cuentas_por_grupo_bd",
+        "eliminar_cuentas_por_pagar_grupo_bd",
+        "eliminar_cuenta_por_pagar_bd",
+    ):
+        fn_del = getattr(db, fn_name, None)
+        if not callable(fn_del):
+            continue
+        try:
+            if fn_name == "eliminar_cuenta_por_pagar_bd":
+                for cod in ordenes_borradas:
+                    fn_del(cod)
+            else:
+                fn_del(anio_d, op_d, _norm_sem(sem_d) or "0")
+            break
+        except Exception:
+            pass
+
+    st.session_state.pop("cxp_rows_cache", None)
+    st.session_state["_cxp_force_reload"] = True
+    st.session_state["_cxp_editor_nonce"] = st.session_state.get("_cxp_editor_nonce", 0) + 1
+
+
+def _construir_cxp_consolidado() -> list[dict]:
+    """Solo se guía de presupuestos guardados (nunca de ACTIVO sin guardar)."""
     cuentas_yape_map = st.session_state.get("cxp_cuentas_yape_map") or {}
     pagos_man_map = st.session_state.get("cxp_pagos_manuales_map") or {}
+    credito_prov_map = st.session_state.get("cxp_credito_prov_map") or {}
 
+    pres_map = st.session_state.get("presupuestos_guardados_bd") or {}
     grupos: dict[str, dict] = {}
 
-    for _k, filas in (st.session_state.get("presupuestos_guardados_bd") or {}).items():
-        if not isinstance(filas, list):
-            continue
-        for f in filas:
-            prov = _limpiar_prov(f.get("PROVEEDOR"))
-            if not prov:
+    if isinstance(pres_map, dict):
+        for k, filas in pres_map.items():
+            if k == "ACTIVO" or not isinstance(filas, list):
                 continue
-            ord_c = _obtener_orden(f)
-            anio_c = _limpiar_txt_ui(f.get("AÑO"), str(date.today().year))
-            op_c = _limpiar_txt_ui(f.get("OP"), "ACP").upper()
-            sem_c = _norm_sem(f.get("SEM")) or "0"
-            clave = ord_c if ord_c else f"{anio_c}|{op_c}|{sem_c}|{prov}"
-            g = grupos.setdefault(clave, {
-                "KEY": clave,
-                "ORDEN": ord_c,
-                "AÑO": anio_c,
-                "OP": op_c,
-                "SEM": sem_c,
-                "PROVEEDOR": prov,
-                "FECHA_PEDIDO": _limpiar_txt_ui(f.get("FECHA_PEDIDO"), str(date.today())),
-                "FECHA_PAGO": "",
-                "MONTO_DEUDA": 0.0,
-                "PAGADO_PRES": 0.0,
-                "ITEMS_TOTAL": 0,
-                "ITEMS_CANC": 0,
-                "METODOS": set(),
-                "FACTURAS": set(),
-            })
-            tot_i = round(float(f.get("TOTAL") or 0.0), 2)
-            g["MONTO_DEUDA"] = round(g["MONTO_DEUDA"] + tot_i, 2)
-            g["ITEMS_TOTAL"] += 1
-            if _parse_cancelado(f.get("ESTADO PAGO"), fallback=bool(f.get("CANCELADO", False))):
-                g["ITEMS_CANC"] += 1
-                g["PAGADO_PRES"] = round(g["PAGADO_PRES"] + tot_i, 2)
-            met = _limpiar_txt_ui(f.get("MÉTODO PAGO"), "")
-            if met:
-                for p_m in re.split(r"[,;]+", met):
-                    if p_m.strip():
-                        g["METODOS"].add(p_m.strip())
-            fac = _limpiar_txt_ui(f.get("NÚMERO DE FACTURA"), "")
-            if fac:
-                for p_f in re.split(r"[,;]+", fac):
-                    if p_f.strip():
-                        g["FACTURAS"].add(p_f.strip().upper())
-
-    for c in (cuentas_bd or []):
-        prov = _limpiar_prov(c.get("proveedor"))
-        if not prov:
-            continue
-        ord_c = _limpiar_txt_ui(c.get("codigo_orden"), "").upper()
-        anio_c = _limpiar_txt_ui(c.get("anio"), str(date.today().year))
-        op_c = _limpiar_txt_ui(c.get("op"), "ACP").upper()
-        sem_c = _norm_sem(c.get("sem")) or "0"
-        clave = ord_c if ord_c else f"{anio_c}|{op_c}|{sem_c}|{prov}"
-        if clave in grupos:
-            g = grupos[clave]
-            if not g["FECHA_PAGO"] and _limpiar_txt_ui(c.get("fecha_pago"), ""):
-                g["FECHA_PAGO"] = _limpiar_txt_ui(c.get("fecha_pago"), "")
-            if _limpiar_txt_ui(c.get("facturas_texto"), ""):
-                for p_f in re.split(r"[,;]+", str(c.get("facturas_texto"))):
-                    if p_f.strip():
-                        g["FACTURAS"].add(p_f.strip().upper())
-            if _limpiar_txt_ui(c.get("metodo_pago"), ""):
-                for p_m in re.split(r"[,;]+", str(c.get("metodo_pago"))):
-                    if p_m.strip():
-                        g["METODOS"].add(p_m.strip())
-            continue
-
-        monto_bd = round(float(c.get("monto_total") or 0.0), 2)
-        canc_bd = _parse_cancelado(c.get("estado_pago"), fallback=False)
-        metodos_s = {p.strip() for p in re.split(r"[,;]+", _limpiar_txt_ui(c.get("metodo_pago"), "")) if p.strip()}
-        facturas_s = {p.strip().upper() for p in re.split(r"[,;]+", _limpiar_txt_ui(c.get("facturas_texto"), "")) if p.strip()}
-        grupos[clave] = {
-            "KEY": clave,
-            "ORDEN": ord_c,
-            "AÑO": anio_c,
-            "OP": op_c,
-            "SEM": sem_c,
-            "PROVEEDOR": prov,
-            "FECHA_PEDIDO": _limpiar_txt_ui(c.get("fecha_pedido"), str(date.today())),
-            "FECHA_PAGO": _limpiar_txt_ui(c.get("fecha_pago"), "") if canc_bd else "",
-            "MONTO_DEUDA": monto_bd,
-            "PAGADO_PRES": monto_bd if canc_bd else 0.0,
-            "ITEMS_TOTAL": 1,
-            "ITEMS_CANC": 1 if canc_bd else 0,
-            "METODOS": metodos_s,
-            "FACTURAS": facturas_s,
-        }
+            for f in filas:
+                prov = _limpiar_prov(f.get("PROVEEDOR"))
+                if not prov:
+                    continue
+                ord_c = _obtener_orden(f)
+                anio_c = _limpiar_txt_ui(f.get("AÑO"), str(date.today().year))
+                op_c = _limpiar_txt_ui(f.get("OP"), "ACP").upper()
+                sem_c = _norm_sem(f.get("SEM")) or "0"
+                clave = ord_c if ord_c else f"{anio_c}|{op_c}|{sem_c}|{prov}"
+                g = grupos.setdefault(clave, {
+                    "KEY": clave,
+                    "ORDEN": ord_c,
+                    "AÑO": anio_c,
+                    "OP": op_c,
+                    "SEM": sem_c,
+                    "PROVEEDOR": prov,
+                    "FECHA_PEDIDO": _limpiar_txt_ui(f.get("FECHA_PEDIDO"), str(date.today())),
+                    "FECHA_PAGO": "",
+                    "MONTO_DEUDA": 0.0,
+                    "PAGADO_PRES": 0.0,
+                    "ITEMS_TOTAL": 0,
+                    "ITEMS_CANC": 0,
+                    "METODOS": set(),
+                    "FACTURAS": set(),
+                })
+                tot_i = round(float(f.get("TOTAL") or 0.0), 2)
+                g["MONTO_DEUDA"] = round(g["MONTO_DEUDA"] + tot_i, 2)
+                g["ITEMS_TOTAL"] += 1
+                if _parse_cancelado(f.get("ESTADO PAGO"), fallback=bool(f.get("CANCELADO", False))):
+                    g["ITEMS_CANC"] += 1
+                    g["PAGADO_PRES"] = round(g["PAGADO_PRES"] + tot_i, 2)
+                met = _limpiar_txt_ui(f.get("MÉTODO PAGO"), "")
+                if met:
+                    for p_m in re.split(r"[,;]+", met):
+                        if p_m.strip():
+                            g["METODOS"].add(p_m.strip())
+                fac = _limpiar_txt_ui(f.get("NÚMERO DE FACTURA"), "")
+                if fac:
+                    for p_f in re.split(r"[,;]+", fac):
+                        if p_f.strip():
+                            g["FACTURAS"].add(p_f.strip().upper())
 
     por_prov: dict[str, list[dict]] = {}
     for g in grupos.values():
@@ -1345,15 +1343,33 @@ def _construir_cxp_consolidado() -> list[dict]:
     filas_finales = []
     for prov, items in sorted(por_prov.items()):
         items.sort(key=lambda x: (str(x.get("FECHA_PEDIDO") or ""), str(x.get("ORDEN") or "")))
-        excedente = 0.0
+        excedente = round(float(credito_prov_map.get(prov) or 0.0), 2)
         filas_prov = []
         for it in items:
             meta_p = pagos_man_map.get(it["KEY"]) or {}
             deuda = round(float(it.get("MONTO_DEUDA") or 0.0), 2)
-            pagado_base = float(meta_p["monto_pagado"]) if "monto_pagado" in meta_p else float(it.get("PAGADO_PRES") or 0.0)
+            forzado_canc = meta_p.get("estado_forzado") == "Cancelado"
+            forzado_pend = meta_p.get("estado_forzado") == "Pendiente"
+
+            if "monto_pagado" in meta_p:
+                pagado_base = float(meta_p["monto_pagado"])
+            elif forzado_canc:
+                pagado_base = deuda
+            else:
+                pagado_base = float(it.get("PAGADO_PRES") or 0.0)
+
             pagado_total_disp = round(pagado_base + excedente, 2)
 
-            if pagado_total_disp >= deuda and deuda > 0:
+            if forzado_canc:
+                pagado_aplicado = deuda
+                saldo_rest = 0.0
+                excedente = round(max(0.0, pagado_total_disp - deuda), 2)
+                estado_final = "Cancelado"
+            elif forzado_pend:
+                pagado_aplicado = round(min(deuda, pagado_base), 2)
+                saldo_rest = round(max(0.0, deuda - pagado_aplicado), 2)
+                estado_final = "Pendiente"
+            elif pagado_total_disp >= deuda and deuda > 0:
                 pagado_aplicado = deuda
                 saldo_rest = 0.0
                 excedente = round(pagado_total_disp - deuda, 2)
@@ -1367,11 +1383,6 @@ def _construir_cxp_consolidado() -> list[dict]:
                 saldo_rest = round(max(0.0, deuda - pagado_aplicado), 2)
                 excedente = 0.0
                 estado_final = "Pendiente"
-
-            if meta_p.get("estado_forzado") == "Cancelado" and saldo_rest > 0:
-                pagado_aplicado = deuda
-                saldo_rest = 0.0
-                estado_final = "Cancelado"
 
             fecha_pago = _limpiar_txt_ui(meta_p.get("fecha_pago") or it.get("FECHA_PAGO"), "")
             if estado_final == "Cancelado" and not fecha_pago:
@@ -1435,7 +1446,6 @@ def _propagar_estado_cxp_a_presupuestos(orden_key: str, proveedor: str, estado_n
 
 
 def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: int):
-    """Renderiza la grilla con estética idéntica a la foto (cabecera verde, combos, inputs, saldo verde)."""
     filas_json = json.dumps(filas, ensure_ascii=False)
     metodos_json = json.dumps([""] + list(metodos_opts or []), ensure_ascii=False)
     alto_px = min(560, max(210, 56 + len(filas) * 38))
@@ -1446,7 +1456,7 @@ def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: 
     <head>
     <meta charset="utf-8" />
     <style>
-      body {{ margin: 0; font-family: "Segoe UI", Arial, sans-serif; background: #fff; }}
+      body {{ margin: 0; font-family: "Segoe UI", Arial, sans-serif; background: #fff; user-select: none; }}
       .wrap {{ width: 100%; overflow-x: auto; border: 1px solid #d0d7de; border-radius: 4px; }}
       table {{ width: 100%; border-collapse: collapse; font-size: 12px; }}
       thead th {{
@@ -1455,7 +1465,9 @@ def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: 
       }}
       tbody td {{ border: 1px solid #d8dee4; padding: 4px 5px; background: #fff; white-space: nowrap; }}
       tbody tr:nth-child(even) td {{ background: #f8fafc; }}
-      .num-col {{ text-align: center; color: #475569; font-weight: 600; background: #f1f5f9 !important; width: 34px; }}
+      tbody tr.row-selected td {{ background: #dcfce7 !important; }}
+      tbody tr.row-selected .num-col {{ background: #1B6B3A !important; color: #fff !important; }}
+      .num-col {{ text-align: center; color: #475569; font-weight: 600; background: #f1f5f9 !important; width: 34px; cursor: pointer; }}
       .chk-col {{ text-align: center; width: 32px; }}
       .ro-txt {{ display: inline-block; padding: 3px 6px; color: #0f172a; font-size: 11.5px; }}
       .saldo-cell {{ background: #e8f8ee !important; border-color: #86efac !important; font-weight: 700; color: #14532d; text-align: right; }}
@@ -1499,12 +1511,23 @@ def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: 
           const METODOS = {metodos_json};
           const tbody = document.getElementById("cxpBody");
           const chkAll = document.getElementById("chkAll");
+          let lastIdx = null;
+          let isDragging = false;
+          let dragVal = true;
 
           function fmt(n) {{
             return Number(n || 0).toLocaleString("es-PE", {{ minimumFractionDigits: 2, maximumFractionDigits: 2 }});
           }}
 
+          function refreshRowStyles() {{
+            tbody.querySelectorAll("tr").forEach(tr => {{
+              const c = tr.querySelector(".row-chk");
+              tr.classList.toggle("row-selected", !!(c && c.checked));
+            }});
+          }}
+
           function syncParent() {{
+            refreshRowStyles();
             const out = [];
             const trs = tbody.querySelectorAll("tr");
             trs.forEach((tr, i) => {{
@@ -1545,8 +1568,8 @@ def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: 
             const tr = document.createElement("tr");
             const estOpts = ["Pendiente", "Cancelado"].map(o => `<option value="${{o}}" ${{r.ESTADO === o ? "selected" : ""}}>${{o}}</option>`).join("");
             tr.innerHTML = `
-              <td class="chk-col"><input type="checkbox" class="row-chk" /></td>
-              <td class="num-col">${{idx + 1}}</td>
+              <td class="chk-col"><input type="checkbox" class="row-chk" data-idx="${{idx}}" /></td>
+              <td class="num-col" data-idx="${{idx}}">${{idx + 1}}</td>
               <td><span class="ro-txt">${{r.ORDEN || ""}}</span></td>
               <td><span class="ro-txt">${{r.PROVEEDOR || ""}}</span></td>
               <td><span class="ro-txt">${{r.FECHA_PEDIDO || ""}}</span></td>
@@ -1579,6 +1602,44 @@ def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: 
             tbody.querySelectorAll(".row-chk").forEach(c => c.checked = chkAll.checked);
             syncParent();
           }});
+
+          tbody.addEventListener("mousedown", (ev) => {{
+            const chk = ev.target.closest(".row-chk");
+            const numCell = ev.target.closest(".num-col");
+            if (!chk && !numCell) return;
+            const idx = Number((chk || numCell).dataset.idx);
+            const targetChk = tbody.querySelector(`.row-chk[data-idx="${{idx}}"]`);
+            if (ev.shiftKey && lastIdx !== null) {{
+              const start = Math.min(lastIdx, idx), end = Math.max(lastIdx, idx);
+              const val = targetChk ? !targetChk.checked : true;
+              for (let i = start; i <= end; i++) {{
+                const c = tbody.querySelector(`.row-chk[data-idx="${{i}}"]`);
+                if (c) c.checked = val;
+              }}
+              ev.preventDefault();
+              syncParent();
+              return;
+            }}
+            if (numCell && targetChk) {{
+              targetChk.checked = !targetChk.checked;
+              ev.preventDefault();
+            }}
+            lastIdx = idx;
+            isDragging = true;
+            dragVal = targetChk ? targetChk.checked : true;
+            syncParent();
+          }});
+
+          tbody.addEventListener("mouseover", (ev) => {{
+            if (!isDragging) return;
+            const tr = ev.target.closest("tr");
+            if (!tr) return;
+            const chk = tr.querySelector(".row-chk");
+            if (chk) {{ chk.checked = dragVal; syncParent(); }}
+          }});
+
+          window.addEventListener("mouseup", () => {{ isDragging = false; }});
+
           tbody.addEventListener("input", syncParent);
           tbody.addEventListener("change", (ev) => {{
             if (ev.target.classList.contains("sel-est")) {{
@@ -2077,8 +2138,11 @@ elif modulo == "Presupuestos":
                 filas_sinc = _sincronizar_ordenes_y_cuentas(filas_con_insumo)
                 st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_sinc
                 _guardar_borrador_activo_disco(filas_sinc)
+                grupos_s = {}
                 for f in filas_sinc:
-                    st.session_state.presupuestos_guardados_bd.setdefault(f"{f['AÑO']}|{f['OP']}|{f['SEM']}", []).append(f)
+                    grupos_s.setdefault(f"{f['AÑO']}|{f['OP']}|{f['SEM']}", []).append(f)
+                for k_s, grp_s in grupos_s.items():
+                    st.session_state.presupuestos_guardados_bd[k_s] = grp_s
                 st.success("Presupuesto guardado y sincronizado.")
             if ac2.button("CERRAR PRESUPUESTO →", type="primary", use_container_width=True):
                 filas_sinc = _sincronizar_ordenes_y_cuentas(filas_con_insumo)
@@ -2089,6 +2153,7 @@ elif modulo == "Presupuestos":
                     grupos_c.setdefault((f["AÑO"], f["OP"], f["SEM"]), []).append(f)
                 fn_save_c = getattr(db, "guardar_cerrado_bd", None)
                 for (anio_c, op_c, sem_c), grp in grupos_c.items():
+                    st.session_state.presupuestos_guardados_bd[f"{anio_c}|{op_c}|{sem_c}"] = grp
                     paquete = {"clave": f"{op_c} {sem_c}", "anio": anio_c, "op": op_c, "sem": sem_c, "fecha_cierre": str(date.today()), "filas": grp}
                     if callable(fn_save_c):
                         fn_save_c(f"{anio_c}|{op_c} {sem_c}", paquete)
@@ -2161,19 +2226,27 @@ elif modulo == "Presupuestos":
                 key="sel_borrar_pres_guard",
             )
             if d_col2.button("🗑️", help="Eliminar presupuesto seleccionado", use_container_width=True, key="btn_trash_pres_guard"):
+                filas_eliminadas = list(st.session_state.presupuestos_guardados_bd.get(pres_a_borrar) or [])
                 st.session_state.presupuestos_guardados_bd.pop(pres_a_borrar, None)
                 st.session_state.pop(f"_guard_nonce_{pres_a_borrar}", None)
                 partes_d = pres_a_borrar.split("|")
+                anio_d = partes_d[0].strip() if len(partes_d) > 0 else ""
+                op_d = partes_d[1].strip().upper() if len(partes_d) > 1 else ""
+                sem_d = _norm_sem(partes_d[2]) if len(partes_d) > 2 else ""
+
                 fn_del_c = getattr(db, "eliminar_cerrado_bd", None)
-                if callable(fn_del_c) and len(partes_d) >= 3:
+                if callable(fn_del_c) and anio_d and op_d:
                     try:
-                        fn_del_c(f"{partes_d[0].strip()}|{partes_d[1].strip().upper()} {_norm_sem(partes_d[2])}")
+                        fn_del_c(f"{anio_d}|{op_d} {sem_d}")
                     except Exception:
                         pass
+
+                _eliminar_cxp_de_grupo(anio_d, op_d, sem_d, filas_eliminadas)
+
                 if st.session_state.get("sel_grupo_guardado_erp") == pres_a_borrar:
                     st.session_state.pop("sel_grupo_guardado_erp", None)
                 _limpiar_cache_bd()
-                st.toast(f"Eliminado {pres_a_borrar}", icon="🗑️")
+                st.toast(f"Eliminado {pres_a_borrar} y sincronizado con Cuentas por pagar.", icon="🗑️")
                 st.rerun()
 
             filas_grp = [dict(r) for r in (st.session_state.presupuestos_guardados_bd.get(sel_g) or [])]
@@ -2360,11 +2433,11 @@ elif modulo == "Presupuestos":
                     key=f"btn_dl_guard_pdf_{sel_g}",
                 )
 
-# 3. CUENTAS POR PAGAR (ASPECTO VISUAL FOTO + ARRASTRE FIFO + BIDIRECCIONAL)
+# 3. CUENTAS POR PAGAR (SOLO PRESUPUESTOS GUARDADOS + ESTÉTICA FOTO + SELECCIÓN FLUIDA + FIFO)
 elif modulo == "Cuentas por pagar":
     filas_cxp_all = _construir_cxp_consolidado()
     if not filas_cxp_all:
-        st.info("No hay cuentas por pagar registradas aún. Crea una orden y envíala a Presupuestos.")
+        st.info("No hay cuentas por pagar en presupuestos guardados. Guarda un presupuesto en **Presupuestos**.")
     else:
         provs_cxp = sorted({f["PROVEEDOR"] for f in filas_cxp_all if f.get("PROVEEDOR")})
         top_c1, top_c2, top_c3 = st.columns([2.4, 2.2, 1.4], vertical_alignment="bottom")
@@ -2403,7 +2476,6 @@ elif modulo == "Cuentas por pagar":
         nonce_cxp = st.session_state.get("_cxp_editor_nonce", 0)
         _render_tabla_cxp_visual(filas_filtradas, metodos_opts, nonce_cxp)
 
-        # Puente oculto para sincronizar edición HTML -> Python, con respaldo en data_editor
         st.markdown("<style>textarea[aria-label='__CXP_GRID_SYNC__']{display:none !important;}</style>", unsafe_allow_html=True)
         raw_sync = st.text_area("__CXP_GRID_SYNC__", value="", key=f"cxp_sync_ta_{prov_filtro}_{nonce_cxp}", label_visibility="collapsed")
 
@@ -2451,9 +2523,9 @@ elif modulo == "Cuentas por pagar":
                     fp_ed = str(date.today())
                 if est_ed != orig["ESTADO"] or abs(pag_ed - orig["MONTO_PAGADO"]) > 0.01 or fp_ed != orig["FECHA_PAGO"]:
                     pagos_map[key_o] = {
-                        "monto_pagado": pag_ed,
+                        "monto_pagado": orig["MONTO_DEUDA"] if est_ed == "Cancelado" and pag_ed == 0 and orig["MONTO_DEUDA"] > 0 else pag_ed,
                         "fecha_pago": fp_ed,
-                        "estado_forzado": "Cancelado" if est_ed == "Cancelado" else "",
+                        "estado_forzado": "Cancelado" if est_ed == "Cancelado" else "Pendiente",
                     }
                     _propagar_estado_cxp_a_presupuestos(key_o, orig["PROVEEDOR"], est_ed, fp_ed)
                 cta_ed = _limpiar_txt_ui(ed.get("CUENTA_YAPE"), "")
@@ -2470,6 +2542,7 @@ elif modulo == "Cuentas por pagar":
             abono_global = a_col2.number_input("Abono rápido al proveedor (S/)", min_value=0.0, value=0.0, step=50.0, key="cxp_abono_rapido")
             if a_col3.button("Aplicar abono FIFO (deuda más antigua → siguiente)", use_container_width=True, disabled=(abono_global <= 0)):
                 pagos_map = dict(st.session_state.get("cxp_pagos_manuales_map") or {})
+                credito_map = dict(st.session_state.get("cxp_credito_prov_map") or {})
                 restante_ab = round(float(abono_global), 2)
                 for f_p in filas_filtradas:
                     if restante_ab <= 0:
@@ -2481,18 +2554,26 @@ elif modulo == "Cuentas por pagar":
                     restante_ab = round(restante_ab - aplicar, 2)
                     est_n = "Cancelado" if nuevo_pagado >= f_p["MONTO_DEUDA"] else "Pendiente"
                     fp_n = str(date.today()) if est_n == "Cancelado" else ""
-                    pagos_map[f_p["KEY"]] = {"monto_pagado": nuevo_pagado, "fecha_pago": fp_n, "estado_forzado": ""}
+                    pagos_map[f_p["KEY"]] = {"monto_pagado": nuevo_pagado, "fecha_pago": fp_n, "estado_forzado": "Cancelado" if est_n == "Cancelado" else ""}
                     if est_n == "Cancelado":
                         _propagar_estado_cxp_a_presupuestos(f_p["KEY"], prov_filtro, est_n, fp_n)
-                if restante_ab > 0 and filas_filtradas:
-                    first_k = filas_filtradas[0]["KEY"]
-                    prev_p = float((pagos_map.get(first_k) or {}).get("monto_pagado", filas_filtradas[0]["MONTO_PAGADO"]))
-                    pagos_map[first_k] = {"monto_pagado": round(prev_p + restante_ab, 2), "fecha_pago": str(date.today()), "estado_forzado": ""}
+                if restante_ab > 0:
+                    credito_map[prov_filtro] = round(float(credito_map.get(prov_filtro) or 0.0) + restante_ab, 2)
                 st.session_state["cxp_pagos_manuales_map"] = pagos_map
+                st.session_state["cxp_credito_prov_map"] = credito_map
                 _guardar_cxp_meta_disco()
                 st.session_state["_cxp_editor_nonce"] += 1
                 st.toast(f"Abono de {_fmt_soles(abono_global)} aplicado a {prov_filtro}.", icon="🟢")
                 st.rerun()
+
+        creditos_activos = {p: round(float(m), 2) for p, m in (st.session_state.get("cxp_credito_prov_map") or {}).items() if float(m or 0.0) > 0}
+        if prov_filtro != "Todos" and creditos_activos.get(prov_filtro, 0.0) > 0:
+            st.markdown(
+                f"<div style='margin-top:6px;font-size:11.5px;color:#15803d;'>"
+                f"Crédito / saldo a favor de <b>{prov_filtro}</b>: <b>{_fmt_soles(creditos_activos[prov_filtro])}</b>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
 
         pend_por_prov: dict[str, float] = {}
         for f in filas_cxp_all:
@@ -2502,7 +2583,7 @@ elif modulo == "Cuentas por pagar":
             total_pend_global = sum(pend_por_prov.values())
             detalle_p = ", ".join(f"{p} ({_fmt_soles(m)})" for p, m in sorted(pend_por_prov.items(), key=lambda x: -x[1]))
             st.markdown(
-                f"<div style='margin-top:8px;font-size:11.5px;color:#c0392b;'>"
+                f"<div style='margin-top:6px;font-size:11.5px;color:#c0392b;'>"
                 f"Deudas pendientes: <b>{_fmt_soles(total_pend_global)}</b> — {detalle_p}"
                 f"</div>",
                 unsafe_allow_html=True,
