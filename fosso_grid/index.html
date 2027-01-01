@@ -16,6 +16,8 @@
     tr.in-block td.sel-gutter { background: #1B6B3A; color: #fff; }
     td.fill-preview { box-shadow: inset 0 0 0 2px #1B6B3A; background: #dcfce7 !important; }
     input, select { width: 100%; box-sizing: border-box; font-size: 12px; padding: 2px 4px; border: 1px solid #cbd5e1; border-radius: 3px; }
+    .ord-cell { display: flex; align-items: center; gap: 4px; }
+    .ord-folder { font-size: 13px; line-height: 1; flex: 0 0 auto; }
     .num { text-align: right; }
     .tot-input { text-align: right; font-weight: 700; background: #f0fdf4; border: 1px solid #86efac; }
     .calc { background: #f8fafc; font-weight: 600; text-align: right; padding: 4px 6px; }
@@ -49,6 +51,7 @@
     const FILL_FIELDS = ["PROVEEDOR", "RUBRO", "ESTADO", "METODO"];
     let currentRows = [];
     let exonerados = new Set(["verduras", "frutas"]);
+    let adjuntosSet = new Set();
     let selectedRows = new Set();
     let anchorRow = null;
     let isDraggingBlock = false;
@@ -88,6 +91,13 @@
 
     function escAttr(v) {
       return String(v ?? "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+    }
+
+    function syncFolderBadge(tr, ordVal) {
+      const badge = tr ? tr.querySelector(".ord-folder") : null;
+      if (!badge) return;
+      const clean = String(ordVal || "").trim().toUpperCase();
+      badge.style.display = (clean && adjuntosSet.has(clean)) ? "inline" : "none";
     }
 
     function syncBlockVisuals() {
@@ -169,6 +179,7 @@
         const tr = document.querySelector(`#t tbody tr[data-idx="${i}"]`);
         const ordInput = tr ? tr.querySelector(".ord") : null;
         if (ordInput) ordInput.value = targetOrd;
+        syncFolderBadge(tr, targetOrd);
       });
     }
 
@@ -289,6 +300,8 @@
       currentRows.forEach((r, idx) => {
         const tr = document.createElement("tr");
         tr.dataset.idx = idx;
+        const ordVal = String(r.ORDEN || "").trim().toUpperCase();
+        const hasAdj = Boolean(ordVal && adjuntosSet.has(ordVal));
         const estRaw = String(r["ESTADO PAGO"] || (r.CANCELADO ? "Cancelado" : "Pendiente"));
         const isCanc = r.CANCELADO === true || estRaw.toLowerCase().includes("canc");
         const provVal = String(r.PROVEEDOR || "").trim().toUpperCase();
@@ -299,7 +312,12 @@
 
         tr.innerHTML = `
           <td class="sel-gutter"><input type="checkbox" class="row-chk" style="display:none;" />${idx + 1}</td>
-          <td><input class="ord" value="${escAttr(r.ORDEN || "")}" style="width:105px;"></td>
+          <td>
+            <div class="ord-cell">
+              <input class="ord" value="${escAttr(r.ORDEN || "")}" style="width:92px;">
+              <span class="ord-folder" title="Tiene archivo(s) adjunto(s)" style="display:${hasAdj ? "inline" : "none"};">📁</span>
+            </div>
+          </td>
           <td><select class="prov" data-field="PROVEEDOR" style="width:145px;">${provOpts}</select></td>
           <td><select class="rub" data-field="RUBRO" style="width:135px;">${rubOpts}</select></td>
           <td><input class="ins" value="${escAttr(r.INSUMO || "")}" style="width:210px;"></td>
@@ -407,7 +425,11 @@
           flushSync();
         });
 
-        tr.querySelector(".ord").addEventListener("change", e => { currentRows[getRowIdx()].ORDEN = e.target.value; flushSync(); });
+        tr.querySelector(".ord").addEventListener("change", e => {
+          currentRows[getRowIdx()].ORDEN = e.target.value;
+          syncFolderBadge(tr, e.target.value);
+          flushSync();
+        });
         tr.querySelector(".ins").addEventListener("change", e => { currentRows[getRowIdx()].INSUMO = e.target.value; flushSync(); });
         tr.querySelector(".und").addEventListener("change", e => { currentRows[getRowIdx()].UNIDAD = e.target.value; flushSync(); });
         tr.querySelector(".fac").addEventListener("change", e => { currentRows[getRowIdx()]["NÚMERO DE FACTURA"] = e.target.value; flushSync(); });
@@ -488,6 +510,7 @@
       if (event.data && event.data.type === "streamlit:render") {
         const args = event.data.args || {};
         const renderId = args.render_id ?? 0;
+        adjuntosSet = new Set((args.adjuntos_ordenes || []).map(x => String(x || "").trim().toUpperCase()));
         if (!initialized || renderId !== lastRenderId) {
           initialized = true;
           lastRenderId = renderId;
@@ -499,6 +522,10 @@
             args.metodos || []
           );
         } else {
+          document.querySelectorAll("#t tbody tr").forEach((tr, idx) => {
+            const ordVal = currentRows[idx]?.ORDEN || tr.querySelector(".ord")?.value || "";
+            syncFolderBadge(tr, ordVal);
+          });
           setHeight(520);
         }
       }
