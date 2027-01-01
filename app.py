@@ -156,6 +156,34 @@ def _limpiar_txt_ui(val, default: str = "") -> str:
     return txt
 
 
+def _parsear_monto_seguro(val, default: float = 0.0) -> float:
+    """Convierte montos con coma/punto/miles de forma segura sin concatenar strings."""
+    if val is None or val == "":
+        return float(default)
+    if isinstance(val, (int, float)):
+        return float(default) if math.isnan(float(val)) or not math.isfinite(float(val)) else round(float(val), 2)
+    txt = re.sub(r"S/\s*", "", str(val), flags=re.IGNORECASE).replace("\u00a0", "").strip()
+    if not txt:
+        return float(default)
+    if "," in txt and "." in txt:
+        if txt.rfind(",") > txt.rfind("."):
+            txt = txt.replace(".", "").replace(",", ".")
+        else:
+            txt = txt.replace(",", "")
+    elif "," in txt:
+        partes = txt.split(",")
+        if len(partes) == 2 and len(partes[1]) <= 2:
+            txt = partes[0].replace(".", "") + "." + partes[1]
+        else:
+            txt = txt.replace(",", "")
+    txt = re.sub(r"[^0-9.-]", "", txt)
+    try:
+        n = float(txt)
+        return float(default) if math.isnan(n) or not math.isfinite(n) else round(n, 2)
+    except ValueError:
+        return float(default)
+
+
 def _guardar_borrador_activo_disco(filas: list[dict]):
     try:
         sig = json.dumps(filas, sort_keys=True, ensure_ascii=False)
@@ -685,19 +713,7 @@ def _aplicar_factura_ia_a_filas(resultado_ia: dict, filas: list[dict], proveedor
 
 
 def _parsear_num_pegado(val) -> float:
-    txt = re.sub(r"S/\s*", "", _limpiar_txt_ui(val, ""), flags=re.IGNORECASE).strip()
-    if not txt:
-        return 0.0
-    if "," in txt and "." in txt:
-        txt = txt.replace(".", "").replace(",", ".")
-    elif "," in txt:
-        txt = txt.replace(",", ".")
-    txt = re.sub(r"[^0-9.-]", "", txt)
-    try:
-        n = float(txt)
-        return 0.0 if math.isnan(n) else n
-    except ValueError:
-        return 0.0
+    return _parsear_monto_seguro(val, 0.0)
 
 
 def _aplicar_pegado_precios_a_filas(texto: str, filas: list[dict], rubros_opts: list[str]) -> tuple[list[dict], dict]:
@@ -1319,7 +1335,7 @@ def _construir_cxp_consolidado() -> list[dict]:
                     "METODOS": set(),
                     "FACTURAS": set(),
                 })
-                tot_i = round(float(f.get("TOTAL") or 0.0), 2)
+                tot_i = _parsear_monto_seguro(f.get("TOTAL"), 0.0)
                 g["MONTO_DEUDA"] = round(g["MONTO_DEUDA"] + tot_i, 2)
                 g["ITEMS_TOTAL"] += 1
                 if _parse_cancelado(f.get("ESTADO PAGO"), fallback=bool(f.get("CANCELADO", False))):
@@ -1343,22 +1359,22 @@ def _construir_cxp_consolidado() -> list[dict]:
     filas_finales = []
     for prov, items in sorted(por_prov.items()):
         items.sort(key=lambda x: (str(x.get("FECHA_PEDIDO") or ""), str(x.get("ORDEN") or "")))
-        excedente = round(float(credito_prov_map.get(prov) or 0.0), 2)
+        excedente = _parsear_monto_seguro(credito_prov_map.get(prov), 0.0)
         filas_prov = []
         for it in items:
             meta_p = pagos_man_map.get(it["KEY"]) or {}
-            deuda = round(float(it.get("MONTO_DEUDA") or 0.0), 2)
+            deuda = _parsear_monto_seguro(it.get("MONTO_DEUDA"), 0.0)
             forzado_canc = meta_p.get("estado_forzado") == "Cancelado"
             forzado_pend = meta_p.get("estado_forzado") == "Pendiente"
 
             if "monto_pagado" in meta_p:
-                pagado_base = round(float(meta_p["monto_pagado"]), 2)
+                pagado_base = _parsear_monto_seguro(meta_p["monto_pagado"], 0.0)
                 pagado_total_disp = pagado_base
             elif forzado_canc:
                 pagado_base = deuda
                 pagado_total_disp = round(pagado_base + excedente, 2)
             else:
-                pagado_base = float(it.get("PAGADO_PRES") or 0.0)
+                pagado_base = _parsear_monto_seguro(it.get("PAGADO_PRES"), 0.0)
                 pagado_total_disp = round(pagado_base + excedente, 2)
 
             if forzado_canc:
@@ -1522,6 +1538,20 @@ def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: 
           let isDragging = false;
           let dragVal = true;
 
+          function parseNum(v) {{
+            if (typeof v === "number") return Number.isFinite(v) ? v : 0;
+            let s = String(v ?? "").replace(/S\\//gi, "").replace(/\\s+/g, "").trim();
+            if (!s) return 0;
+            if (s.includes(",") && s.includes(".")) {{
+              if (s.lastIndexOf(",") > s.lastIndexOf(".")) s = s.replace(/\\./g, "").replace(",", ".");
+              else s = s.replace(/,/g, "");
+            }} else if (s.includes(",")) {{
+              s = s.replace(",", ".");
+            }}
+            const n = Number(s);
+            return Number.isFinite(n) ? n : 0;
+          }}
+
           function fmt(n) {{
             return Number(n || 0).toLocaleString("es-PE", {{ minimumFractionDigits: 2, maximumFractionDigits: 2 }});
           }}
@@ -1533,16 +1563,16 @@ def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: 
             }});
           }}
 
-          function recalcRow(tr, r) {{
-            const deuda = Number(r.MONTO_DEUDA || 0);
+          function recalcRow(tr, r, syncEstado = true) {{
+            const deuda = parseNum(r.MONTO_DEUDA);
             const inpPag = tr.querySelector(".inp-pag");
             const selEst = tr.querySelector(".sel-est");
             const inpFp = tr.querySelector(".inp-fp");
             const saldoCell = tr.querySelector(".saldo-cell");
             const favorCell = tr.querySelector(".favor-cell");
 
-            let pag = Number(inpPag.value);
-            if (!Number.isFinite(pag) || pag < 0) pag = 0;
+            let pag = parseNum(inpPag.value);
+            if (pag < 0) pag = 0;
 
             const saldoRest = Math.max(0, Number((deuda - pag).toFixed(2)));
             const saldoFavor = Math.max(0, Number((pag - deuda).toFixed(2)));
@@ -1550,12 +1580,14 @@ def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: 
             if (saldoCell) saldoCell.textContent = fmt(saldoRest);
             if (favorCell) favorCell.innerHTML = `<span class="ro-txt">${{fmt(saldoFavor)}}</span>`;
 
-            if (deuda > 0 && pag >= deuda) {{
-              selEst.value = "Cancelado";
-              if (!inpFp.value.trim()) inpFp.value = new Date().toISOString().slice(0, 10);
-            }} else if (pag < deuda) {{
-              selEst.value = "Pendiente";
-              inpFp.value = "";
+            if (syncEstado) {{
+              if (deuda > 0 && pag >= deuda) {{
+                selEst.value = "Cancelado";
+                if (!inpFp.value.trim()) inpFp.value = new Date().toISOString().slice(0, 10);
+              }} else if (pag < deuda) {{
+                selEst.value = "Pendiente";
+                inpFp.value = "";
+              }}
             }}
             return {{ pag, saldoRest, saldoFavor }};
           }}
@@ -1566,7 +1598,7 @@ def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: 
             const trs = tbody.querySelectorAll("tr");
             trs.forEach((tr, i) => {{
               const r = ROWS[i] || {{}};
-              const calc = recalcRow(tr, r);
+              const calc = recalcRow(tr, r, false);
               out.push({{
                 KEY: r.KEY || "",
                 ORDEN: r.ORDEN || "",
@@ -1576,7 +1608,7 @@ def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: 
                 FECHA_PAGO: tr.querySelector(".inp-fp").value.trim(),
                 SEM: r.SEM || "",
                 OP: r.OP || "",
-                MONTO_DEUDA: Number(r.MONTO_DEUDA || 0),
+                MONTO_DEUDA: parseNum(r.MONTO_DEUDA),
                 MONTO_PAGADO: calc.pag,
                 SALDO_RESTANTE: calc.saldoRest,
                 SALDO_A_FAVOR: calc.saldoFavor,
@@ -1612,7 +1644,7 @@ def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: 
               <td><span class="ro-txt">${{r.SEM || ""}}</span></td>
               <td><span class="ro-txt">${{r.OP || ""}}</span></td>
               <td style="text-align:right;"><span class="ro-txt">${{fmt(r.MONTO_DEUDA)}}</span></td>
-              <td><input type="number" step="0.01" class="inp-pag" value="${{Number(r.MONTO_PAGADO || 0).toFixed(2)}}" /></td>
+              <td><input type="number" step="0.01" class="inp-pag" value="${{parseNum(r.MONTO_PAGADO).toFixed(2)}}" /></td>
               <td class="saldo-cell">${{fmt(r.SALDO_RESTANTE)}}</td>
               <td class="favor-cell" style="text-align:right;"><span class="ro-txt">${{fmt(r.SALDO_A_FAVOR)}}</span></td>
               <td><select class="sel-est">${{estOpts}}</select></td>
@@ -1679,7 +1711,7 @@ def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: 
             if (ev.target.classList.contains("inp-pag")) {{
               const tr = ev.target.closest("tr");
               const idx = Number(tr?.querySelector(".row-chk")?.dataset.idx ?? -1);
-              if (idx >= 0) recalcRow(tr, ROWS[idx] || {{}});
+              if (idx >= 0) recalcRow(tr, ROWS[idx] || {{}}, true);
             }}
             syncParent();
           }});
@@ -1690,12 +1722,12 @@ def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: 
             if (ev.target.classList.contains("sel-est")) {{
               const inpPag = tr.querySelector(".inp-pag");
               const inpFp = tr.querySelector(".inp-fp");
-              const deuda = Number(r.MONTO_DEUDA || 0);
+              const deuda = parseNum(r.MONTO_DEUDA);
               if (ev.target.value === "Cancelado") {{
-                if (Number(inpPag.value || 0) < deuda) inpPag.value = deuda.toFixed(2);
+                if (parseNum(inpPag.value) < deuda) inpPag.value = deuda.toFixed(2);
                 if (!inpFp.value.trim()) inpFp.value = new Date().toISOString().slice(0, 10);
               }} else {{
-                if (Number(inpPag.value || 0) >= deuda && deuda > 0) inpPag.value = "0.00";
+                if (parseNum(inpPag.value) >= deuda && deuda > 0) inpPag.value = "0.00";
                 inpFp.value = "";
               }}
             }}
@@ -1908,20 +1940,7 @@ elif modulo == "Presupuestos":
             fallback_fecha = st.session_state.get("_pres_fecha_ref", str(date.today()))
 
             def _num_seguro(val, default=0.0) -> float:
-                if val is None or val == "":
-                    return default
-                if isinstance(val, (int, float)):
-                    return 0.0 if math.isnan(val) else float(val)
-                txt = str(val).replace("S/", "").replace(" ", "").strip()
-                if "," in txt and "." in txt:
-                    txt = txt.replace(".", "").replace(",", ".")
-                elif "," in txt:
-                    txt = txt.replace(",", ".")
-                try:
-                    n = float(txt)
-                    return 0.0 if math.isnan(n) else n
-                except ValueError:
-                    return default
+                return _parsear_monto_seguro(val, default)
 
             def _norm_fila_pres(r: dict) -> dict:
                 prov_limpio = _limpiar_prov(r.get("PROVEEDOR"))
@@ -2552,8 +2571,8 @@ elif modulo == "Cuentas por pagar":
             for orig, ed in zip(filas_filtradas, filas_para_guardar):
                 key_o = orig["KEY"]
                 prov_o = orig["PROVEEDOR"]
-                deuda_o = round(float(orig.get("MONTO_DEUDA") or 0.0), 2)
-                pag_ed = round(max(0.0, float(ed.get("MONTO_PAGADO") or 0.0)), 2)
+                deuda_o = _parsear_monto_seguro(orig.get("MONTO_DEUDA"), 0.0)
+                pag_ed = max(0.0, _parsear_monto_seguro(ed.get("MONTO_PAGADO"), 0.0))
                 fp_ed = _limpiar_txt_ui(ed.get("FECHA_PAGO"), "")
 
                 if deuda_o > 0 and pag_ed >= deuda_o:
@@ -2566,7 +2585,7 @@ elif modulo == "Cuentas por pagar":
                 else:
                     est_ed = str(ed.get("ESTADO") or orig["ESTADO"]).strip()
 
-                cambio_monto = abs(pag_ed - round(float(orig.get("MONTO_PAGADO") or 0.0), 2)) > 0.01
+                cambio_monto = abs(pag_ed - _parsear_monto_seguro(orig.get("MONTO_PAGADO"), 0.0)) > 0.01
                 cambio_estado = est_ed != orig["ESTADO"]
                 cambio_fecha = fp_ed != orig["FECHA_PAGO"]
 
@@ -2599,50 +2618,53 @@ elif modulo == "Cuentas por pagar":
                 pagos_map = dict(st.session_state.get("cxp_pagos_manuales_map") or {})
                 credito_map = dict(st.session_state.get("cxp_credito_prov_map") or {})
 
-                # Conserva montos manuales escritos en la tabla aunque no se haya pulsado Guardar antes
-                base_abono = []
+                restante_ab = max(0.0, _parsear_monto_seguro(abono_global, 0.0))
+
+                # Primero registra cualquier monto manual escrito en la tabla (sin sumar el abono rápido aún)
                 for orig, ed in zip(filas_filtradas, filas_para_guardar):
-                    item = dict(orig)
-                    deuda_o = round(float(orig.get("MONTO_DEUDA") or 0.0), 2)
-                    pag_ed = round(max(0.0, float(ed.get("MONTO_PAGADO") or 0.0)), 2)
-                    item["MONTO_PAGADO"] = pag_ed
-                    item["SALDO_RESTANTE"] = round(max(0.0, deuda_o - pag_ed), 2)
-                    item["FECHA_PAGO"] = _limpiar_txt_ui(ed.get("FECHA_PAGO"), orig.get("FECHA_PAGO", ""))
-                    base_abono.append(item)
+                    key_o = orig["KEY"]
+                    prov_o = orig["PROVEEDOR"]
+                    deuda_o = _parsear_monto_seguro(orig.get("MONTO_DEUDA"), 0.0)
+                    pag_orig = _parsear_monto_seguro(orig.get("MONTO_PAGADO"), 0.0)
+                    pag_ed = max(0.0, _parsear_monto_seguro(ed.get("MONTO_PAGADO"), pag_orig))
+                    fp_ed = _limpiar_txt_ui(ed.get("FECHA_PAGO"), orig.get("FECHA_PAGO", ""))
 
-                restante_ab = round(float(abono_global), 2)
-                for idx_f, f_p in enumerate(base_abono):
-                    deuda_p = round(float(f_p.get("MONTO_DEUDA") or 0.0), 2)
-                    pag_actual = round(float(f_p.get("MONTO_PAGADO") or 0.0), 2)
-                    saldo_p = round(max(0.0, deuda_p - pag_actual), 2)
+                    if abs(pag_ed - pag_orig) > 0.01 or key_o not in pagos_map:
+                        est_m = "Cancelado" if (deuda_o > 0 and pag_ed >= deuda_o) else "Pendiente"
+                        fp_m = fp_ed or (str(date.today()) if est_m == "Cancelado" else "")
+                        pagos_map[key_o] = {
+                            "monto_pagado": pag_ed,
+                            "fecha_pago": fp_m if est_m == "Cancelado" else "",
+                            "estado_forzado": est_m,
+                        }
+                        _propagar_estado_cxp_a_presupuestos(key_o, prov_o, est_m, fp_m)
 
-                    if restante_ab <= 0:
-                        if pag_actual != round(float(filas_filtradas[idx_f].get("MONTO_PAGADO") or 0.0), 2):
-                            est_prev = "Cancelado" if (deuda_p > 0 and pag_actual >= deuda_p) else "Pendiente"
-                            fp_prev = f_p["FECHA_PAGO"] or (str(date.today()) if est_prev == "Cancelado" else "")
-                            pagos_map[f_p["KEY"]] = {
-                                "monto_pagado": pag_actual,
-                                "fecha_pago": fp_prev if est_prev == "Cancelado" else "",
-                                "estado_forzado": est_prev,
-                            }
-                            _propagar_estado_cxp_a_presupuestos(f_p["KEY"], prov_filtro, est_prev, fp_prev)
+                # Luego aplica el abono rápido en cascada (FIFO) sumando sobre el monto pagado actual
+                for orig, ed in zip(filas_filtradas, filas_para_guardar):
+                    key_o = orig["KEY"]
+                    prov_o = orig["PROVEEDOR"]
+                    deuda_o = _parsear_monto_seguro(orig.get("MONTO_DEUDA"), 0.0)
+                    pag_actual = max(0.0, _parsear_monto_seguro((pagos_map.get(key_o) or {}).get("monto_pagado", ed.get("MONTO_PAGADO", orig.get("MONTO_PAGADO", 0.0))), 0.0))
+                    saldo_o = round(max(0.0, deuda_o - pag_actual), 2)
+
+                    if restante_ab <= 0 or saldo_o <= 0:
                         continue
 
-                    aplicar = round(min(restante_ab, saldo_p), 2) if saldo_p > 0 else 0.0
+                    aplicar = round(min(restante_ab, saldo_o), 2)
                     nuevo_pagado = round(pag_actual + aplicar, 2)
                     restante_ab = round(restante_ab - aplicar, 2)
 
-                    est_n = "Cancelado" if (deuda_p > 0 and nuevo_pagado >= deuda_p) else "Pendiente"
-                    fp_n = f_p["FECHA_PAGO"] or (str(date.today()) if est_n == "Cancelado" else "")
-                    pagos_map[f_p["KEY"]] = {
+                    est_n = "Cancelado" if (deuda_o > 0 and nuevo_pagado >= deuda_o) else "Pendiente"
+                    fp_n = _limpiar_txt_ui(ed.get("FECHA_PAGO"), orig.get("FECHA_PAGO", "")) or (str(date.today()) if est_n == "Cancelado" else "")
+                    pagos_map[key_o] = {
                         "monto_pagado": nuevo_pagado,
                         "fecha_pago": fp_n if est_n == "Cancelado" else "",
-                        "estado_forzado": "Cancelado" if est_n == "Cancelado" else "Pendiente",
+                        "estado_forzado": est_n,
                     }
-                    _propagar_estado_cxp_a_presupuestos(f_p["KEY"], prov_filtro, est_n, fp_n)
+                    _propagar_estado_cxp_a_presupuestos(key_o, prov_o, est_n, fp_n)
 
                 if restante_ab > 0:
-                    credito_map[prov_filtro] = round(float(credito_map.get(prov_filtro) or 0.0) + restante_ab, 2)
+                    credito_map[prov_filtro] = round(_parsear_monto_seguro(credito_map.get(prov_filtro), 0.0) + restante_ab, 2)
 
                 st.session_state["cxp_pagos_manuales_map"] = pagos_map
                 st.session_state["cxp_credito_prov_map"] = credito_map
@@ -2655,9 +2677,9 @@ elif modulo == "Cuentas por pagar":
             for f in (filas_filtradas if prov_filtro != "Todos" else filas_cxp_all)
         )
         credito_mapa_val = (
-            round(float((st.session_state.get("cxp_credito_prov_map") or {}).get(prov_filtro) or 0.0), 2)
+            round(_parsear_monto_seguro((st.session_state.get("cxp_credito_prov_map") or {}).get(prov_filtro), 0.0), 2)
             if prov_filtro != "Todos"
-            else round(sum(float(v or 0.0) for v in (st.session_state.get("cxp_credito_prov_map") or {}).values()), 2)
+            else round(sum(_parsear_monto_seguro(v, 0.0) for v in (st.session_state.get("cxp_credito_prov_map") or {}).values()), 2)
         )
         saldo_favor_total = round(max(favor_filas_prov, credito_mapa_val), 2)
 
