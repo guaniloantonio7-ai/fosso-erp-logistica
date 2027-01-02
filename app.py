@@ -33,9 +33,12 @@ st.set_page_config(
 
 _GRID_DIR = os.path.join(os.path.dirname(__file__), "fosso_grid")
 _fosso_grid = components.declare_component("fosso_grid", path=_GRID_DIR) if os.path.isdir(_GRID_DIR) else None
-_DRAFT_PATH = os.path.join(os.path.dirname(__file__), ".fosso_activo_draft.json")
-_SESSION_PATH = os.path.join(os.path.dirname(__file__), ".fosso_session.json")
-_CXP_CUENTAS_PATH = os.path.join(os.path.dirname(__file__), ".fosso_cxp_cuentas.json")
+_BASE_DIR = os.path.dirname(__file__)
+_DRAFT_PATH = os.path.join(_BASE_DIR, ".fosso_activo_draft.json")
+_SESSION_PATH = os.path.join(_BASE_DIR, ".fosso_session.json")
+_CXP_CUENTAS_PATH = os.path.join(_BASE_DIR, ".fosso_cxp_cuentas.json")
+_PRES_GUARDADOS_PATH = os.path.join(_BASE_DIR, ".fosso_presupuestos_guardados.json")
+_CERRADOS_PATH = os.path.join(_BASE_DIR, ".fosso_cerrados.json")
 _SESSION_TTL_SEG = 60 * 60 * 24 * 7  # 7 días
 
 MODULOS = [
@@ -105,39 +108,88 @@ st.session_state.setdefault("cxp_credito_prov_map", {})
 st.session_state.setdefault("consulta_fc_modo", None)
 
 
-def _cargar_cxp_meta_disco() -> dict:
-    if not os.path.exists(_CXP_CUENTAS_PATH):
-        return {"cuentas_yape": {}, "pagos_manuales": {}, "credito_prov": {}}
+def _cargar_json_seguro(path: str, default):
+    if not os.path.exists(path):
+        return default
     try:
-        with open(_CXP_CUENTAS_PATH, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
-        if isinstance(data, dict):
-            return {
-                "cuentas_yape": data.get("cuentas_yape") or {},
-                "pagos_manuales": data.get("pagos_manuales") or {},
-                "credito_prov": data.get("credito_prov") or {},
-            }
+        return data if isinstance(data, type(default)) else default
+    except Exception:
+        return default
+
+
+def _guardar_json_atomico(path: str, data) -> None:
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, path)
     except Exception:
         pass
+
+
+def _cargar_presupuestos_guardados_disco() -> dict[str, list[dict]]:
+    data = _cargar_json_seguro(_PRES_GUARDADOS_PATH, {})
+    return {
+        str(k): v
+        for k, v in data.items()
+        if str(k) != "ACTIVO" and isinstance(v, list)
+    }
+
+
+def _guardar_presupuestos_guardados_disco() -> None:
+    pres = st.session_state.get("presupuestos_guardados_bd") or {}
+    payload = {
+        str(k): v
+        for k, v in pres.items()
+        if str(k) != "ACTIVO" and isinstance(v, list)
+    }
+    _guardar_json_atomico(_PRES_GUARDADOS_PATH, payload)
+
+
+def _cargar_cerrados_disco() -> dict[str, dict]:
+    data = _cargar_json_seguro(_CERRADOS_PATH, {})
+    return {
+        str(k): v
+        for k, v in data.items()
+        if isinstance(v, dict)
+    }
+
+
+def _guardar_cerrado_disco(clave: str, paquete: dict) -> None:
+    actual = _cargar_cerrados_disco()
+    actual[str(clave)] = paquete
+    _guardar_json_atomico(_CERRADOS_PATH, actual)
+
+
+def _eliminar_cerrado_disco(clave: str) -> None:
+    actual = _cargar_cerrados_disco()
+    if str(clave) in actual:
+        actual.pop(str(clave), None)
+        _guardar_json_atomico(_CERRADOS_PATH, actual)
+
+
+def _cargar_cxp_meta_disco() -> dict:
+    data = _cargar_json_seguro(_CXP_CUENTAS_PATH, {})
+    if isinstance(data, dict):
+        return {
+            "cuentas_yape": data.get("cuentas_yape") or {},
+            "pagos_manuales": data.get("pagos_manuales") or {},
+            "credito_prov": data.get("credito_prov") or {},
+        }
     return {"cuentas_yape": {}, "pagos_manuales": {}, "credito_prov": {}}
 
 
 def _guardar_cxp_meta_disco():
-    try:
-        tmp = _CXP_CUENTAS_PATH + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(
-                {
-                    "cuentas_yape": st.session_state.get("cxp_cuentas_yape_map") or {},
-                    "pagos_manuales": st.session_state.get("cxp_pagos_manuales_map") or {},
-                    "credito_prov": st.session_state.get("cxp_credito_prov_map") or {},
-                },
-                f,
-                ensure_ascii=False,
-            )
-        os.replace(tmp, _CXP_CUENTAS_PATH)
-    except Exception:
-        pass
+    _guardar_json_atomico(
+        _CXP_CUENTAS_PATH,
+        {
+            "cuentas_yape": st.session_state.get("cxp_cuentas_yape_map") or {},
+            "pagos_manuales": st.session_state.get("cxp_pagos_manuales_map") or {},
+            "credito_prov": st.session_state.get("cxp_credito_prov_map") or {},
+        },
+    )
 
 
 if not st.session_state.get("cxp_cuentas_yape_map") and not st.session_state.get("cxp_pagos_manuales_map"):
@@ -145,6 +197,14 @@ if not st.session_state.get("cxp_cuentas_yape_map") and not st.session_state.get
     st.session_state["cxp_cuentas_yape_map"] = _cxp_meta_boot["cuentas_yape"]
     st.session_state["cxp_pagos_manuales_map"] = _cxp_meta_boot["pagos_manuales"]
     st.session_state["cxp_credito_prov_map"] = _cxp_meta_boot["credito_prov"]
+
+
+# Hidratación persistente de presupuestos guardados desde disco (no se pierde nunca)
+_pres_disk_boot = _cargar_presupuestos_guardados_disco()
+if _pres_disk_boot:
+    for _k_d, _v_d in _pres_disk_boot.items():
+        if _k_d not in st.session_state["presupuestos_guardados_bd"]:
+            st.session_state["presupuestos_guardados_bd"][_k_d] = _v_d
 
 
 def _limpiar_txt_ui(val, default: str = "") -> str:
@@ -191,35 +251,23 @@ def _guardar_borrador_activo_disco(filas: list[dict]):
         sig = json.dumps(filas, sort_keys=True, ensure_ascii=False)
         if sig == st.session_state.get("_draft_last_sig"):
             return
-        tmp = _DRAFT_PATH + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"updated_at": time.time(), "filas": filas}, f, ensure_ascii=False)
-        os.replace(tmp, _DRAFT_PATH)
+        _guardar_json_atomico(_DRAFT_PATH, {"updated_at": time.time(), "filas": filas})
         st.session_state["_draft_last_sig"] = sig
     except Exception:
         pass
 
 
 def _cargar_borrador_activo_disco() -> list[dict]:
-    if not os.path.exists(_DRAFT_PATH):
-        return []
-    try:
-        with open(_DRAFT_PATH, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        filas = data.get("filas") if isinstance(data, dict) else []
-        return filas if isinstance(filas, list) else []
-    except Exception:
-        return []
+    data = _cargar_json_seguro(_DRAFT_PATH, {})
+    filas = data.get("filas") if isinstance(data, dict) else []
+    return filas if isinstance(filas, list) else []
 
 
 def _leer_sesion_disco() -> dict | None:
-    if not os.path.exists(_SESSION_PATH):
+    data = _cargar_json_seguro(_SESSION_PATH, {})
+    if not data:
         return None
     try:
-        with open(_SESSION_PATH, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if not isinstance(data, dict):
-            return None
         ts = float(data.get("ts") or 0)
         if time.time() - ts > _SESSION_TTL_SEG:
             return None
@@ -237,10 +285,7 @@ def _guardar_sesion_disco(usr: dict | None):
             if os.path.exists(_SESSION_PATH):
                 os.remove(_SESSION_PATH)
             return
-        tmp = _SESSION_PATH + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"ts": time.time(), "usuario": usr}, f, ensure_ascii=False)
-        os.replace(tmp, _SESSION_PATH)
+        _guardar_json_atomico(_SESSION_PATH, {"ts": time.time(), "usuario": usr})
     except Exception:
         pass
 
@@ -299,8 +344,18 @@ def _persistir_sesion_query_params(usr: dict | None):
 
 @st.cache_data(ttl=300, show_spinner=False)
 def _cached_cerrados() -> dict[str, dict]:
+    merged: dict[str, dict] = {}
     fn = getattr(db, "cargar_cerrados_bd", None)
-    return fn() if callable(fn) else {}
+    if callable(fn):
+        try:
+            bd_data = fn() or {}
+            if isinstance(bd_data, dict):
+                merged.update(bd_data)
+        except Exception:
+            pass
+    # Disco prevalece como respaldo permanente contra cierres bruscos
+    merged.update(_cargar_cerrados_disco())
+    return merged
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -1446,6 +1501,7 @@ def _propagar_estado_cxp_a_presupuestos(orden_key: str, proveedor: str, estado_n
     canc = estado_nuevo.strip().lower() == "cancelado"
     est_str = "🟢 Cancelado" if canc else "🔴 Pendiente"
     cambio_activo = False
+    cambio_guardado = False
     for k, filas in (st.session_state.get("presupuestos_guardados_bd") or {}).items():
         if not isinstance(filas, list):
             continue
@@ -1458,9 +1514,13 @@ def _propagar_estado_cxp_a_presupuestos(orden_key: str, proveedor: str, estado_n
                 f["ESTADO PAGO"] = est_str
                 if k == "ACTIVO":
                     cambio_activo = True
+                else:
+                    cambio_guardado = True
     if cambio_activo:
         _guardar_borrador_activo_disco(st.session_state.presupuestos_guardados_bd.get("ACTIVO") or [])
         st.session_state["_pres_grid_nonce"] += 1
+    if cambio_guardado:
+        _guardar_presupuestos_guardados_disco()
 
     fn_upd = getattr(db, "actualizar_estado_cuenta_bd", None)
     if callable(fn_upd) and orden_key.startswith("ORD-"):
@@ -2369,7 +2429,8 @@ elif modulo == "Presupuestos":
                     grupos_s.setdefault(f"{f['AÑO']}|{f['OP']}|{f['SEM']}", []).append(f)
                 for k_s, grp_s in grupos_s.items():
                     st.session_state.presupuestos_guardados_bd[k_s] = grp_s
-                st.success("Presupuesto guardado y sincronizado.")
+                _guardar_presupuestos_guardados_disco()
+                st.success("Presupuesto guardado y respaldado permanentemente.")
             if ac2.button("CERRAR PRESUPUESTO →", type="primary", use_container_width=True):
                 filas_sinc = _sincronizar_ordenes_y_cuentas(filas_con_insumo)
                 st.session_state.presupuestos_guardados_bd["ACTIVO"] = filas_sinc
@@ -2380,9 +2441,12 @@ elif modulo == "Presupuestos":
                 fn_save_c = getattr(db, "guardar_cerrado_bd", None)
                 for (anio_c, op_c, sem_c), grp in grupos_c.items():
                     st.session_state.presupuestos_guardados_bd[f"{anio_c}|{op_c}|{sem_c}"] = grp
+                    clave_cerrado = f"{anio_c}|{op_c} {sem_c}"
                     paquete = {"clave": f"{op_c} {sem_c}", "anio": anio_c, "op": op_c, "sem": sem_c, "fecha_cierre": str(date.today()), "filas": grp}
+                    _guardar_cerrado_disco(clave_cerrado, paquete)
                     if callable(fn_save_c):
-                        fn_save_c(f"{anio_c}|{op_c} {sem_c}", paquete)
+                        fn_save_c(clave_cerrado, paquete)
+                _guardar_presupuestos_guardados_disco()
                 _limpiar_cache_bd()
                 st.session_state.modulo_activo = "Cerrar presupuestos"
                 st.session_state.pendiente_modulo = "Cerrar presupuestos"
@@ -2454,12 +2518,14 @@ elif modulo == "Presupuestos":
             if d_col2.button("🗑️", help="Eliminar presupuesto seleccionado", use_container_width=True, key="btn_trash_pres_guard"):
                 filas_eliminadas = list(st.session_state.presupuestos_guardados_bd.get(pres_a_borrar) or [])
                 st.session_state.presupuestos_guardados_bd.pop(pres_a_borrar, None)
+                _guardar_presupuestos_guardados_disco()
                 st.session_state.pop(f"_guard_nonce_{pres_a_borrar}", None)
                 partes_d = pres_a_borrar.split("|")
                 anio_d = partes_d[0].strip() if len(partes_d) > 0 else ""
                 op_d = partes_d[1].strip().upper() if len(partes_d) > 1 else ""
                 sem_d = _norm_sem(partes_d[2]) if len(partes_d) > 2 else ""
 
+                _eliminar_cerrado_disco(f"{anio_d}|{op_d} {sem_d}")
                 fn_del_c = getattr(db, "eliminar_cerrado_bd", None)
                 if callable(fn_del_c) and anio_d and op_d:
                     try:
@@ -2591,6 +2657,7 @@ elif modulo == "Presupuestos":
                 filas_base = _normalizar_y_calcular_guardado(df_edit_g.to_dict("records"))
                 filas_upd, res_p = _aplicar_pegado_precios_a_filas(txt_pegado_precios, filas_base, rubros_opts)
                 st.session_state.presupuestos_guardados_bd[sel_g] = filas_upd
+                _guardar_presupuestos_guardados_disco()
                 st.session_state[f"_guard_nonce_{sel_g}"] = nonce_g + 1
                 msg = f"Actualizados {res_p['matches']}/{res_p['total']} insumo(s) en {sel_g}."
                 if res_p["sin_cruce"]:
@@ -2603,34 +2670,42 @@ elif modulo == "Presupuestos":
             if g1.button("Guardar cambios en grupo", use_container_width=True, key=f"btn_save_guard_{sel_g}"):
                 nuevas_grp = _normalizar_y_calcular_guardado(df_edit_g.to_dict("records"))
                 st.session_state.presupuestos_guardados_bd[sel_g] = nuevas_grp
+                _guardar_presupuestos_guardados_disco()
+                clave_cerrado = f"{anio_def}|{op_def} {sem_def}"
+                paquete_g = {
+                    "clave": f"{op_def} {sem_def}",
+                    "anio": anio_def,
+                    "op": op_def,
+                    "sem": sem_def,
+                    "fecha_cierre": str(date.today()),
+                    "filas": nuevas_grp,
+                }
+                _guardar_cerrado_disco(clave_cerrado, paquete_g)
                 fn_save_c = getattr(db, "guardar_cerrado_bd", None)
                 if callable(fn_save_c):
-                    fn_save_c(f"{anio_def}|{op_def} {sem_def}", {
-                        "clave": f"{op_def} {sem_def}",
-                        "anio": anio_def,
-                        "op": op_def,
-                        "sem": sem_def,
-                        "fecha_cierre": str(date.today()),
-                        "filas": nuevas_grp,
-                    })
+                    fn_save_c(clave_cerrado, paquete_g)
                 _limpiar_cache_bd()
                 st.session_state[f"_guard_nonce_{sel_g}"] = nonce_g + 1
-                st.success(f"Cambios guardados en **{sel_g}**.")
+                st.success(f"Cambios guardados y respaldados permanentemente en **{sel_g}**.")
                 st.rerun()
 
             if g2.button("CERRAR PRESUPUESTO →", type="primary", use_container_width=True, key=f"btn_close_guard_{sel_g}"):
                 nuevas_grp = _normalizar_y_calcular_guardado(df_edit_g.to_dict("records"))
                 st.session_state.presupuestos_guardados_bd[sel_g] = nuevas_grp
+                _guardar_presupuestos_guardados_disco()
+                clave_cerrado = f"{anio_def}|{op_def} {sem_def}"
+                paquete_g = {
+                    "clave": f"{op_def} {sem_def}",
+                    "anio": anio_def,
+                    "op": op_def,
+                    "sem": sem_def,
+                    "fecha_cierre": str(date.today()),
+                    "filas": nuevas_grp,
+                }
+                _guardar_cerrado_disco(clave_cerrado, paquete_g)
                 fn_save_c = getattr(db, "guardar_cerrado_bd", None)
                 if callable(fn_save_c):
-                    fn_save_c(f"{anio_def}|{op_def} {sem_def}", {
-                        "clave": f"{op_def} {sem_def}",
-                        "anio": anio_def,
-                        "op": op_def,
-                        "sem": sem_def,
-                        "fecha_cierre": str(date.today()),
-                        "filas": nuevas_grp,
-                    })
+                    fn_save_c(clave_cerrado, paquete_g)
                 _limpiar_cache_bd()
                 st.session_state.modulo_activo = "Cerrar presupuestos"
                 st.session_state.pendiente_modulo = "Cerrar presupuestos"
@@ -2869,7 +2944,7 @@ elif modulo == "Cerrar presupuestos":
                     op_k = op_k or partes_k[1].strip().upper()
             parsed_cerrados.append((k, anio_k, op_k, sem_k))
 
-        fc1, fc2, fc3, fc4 = st.columns([1.0, 1.4, 1.0, 2.2])
+        fc1, fc2, fc3, fc4, fc5 = st.columns([0.9, 1.3, 0.9, 2.3, 0.45], vertical_alignment="bottom")
         anios_c = ["Todos"] + sorted({x[1] for x in parsed_cerrados if x[1]})
         sel_anio_c = fc1.selectbox("Año", anios_c, key="flt_cerr_anio")
 
@@ -2888,6 +2963,47 @@ elif modulo == "Cerrar presupuestos":
             [x[0] for x in base_sem_c if sel_sem_c == "Todas" or x[3] == sel_sem_c]
         ) or sorted(cerrados.keys())
         sel_c = fc4.selectbox("Semana cerrada", filtrados_c, key="sel_cerrado_erp")
+
+        with fc5:
+            st.markdown(
+                "<style>div[data-testid='stPopover'] > button{padding:4px 6px !important;min-height:38px !important;}</style>",
+                unsafe_allow_html=True,
+            )
+            with st.popover("🗑️", help="Eliminar semana cerrada"):
+                sem_borrar = st.selectbox("Semana", sorted(cerrados.keys()), key="sel_borrar_cerrado_pop")
+                if st.button("Eliminar", type="primary", use_container_width=True, key="btn_conf_borrar_cerrado"):
+                    paq_b = cerrados.get(sem_borrar) or {}
+                    filas_b = list(paq_b.get("filas") or [])
+                    partes_b = str(sem_borrar).split("|")
+                    anio_b = _limpiar_txt_ui(paq_b.get("anio") or (partes_b[0] if partes_b else ""), "")
+                    op_b = _limpiar_txt_ui(paq_b.get("op"), "").upper()
+                    sem_b = _norm_sem(paq_b.get("sem"))
+                    if (not op_b or sem_b == "") and len(partes_b) > 1:
+                        m_os = re.match(r"^(.+?)\s+(\d+)$", partes_b[1].strip())
+                        if m_os:
+                            op_b = op_b or m_os.group(1).strip().upper()
+                            sem_b = sem_b if sem_b != "" else _norm_sem(m_os.group(2))
+                        else:
+                            op_b = op_b or partes_b[1].strip().upper()
+
+                    _eliminar_cerrado_disco(sem_borrar)
+                    if anio_b and op_b:
+                        _eliminar_cerrado_disco(f"{anio_b}|{op_b} {sem_b}".strip())
+                    fn_del_c = getattr(db, "eliminar_cerrado_bd", None)
+                    if callable(fn_del_c):
+                        for cand in dict.fromkeys([sem_borrar, f"{anio_b}|{op_b} {sem_b}".strip()]):
+                            try:
+                                fn_del_c(cand)
+                            except Exception:
+                                pass
+
+                    st.session_state.presupuestos_guardados_bd.pop(f"{anio_b}|{op_b}|{sem_b}", None)
+                    _guardar_presupuestos_guardados_disco()
+                    _eliminar_cxp_de_grupo(anio_b, op_b, sem_b, filas_b)
+                    st.session_state.pop("sel_cerrado_erp", None)
+                    _limpiar_cache_bd()
+                    st.toast(f"Eliminada {sem_borrar}.", icon="🗑️")
+                    st.rerun()
 
         paq = cerrados[sel_c]
         filas_c = paq.get("filas") or []
