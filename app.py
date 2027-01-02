@@ -44,6 +44,7 @@ MODULOS = [
     "Cuentas por pagar",
     "Cerrar presupuestos",
     "Control de precios",
+    "Consultar Factura/Compra",
 ]
 
 RUBROS_EXONERADOS_IGV = {"verduras", "frutas"}
@@ -101,6 +102,7 @@ st.session_state.setdefault("_draft_last_sig", "")
 st.session_state.setdefault("cxp_cuentas_yape_map", {})
 st.session_state.setdefault("cxp_pagos_manuales_map", {})
 st.session_state.setdefault("cxp_credito_prov_map", {})
+st.session_state.setdefault("consulta_fc_modo", None)
 
 
 def _cargar_cxp_meta_disco() -> dict:
@@ -3129,3 +3131,137 @@ elif modulo == "Control de precios":
                     "ESTADO_VAR": None,
                 },
             )
+
+# 6. CONSULTAR FACTURA/COMPRA
+elif modulo == "Consultar Factura/Compra":
+    b1, b2, _ = st.columns([1.6, 1.6, 2.8])
+    if b1.button("Consultar Orden", type="primary" if st.session_state.consulta_fc_modo == "orden" else "secondary", use_container_width=True, key="btn_modo_cons_orden"):
+        st.session_state.consulta_fc_modo = "orden"
+    if b2.button("Consultar Factura", type="primary" if st.session_state.consulta_fc_modo == "factura" else "secondary", use_container_width=True, key="btn_modo_cons_factura"):
+        st.session_state.consulta_fc_modo = "factura"
+
+    modo_cons = st.session_state.consulta_fc_modo
+    cerrados_cons = _cached_cerrados()
+
+    def _recolectar_adjuntos_orden(cod_orden: str) -> list[dict]:
+        cod_u = _limpiar_txt_ui(cod_orden, "").upper()
+        if not cod_u:
+            return []
+        archivos = []
+        adj_map = st.session_state.get("adjuntos_por_orden") or {}
+        for it in (adj_map.get(cod_u) or []):
+            if isinstance(it, dict) and it.get("data") is not None:
+                archivos.append({
+                    "name": _limpiar_txt_ui(it.get("name"), f"{cod_u}_adjunto"),
+                    "data": it.get("data"),
+                    "type": _limpiar_txt_ui(it.get("type"), "application/octet-stream"),
+                })
+        fn_ev = getattr(db, "listar_evidencias_orden_bd", None)
+        if callable(fn_ev):
+            try:
+                ev_list = fn_ev(cod_u) or []
+                for idx_e, ev in enumerate(ev_list, start=1):
+                    if isinstance(ev, dict) and ev.get("data") is not None:
+                        archivos.append({
+                            "name": _limpiar_txt_ui(ev.get("name") or ev.get("nombre"), f"{cod_u}_evidencia_{idx_e}"),
+                            "data": ev.get("data"),
+                            "type": _limpiar_txt_ui(ev.get("type") or ev.get("mime_type"), "application/octet-stream"),
+                        })
+            except Exception:
+                pass
+        return archivos
+
+    def _render_resultado_consulta(cod_orden: str, filas_ord: list[dict], semana_lbl: str, fac_encontrada: str = ""):
+        provs_ord = sorted({_limpiar_prov(f.get("PROVEEDOR")) for f in filas_ord if _limpiar_prov(f.get("PROVEEDOR"))})
+        total_ord = sum(_parsear_monto_seguro(f.get("TOTAL"), 0.0) for f in filas_ord)
+
+        st.markdown(
+            f"<div style='background:#f8fafc;border:1px solid #d0d7de;border-left:4px solid #1B6B3A;"
+            f"border-radius:8px;padding:12px 14px;margin:10px 0;'>"
+            f"<div style='font-size:12px;font-weight:700;color:#1B6B3A;text-transform:uppercase;letter-spacing:0.4px;'>"
+            f"Orden de pedido: {cod_orden}</div>"
+            f"<div style='font-size:12.5px;color:#334155;margin-top:4px;'>"
+            f"<b>Semana cerrada:</b> {semana_lbl} &nbsp;|&nbsp; "
+            f"<b>Proveedor(es):</b> {', '.join(provs_ord) or '—'} &nbsp;|&nbsp; "
+            f"<b>Ítems:</b> {len(filas_ord)} &nbsp;|&nbsp; "
+            f"<b>Total:</b> {_fmt_soles(total_ord)}"
+            f"{f' &nbsp;|&nbsp; <b>Factura:</b> {fac_encontrada}' if fac_encontrada else ''}"
+            f"</div></div>",
+            unsafe_allow_html=True,
+        )
+
+        _render_tabla_cerrados_visual(filas_ord)
+
+        adjuntos = _recolectar_adjuntos_orden(cod_orden)
+        st.markdown("**Archivos adjuntos**")
+        if not adjuntos:
+            st.caption("No hay archivos adjuntos registrados para esta orden.")
+        else:
+            cols_adj = st.columns(min(3, len(adjuntos)))
+            for idx_a, adj in enumerate(adjuntos):
+                raw_d = adj["data"]
+                data_bytes = raw_d if isinstance(raw_d, (bytes, bytearray)) else base64.b64decode(str(raw_d))
+                cols_adj[idx_a % len(cols_adj)].download_button(
+                    f"📎 {adj['name']}",
+                    data=data_bytes,
+                    file_name=adj["name"],
+                    mime=adj["type"],
+                    use_container_width=True,
+                    key=f"dl_cons_adj_{cod_orden}_{idx_a}_{adj['name']}",
+                )
+
+    if modo_cons == "factura":
+        num_fac_q = st.text_input(
+            "Número de factura",
+            placeholder="Ej. F001-001234",
+            key="txt_cons_factura_q",
+        ).strip().upper()
+        if num_fac_q:
+            hallazgos = []
+            for clave_c, paq in (cerrados_cons or {}).items():
+                filas_c = paq.get("filas") or []
+                por_orden = {}
+                for f in filas_c:
+                    fac_f = _limpiar_txt_ui(f.get("NÚMERO DE FACTURA"), "").upper()
+                    if num_fac_q in fac_f:
+                        cod_o = _obtener_orden(f) or "SIN ORDEN"
+                        por_orden.setdefault(cod_o, []).append(f)
+                for cod_o in por_orden:
+                    filas_orden_completa = [
+                        f for f in filas_c if (_obtener_orden(f) or "SIN ORDEN") == cod_o
+                    ]
+                    sem_txt = _limpiar_txt_ui(paq.get("clave") or clave_c, str(clave_c))
+                    hallazgos.append((cod_o, filas_orden_completa, sem_txt))
+
+            if not hallazgos:
+                st.warning(f"No se encontró la factura **{num_fac_q}** en las semanas cerradas.")
+            else:
+                ordenes_halladas = ", ".join(sorted({h[0] for h in hallazgos}))
+                st.success(f"La factura **{num_fac_q}** pertenece a la orden de pedido **{ordenes_halladas}**.")
+                for cod_o, filas_o, sem_t in hallazgos:
+                    _render_resultado_consulta(cod_o, filas_o, sem_t, fac_encontrada=num_fac_q)
+
+    elif modo_cons == "orden":
+        cod_ord_q = st.text_input(
+            "Orden de pedido",
+            placeholder="Ej. ORD-2027-1",
+            key="txt_cons_orden_q",
+        ).strip().upper()
+        if cod_ord_q:
+            hallazgos_o = []
+            for clave_c, paq in (cerrados_cons or {}).items():
+                filas_c = paq.get("filas") or []
+                coincidentes = [
+                    f for f in filas_c
+                    if cod_ord_q == _obtener_orden(f) or (cod_ord_q in _obtener_orden(f) and _obtener_orden(f))
+                ]
+                if coincidentes:
+                    cod_real = _obtener_orden(coincidentes[0]) or cod_ord_q
+                    sem_txt = _limpiar_txt_ui(paq.get("clave") or clave_c, str(clave_c))
+                    hallazgos_o.append((cod_real, coincidentes, sem_txt))
+
+            if not hallazgos_o:
+                st.warning(f"No se encontró la orden de pedido **{cod_ord_q}** en las semanas cerradas.")
+            else:
+                for cod_o, filas_o, sem_t in hallazgos_o:
+                    _render_resultado_consulta(cod_o, filas_o, sem_t)
