@@ -2657,7 +2657,7 @@ elif modulo == "Presupuestos":
                     key=f"btn_dl_guard_pdf_{sel_g}",
                 )
 
-# 3. CUENTAS POR PAGAR (SOLO PRESUPUESTOS GUARDADOS + ESTÉTICA FOTO + EDICIÓN MANUAL Y ABONO RÁPIDO SIN CRUCES)
+# 3. CUENTAS POR PAGAR
 elif modulo == "Cuentas por pagar":
     @st.fragment
     def _render_modulo_cxp():
@@ -2779,7 +2779,6 @@ elif modulo == "Cuentas por pagar":
                     deuda_o = _parsear_monto_seguro(orig.get("MONTO_DEUDA"), 0.0)
                     ed_match = mapa_sync_key.get(key_o)
 
-                    # Prioriza el monto editado en la tabla actual; si no llegó sync, usa el último guardado en pagos_map
                     if ed_match is not None and ed_match.get("DIRTY"):
                         base_pag = max(0.0, _parsear_monto_seguro(ed_match.get("MONTO_PAGADO"), 0.0))
                         fp_base = _limpiar_txt_ui(ed_match.get("FECHA_PAGO"), orig.get("FECHA_PAGO", ""))
@@ -2918,13 +2917,155 @@ elif modulo == "Cerrar presupuestos":
 # 5. CONTROL DE PRECIOS
 elif modulo == "Control de precios":
     cerrados = _cached_cerrados()
-    registros = [
-        {"SEM": _norm_sem(f.get("SEM") or paq.get("sem") or "") or "0", "OP": str(f.get("OP") or paq.get("op") or "").strip().upper(), "INSUMO": _obtener_insumo(f), "PRECIO": float(f.get("PRECIO") or 0.0)}
-        for paq in cerrados.values()
-        for f in (paq.get("filas") or [])
-        if float(f.get("PRECIO") or 0.0) > 0 and _obtener_insumo(f)
-    ]
+
+    registros = []
+    for clave_c, paq in (cerrados or {}).items():
+        partes_k = str(clave_c).split("|")
+        anio_def = _limpiar_txt_ui(paq.get("anio") or (partes_k[0] if partes_k else ""), str(date.today().year))
+        op_def = _limpiar_txt_ui(paq.get("op"), "").upper()
+        sem_def = _norm_sem(paq.get("sem")) or "0"
+        for f in (paq.get("filas") or []):
+            ins = _obtener_insumo(f)
+            prec = _parsear_monto_seguro(f.get("PRECIO"), 0.0)
+            if not ins or prec <= 0:
+                continue
+            um = _obtener_um(f).lower()
+            op = _limpiar_txt_ui(f.get("OP") or op_def, "ACP").upper()
+            sem_num_txt = _norm_sem(f.get("SEM") or sem_def) or "0"
+            sem_num = int(sem_num_txt) if sem_num_txt.isdigit() else 9999
+            prov = _limpiar_prov(f.get("PROVEEDOR")) or "SIN PROVEEDOR"
+            rub = _limpiar_txt_ui(f.get("RUBRO"), "Insumos menores")
+            registros.append({
+                "AÑO": anio_def,
+                "OP": op,
+                "SEM": sem_num_txt,
+                "SEM_NUM": sem_num,
+                "SEMANA_LBL": f"{anio_def}-S{sem_num_txt.zfill(2)}",
+                "INSUMO": ins,
+                "UNIDAD": um,
+                "RUBRO": rub,
+                "PROVEEDOR": prov,
+                "PRECIO": round(prec, 2),
+            })
+
     if not registros:
-        st.info("Cierra al menos una semana con precios para comparar.")
+        st.info("Cierra al menos una semana con precios en **Cerrar presupuestos** para comparar.")
     else:
-        st.dataframe(pd.DataFrame(registros), use_container_width=True, hide_index=True)
+        df_src = pd.DataFrame(registros)
+
+        f1, f2, f3 = st.columns([1.2, 1.5, 2.3])
+        anios_opts = ["Todos"] + sorted(df_src["AÑO"].unique().tolist())
+        sel_anio_cp = f1.selectbox("Año", anios_opts, key="cp_anio_flt")
+        df_f = df_src if sel_anio_cp == "Todos" else df_src[df_src["AÑO"] == sel_anio_cp]
+
+        ops_opts = ["Todas"] + sorted(df_f["OP"].unique().tolist())
+        sel_op_cp = f2.selectbox("Operación", ops_opts, key="cp_op_flt")
+        if sel_op_cp != "Todas":
+            df_f = df_f[df_f["OP"] == sel_op_cp]
+
+        busq_cp = f3.text_input("Buscar insumo", placeholder="Ej. PAPA, ARROZ, POLLO...", key="cp_busq_flt").strip().upper()
+        if busq_cp:
+            df_f = df_f[df_f["INSUMO"].str.contains(re.escape(busq_cp), na=False)]
+
+        if df_f.empty:
+            st.warning("No hay insumos con esos filtros.")
+        else:
+            df_ord = df_f.sort_values(["INSUMO", "UNIDAD", "AÑO", "SEM_NUM", "PROVEEDOR"])
+            resumen = []
+            for (ins, um), grp in df_ord.groupby(["INSUMO", "UNIDAD"], sort=True):
+                serie_sem = grp.groupby(["AÑO", "SEM_NUM", "SEMANA_LBL"], as_index=False)["PRECIO"].mean().sort_values(["AÑO", "SEM_NUM"])
+                precios_sem = serie_sem["PRECIO"].tolist()
+                p_act = round(float(precios_sem[-1]), 2)
+                p_ant = round(float(precios_sem[-2]), 2) if len(precios_sem) >= 2 else p_act
+                var_pct = round(((p_act - p_ant) / p_ant) * 100.0, 2) if (len(precios_sem) >= 2 and p_ant > 0) else 0.0
+                var_soles = round(p_act - p_ant, 2) if len(precios_sem) >= 2 else 0.0
+
+                p_min_prov = float(grp["PRECIO"].min())
+                p_max_prov = float(grp["PRECIO"].max())
+                spread_pct = round(((p_max_prov - p_min_prov) / p_min_prov) * 100.0, 2) if p_min_prov > 0 else 0.0
+
+                provs_txt = ", ".join(sorted(grp["PROVEEDOR"].unique().tolist()))
+                sems_txt = ", ".join(serie_sem["SEMANA_LBL"].tolist())
+                resumen.append({
+                    "INSUMO": ins,
+                    "UNIDAD": um,
+                    "RUBRO": grp["RUBRO"].iloc[-1],
+                    "PROVEEDORES": provs_txt,
+                    "SEMANAS": sems_txt,
+                    "N_SEM": len(serie_sem),
+                    "P_ANTERIOR": p_ant,
+                    "P_ACTUAL": p_act,
+                    "VAR_S": var_soles,
+                    "VAR_PCT": var_pct,
+                    "SPREAD_PROV_PCT": spread_pct,
+                })
+
+            df_res = pd.DataFrame(resumen).sort_values(["VAR_PCT", "INSUMO"], ascending=[False, True]).reset_index(drop=True)
+
+            con_hist = df_res[df_res["N_SEM"] >= 2]
+            var_prom = float(con_hist["VAR_PCT"].mean()) if not con_hist.empty else 0.0
+            alertas_alza = int((con_hist["VAR_PCT"] >= 10.0).sum()) if not con_hist.empty else 0
+            spread_prom = float(df_res["SPREAD_PROV_PCT"].mean()) if not df_res.empty else 0.0
+
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric("Insumos (misma UM)", len(df_res))
+            k2.metric("Variación prom. sem.", f"{var_prom:+.2f}%")
+            k3.metric("Alzas ≥ 10%", alertas_alza)
+            k4.metric("Brecha prov. prom.", f"{spread_prom:.1f}%")
+
+            tbl_key = f"cp_tbl_sel_{sel_anio_cp}_{sel_op_cp}_{busq_cp}"
+            sel_state = st.session_state.get(tbl_key)
+            sel_rows = []
+            if isinstance(sel_state, dict):
+                sel_rows = (sel_state.get("selection") or {}).get("rows") or []
+            elif hasattr(sel_state, "selection"):
+                sel_rows = getattr(sel_state.selection, "rows", []) or []
+
+            insumo_sel = None
+            unidad_sel = None
+            if sel_rows and 0 <= sel_rows[0] < len(df_res):
+                insumo_sel = df_res.loc[sel_rows[0], "INSUMO"]
+                unidad_sel = df_res.loc[sel_rows[0], "UNIDAD"]
+
+            gh1, gh2 = st.columns([5.2, 1.2], vertical_alignment="center")
+            if insumo_sel:
+                gh1.markdown(f"**Comparativa por semana y proveedor — {insumo_sel} ({unidad_sel})**")
+                if gh2.button("Limpiar gráfico", key="btn_limpiar_grafico_cp", use_container_width=True):
+                    st.session_state.pop(tbl_key, None)
+                    st.rerun()
+            else:
+                gh1.markdown("**Variación % vs. semana anterior (mismo insumo y unidad)**")
+                gh2.caption("Clic en tabla para detalle")
+
+            if insumo_sel:
+                df_det = df_f[(df_f["INSUMO"] == insumo_sel) & (df_f["UNIDAD"] == unidad_sel)].copy()
+                piv_prov = df_det.pivot_table(
+                    index="SEMANA_LBL",
+                    columns="PROVEEDOR",
+                    values="PRECIO",
+                    aggfunc="mean",
+                ).sort_index()
+                st.line_chart(piv_prov, use_container_width=True, height=300)
+            else:
+                df_chart = df_res[["INSUMO", "VAR_PCT"]].copy()
+                df_chart["ETIQUETA"] = df_res["INSUMO"] + " (" + df_res["UNIDAD"] + ")"
+                df_chart = df_chart.set_index("ETIQUETA")[["VAR_PCT"]].head(25)
+                st.bar_chart(df_chart, use_container_width=True, height=300)
+
+            st.dataframe(
+                df_res,
+                use_container_width=True,
+                hide_index=True,
+                height=340,
+                on_select="rerun",
+                selection_mode="single-row",
+                key=tbl_key,
+                column_config={
+                    "P_ANTERIOR": st.column_config.NumberColumn("P. Anterior", format="S/ %.2f"),
+                    "P_ACTUAL": st.column_config.NumberColumn("P. Actual", format="S/ %.2f"),
+                    "VAR_S": st.column_config.NumberColumn("Var (S/)", format="%+.2f"),
+                    "VAR_PCT": st.column_config.NumberColumn("Var (%)", format="%+.2f%%"),
+                    "SPREAD_PROV_PCT": st.column_config.NumberColumn("Brecha prov. (%)", format="%.1f%%"),
+                    "N_SEM": None,
+                },
+            )
