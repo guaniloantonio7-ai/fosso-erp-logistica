@@ -39,6 +39,7 @@ _SESSION_PATH = os.path.join(_BASE_DIR, ".fosso_session.json")
 _CXP_CUENTAS_PATH = os.path.join(_BASE_DIR, ".fosso_cxp_cuentas.json")
 _PRES_GUARDADOS_PATH = os.path.join(_BASE_DIR, ".fosso_presupuestos_guardados.json")
 _CERRADOS_PATH = os.path.join(_BASE_DIR, ".fosso_cerrados.json")
+_ELIMINADOS_PATH = os.path.join(_BASE_DIR, ".fosso_eliminados.json")
 _SESSION_TTL_SEG = 60 * 60 * 24 * 7  # 7 días
 
 MODULOS = [
@@ -129,6 +130,32 @@ def _guardar_json_atomico(path: str, data) -> None:
         pass
 
 
+def _cargar_eliminados_disco() -> set[str]:
+    data = _cargar_json_seguro(_ELIMINADOS_PATH, [])
+    return {str(x).strip() for x in data if str(x).strip()} if isinstance(data, list) else set()
+
+
+def _guardar_eliminados_disco(claves: set[str]) -> None:
+    _guardar_json_atomico(_ELIMINADOS_PATH, sorted({str(c).strip() for c in claves if str(c).strip()}))
+
+
+def _desmarcar_eliminado_al_guardar(clave_cerrado: str, anio: str = "", op: str = "", sem: str = "") -> None:
+    elim = _cargar_eliminados_disco()
+    if not elim:
+        return
+    candidatos = {str(clave_cerrado).strip()}
+    if anio and op:
+        sem_n = _norm_sem(sem)
+        candidatos.update({
+            f"{anio}|{op} {sem_n}".strip(),
+            f"{anio}|{op}|{sem_n}".strip(),
+            f"{op} {sem_n}".strip(),
+        })
+    nueva = elim - candidatos
+    if nueva != elim:
+        _guardar_eliminados_disco(nueva)
+
+
 def _cargar_presupuestos_guardados_disco() -> dict[str, list[dict]]:
     data = _cargar_json_seguro(_PRES_GUARDADOS_PATH, {})
     return {
@@ -170,6 +197,57 @@ def _eliminar_cerrado_disco(clave: str) -> None:
         _guardar_json_atomico(_CERRADOS_PATH, actual)
 
 
+def _marcar_eliminado_permanente(claves: list[str], anio: str = "", op: str = "", sem: str = "") -> None:
+    candidatos = [str(c).strip() for c in claves if str(c).strip()]
+    if anio and op:
+        sem_n = _norm_sem(sem)
+        candidatos.extend([
+            f"{anio}|{op} {sem_n}".strip(),
+            f"{anio}|{op}|{sem_n}".strip(),
+            f"{op} {sem_n}".strip(),
+        ])
+    candidatos = list(dict.fromkeys(candidatos))
+
+    elim = _cargar_eliminados_disco()
+    elim.update(candidatos)
+    _guardar_eliminados_disco(elim)
+
+    for c in candidatos:
+        _eliminar_cerrado_disco(c)
+
+    pres = st.session_state.get("presupuestos_guardados_bd") or {}
+    if anio and op:
+        sem_n = _norm_sem(sem)
+        for k_p in list(pres.keys()):
+            if k_p == f"{anio}|{op}|{sem_n}" or k_p == f"{anio}|{op} {sem_n}":
+                pres.pop(k_p, None)
+        _guardar_presupuestos_guardados_disco()
+
+    for fn_name in (
+        "eliminar_cerrado_bd",
+        "borrar_cerrado_bd",
+        "eliminar_presupuesto_cerrado_bd",
+        "delete_cerrado_bd",
+    ):
+        fn_del = getattr(db, fn_name, None)
+        if callable(fn_del):
+            for c in candidatos:
+                try:
+                    fn_del(c)
+                except Exception:
+                    pass
+
+    sb = getattr(db, "supabase", None) or getattr(db, "sb", None)
+    if sb is not None:
+        for tabla in ("cerrados", "presupuestos_cerrados", "cierres_presupuesto"):
+            for col in ("clave", "id", "codigo"):
+                for c in candidatos:
+                    try:
+                        sb.table(tabla).delete().eq(col, c).execute()
+                    except Exception:
+                        pass
+
+
 def _cargar_cxp_meta_disco() -> dict:
     data = _cargar_json_seguro(_CXP_CUENTAS_PATH, {})
     if isinstance(data, dict):
@@ -199,7 +277,6 @@ if not st.session_state.get("cxp_cuentas_yape_map") and not st.session_state.get
     st.session_state["cxp_credito_prov_map"] = _cxp_meta_boot["credito_prov"]
 
 
-# Hidratación persistente de presupuestos guardados desde disco (no se pierde nunca)
 _pres_disk_boot = _cargar_presupuestos_guardados_disco()
 if _pres_disk_boot:
     for _k_d, _v_d in _pres_disk_boot.items():
@@ -219,7 +296,6 @@ def _limpiar_txt_ui(val, default: str = "") -> str:
 
 
 def _parsear_monto_seguro(val, default: float = 0.0) -> float:
-    """Convierte montos con coma/punto/miles de forma segura sin concatenar strings."""
     if val is None or val == "":
         return float(default)
     if isinstance(val, (int, float)):
@@ -344,6 +420,7 @@ def _persistir_sesion_query_params(usr: dict | None):
 
 @st.cache_data(ttl=300, show_spinner=False)
 def _cached_cerrados() -> dict[str, dict]:
+    eliminados = _cargar_eliminados_disco()
     merged: dict[str, dict] = {}
     fn = getattr(db, "cargar_cerrados_bd", None)
     if callable(fn):
@@ -353,9 +430,8 @@ def _cached_cerrados() -> dict[str, dict]:
                 merged.update(bd_data)
         except Exception:
             pass
-    # Disco prevalece como respaldo permanente contra cierres bruscos
     merged.update(_cargar_cerrados_disco())
-    return merged
+    return {k: v for k, v in merged.items() if str(k).strip() not in eliminados}
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -1355,7 +1431,6 @@ def _eliminar_cxp_de_grupo(anio_d: str, op_d: str, sem_d: str, filas_borradas: l
 
 
 def _construir_cxp_consolidado() -> list[dict]:
-    """Solo se guía de presupuestos guardados (nunca de ACTIVO sin guardar)."""
     cuentas_yape_map = st.session_state.get("cxp_cuentas_yape_map") or {}
     pagos_man_map = st.session_state.get("cxp_pagos_manuales_map") or {}
     credito_prov_map = st.session_state.get("cxp_credito_prov_map") or {}
@@ -2429,6 +2504,13 @@ elif modulo == "Presupuestos":
                     grupos_s.setdefault(f"{f['AÑO']}|{f['OP']}|{f['SEM']}", []).append(f)
                 for k_s, grp_s in grupos_s.items():
                     st.session_state.presupuestos_guardados_bd[k_s] = grp_s
+                    ps = k_s.split("|")
+                    _desmarcar_eliminado_al_guardar(
+                        f"{ps[0]}|{ps[1]} {ps[2]}",
+                        anio=ps[0] if len(ps) > 0 else "",
+                        op=ps[1] if len(ps) > 1 else "",
+                        sem=ps[2] if len(ps) > 2 else "",
+                    )
                 _guardar_presupuestos_guardados_disco()
                 st.success("Presupuesto guardado y respaldado permanentemente.")
             if ac2.button("CERRAR PRESUPUESTO →", type="primary", use_container_width=True):
@@ -2442,6 +2524,7 @@ elif modulo == "Presupuestos":
                 for (anio_c, op_c, sem_c), grp in grupos_c.items():
                     st.session_state.presupuestos_guardados_bd[f"{anio_c}|{op_c}|{sem_c}"] = grp
                     clave_cerrado = f"{anio_c}|{op_c} {sem_c}"
+                    _desmarcar_eliminado_al_guardar(clave_cerrado, anio=anio_c, op=op_c, sem=sem_c)
                     paquete = {"clave": f"{op_c} {sem_c}", "anio": anio_c, "op": op_c, "sem": sem_c, "fecha_cierre": str(date.today()), "filas": grp}
                     _guardar_cerrado_disco(clave_cerrado, paquete)
                     if callable(fn_save_c):
@@ -2525,20 +2608,13 @@ elif modulo == "Presupuestos":
                 op_d = partes_d[1].strip().upper() if len(partes_d) > 1 else ""
                 sem_d = _norm_sem(partes_d[2]) if len(partes_d) > 2 else ""
 
-                _eliminar_cerrado_disco(f"{anio_d}|{op_d} {sem_d}")
-                fn_del_c = getattr(db, "eliminar_cerrado_bd", None)
-                if callable(fn_del_c) and anio_d and op_d:
-                    try:
-                        fn_del_c(f"{anio_d}|{op_d} {sem_d}")
-                    except Exception:
-                        pass
-
+                _marcar_eliminado_permanente([f"{anio_d}|{op_d} {sem_d}", pres_a_borrar], anio=anio_d, op=op_d, sem=sem_d)
                 _eliminar_cxp_de_grupo(anio_d, op_d, sem_d, filas_eliminadas)
 
                 if st.session_state.get("sel_grupo_guardado_erp") == pres_a_borrar:
                     st.session_state.pop("sel_grupo_guardado_erp", None)
                 _limpiar_cache_bd()
-                st.toast(f"Eliminado {pres_a_borrar} y sincronizado con Cuentas por pagar.", icon="🗑️")
+                st.toast(f"Eliminado {pres_a_borrar} de forma permanente.", icon="🗑️")
                 st.rerun()
 
             filas_grp = [dict(r) for r in (st.session_state.presupuestos_guardados_bd.get(sel_g) or [])]
@@ -2672,6 +2748,7 @@ elif modulo == "Presupuestos":
                 st.session_state.presupuestos_guardados_bd[sel_g] = nuevas_grp
                 _guardar_presupuestos_guardados_disco()
                 clave_cerrado = f"{anio_def}|{op_def} {sem_def}"
+                _desmarcar_eliminado_al_guardar(clave_cerrado, anio=anio_def, op=op_def, sem=sem_def)
                 paquete_g = {
                     "clave": f"{op_def} {sem_def}",
                     "anio": anio_def,
@@ -2694,6 +2771,7 @@ elif modulo == "Presupuestos":
                 st.session_state.presupuestos_guardados_bd[sel_g] = nuevas_grp
                 _guardar_presupuestos_guardados_disco()
                 clave_cerrado = f"{anio_def}|{op_def} {sem_def}"
+                _desmarcar_eliminado_al_guardar(clave_cerrado, anio=anio_def, op=op_def, sem=sem_def)
                 paquete_g = {
                     "clave": f"{op_def} {sem_def}",
                     "anio": anio_def,
@@ -2986,23 +3064,11 @@ elif modulo == "Cerrar presupuestos":
                         else:
                             op_b = op_b or partes_b[1].strip().upper()
 
-                    _eliminar_cerrado_disco(sem_borrar)
-                    if anio_b and op_b:
-                        _eliminar_cerrado_disco(f"{anio_b}|{op_b} {sem_b}".strip())
-                    fn_del_c = getattr(db, "eliminar_cerrado_bd", None)
-                    if callable(fn_del_c):
-                        for cand in dict.fromkeys([sem_borrar, f"{anio_b}|{op_b} {sem_b}".strip()]):
-                            try:
-                                fn_del_c(cand)
-                            except Exception:
-                                pass
-
-                    st.session_state.presupuestos_guardados_bd.pop(f"{anio_b}|{op_b}|{sem_b}", None)
-                    _guardar_presupuestos_guardados_disco()
+                    _marcar_eliminado_permanente([sem_borrar, sel_c], anio=anio_b, op=op_b, sem=sem_b)
                     _eliminar_cxp_de_grupo(anio_b, op_b, sem_b, filas_b)
                     st.session_state.pop("sel_cerrado_erp", None)
                     _limpiar_cache_bd()
-                    st.toast(f"Eliminada {sem_borrar}.", icon="🗑️")
+                    st.toast(f"Eliminada {sem_borrar} de forma permanente.", icon="🗑️")
                     st.rerun()
 
         paq = cerrados[sel_c]
