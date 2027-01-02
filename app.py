@@ -3250,11 +3250,24 @@ elif modulo == "Control de precios":
 
 # 6. CONSULTAR FACTURA/COMPRA
 elif modulo == "Consultar Factura/Compra":
+    modo_actual = st.session_state.get("consulta_fc_modo")
     b1, b2, _ = st.columns([1.6, 1.6, 2.8])
-    if b1.button("Consultar Orden", type="primary" if st.session_state.consulta_fc_modo == "orden" else "secondary", use_container_width=True, key="btn_modo_cons_orden"):
+    if b1.button(
+        "Consultar Orden",
+        type="primary" if modo_actual == "orden" else "secondary",
+        use_container_width=True,
+        key="btn_modo_cons_orden",
+    ):
         st.session_state.consulta_fc_modo = "orden"
-    if b2.button("Consultar Factura", type="primary" if st.session_state.consulta_fc_modo == "factura" else "secondary", use_container_width=True, key="btn_modo_cons_factura"):
+        st.rerun()
+    if b2.button(
+        "Consultar Factura",
+        type="primary" if modo_actual == "factura" else "secondary",
+        use_container_width=True,
+        key="btn_modo_cons_factura",
+    ):
         st.session_state.consulta_fc_modo = "factura"
+        st.rerun()
 
     modo_cons = st.session_state.consulta_fc_modo
     cerrados_cons = _cached_cerrados()
