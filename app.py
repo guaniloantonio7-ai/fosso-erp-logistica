@@ -1775,6 +1775,128 @@ def _render_tabla_cxp_visual(filas: list[dict], metodos_opts: list[str], nonce: 
     components.html(html, height=alto_px, scrolling=False)
 
 
+def _render_tabla_cerrados_visual(filas: list[dict]):
+    alto_px = min(560, max(210, 56 + len(filas) * 34))
+
+    def _esc(val) -> str:
+        txt = _limpiar_txt_ui(val, "")
+        return (
+            txt.replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace('"', "&quot;")
+        )
+
+    def _fmt_num(val) -> str:
+        n = _parsear_monto_seguro(val, 0.0)
+        return f"{n:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+    rows_html = []
+    for idx, f in enumerate(filas, start=1):
+        rub = _limpiar_txt_ui(f.get("RUBRO"), "Insumos menores")
+        cant = _parsear_monto_seguro(f.get("CANTIDAD"), 0.0)
+        prec = _parsear_monto_seguro(f.get("PRECIO"), 0.0)
+        desc = _parsear_monto_seguro(f.get("DESCUENTO"), 0.0)
+        tot = _parsear_monto_seguro(f.get("TOTAL"), round(max(0.0, (cant * prec) - desc), 2))
+        sin_igv = _parsear_monto_seguro(f.get("COSTO SIN IGV"), _calc_sin_igv(tot, rub))
+        canc = _parse_cancelado(
+            f.get("ESTADO PAGO") or ("Cancelado" if f.get("CANCELADO") else "Pendiente"),
+            fallback=bool(f.get("CANCELADO", False)),
+        )
+        est_badge = (
+            "<span style='color:#14532d;background:#dcfce7;border:1px solid #86efac;"
+            "padding:2px 8px;border-radius:10px;font-weight:600;font-size:11px;'>Cancelado</span>"
+            if canc
+            else "<span style='color:#991b1b;background:#fee2e2;border:1px solid #fca5a5;"
+            "padding:2px 8px;border-radius:10px;font-weight:600;font-size:11px;'>Pendiente</span>"
+        )
+        rows_html.append(
+            f"<tr>"
+            f"<td class='num-col'>{idx}</td>"
+            f"<td>{_esc(_obtener_orden(f))}</td>"
+            f"<td class='ctr'>{_esc(f.get('AÑO'))}</td>"
+            f"<td class='ctr'>{_esc(f.get('OP'))}</td>"
+            f"<td class='ctr'>{_esc(_norm_sem(f.get('SEM')) or f.get('SEM'))}</td>"
+            f"<td class='ctr'>{_esc(f.get('FECHA_PEDIDO'))}</td>"
+            f"<td>{_esc(_limpiar_prov(f.get('PROVEEDOR')))}</td>"
+            f"<td>{_esc(rub)}</td>"
+            f"<td>{_esc(_obtener_insumo(f))}</td>"
+            f"<td class='ctr'>{_esc(_obtener_um(f))}</td>"
+            f"<td class='num'>{_fmt_num(cant)}</td>"
+            f"<td class='num'>{_fmt_num(prec)}</td>"
+            f"<td class='num'>{_fmt_num(desc)}</td>"
+            f"<td class='tot-cell'>{_fmt_num(tot)}</td>"
+            f"<td class='num'>{_fmt_num(sin_igv)}</td>"
+            f"<td>{_esc(f.get('NÚMERO DE FACTURA'))}</td>"
+            f"<td class='ctr'>{est_badge}</td>"
+            f"<td>{_esc(f.get('MÉTODO PAGO'))}</td>"
+            f"<td>{_esc(f.get('OBSERVACIONES'))}</td>"
+            f"</tr>"
+        )
+
+    html = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+    <meta charset="utf-8" />
+    <style>
+      body {{ margin: 0; font-family: "Segoe UI", Arial, sans-serif; background: #fff; }}
+      .wrap {{ width: 100%; overflow-x: auto; border: 1px solid #d0d7de; border-radius: 4px; }}
+      table {{ width: 100%; border-collapse: collapse; font-size: 12px; }}
+      thead th {{
+        background: #1B6B3A; color: #fff; font-weight: 600; padding: 7px 6px;
+        border: 1px solid #14532d; text-align: center; white-space: nowrap; position: sticky; top: 0; z-index: 2;
+      }}
+      tbody td {{
+        border: 1px solid #d8dee4; padding: 5px 6px; background: #fff; white-space: nowrap; color: #0f172a;
+      }}
+      tbody tr:nth-child(even) td {{ background: #f8fafc; }}
+      .num-col {{ text-align: center; color: #475569; font-weight: 600; background: #f1f5f9 !important; width: 32px; }}
+      .ctr {{ text-align: center; }}
+      .num {{ text-align: right; }}
+      .tot-cell {{
+        background: #e8f8ee !important; border-color: #86efac !important;
+        font-weight: 700; color: #14532d; text-align: right;
+      }}
+    </style>
+    </head>
+    <body>
+      <div class="wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>ORDEN</th>
+              <th>AÑO</th>
+              <th>OP</th>
+              <th>SEM</th>
+              <th>FECHA PEDIDO</th>
+              <th>PROVEEDOR</th>
+              <th>RUBRO</th>
+              <th>INSUMO</th>
+              <th>UM</th>
+              <th>CANTIDAD</th>
+              <th>PRECIO</th>
+              <th>DESCUENTO</th>
+              <th>TOTAL</th>
+              <th>COSTO SIN IGV</th>
+              <th>N° FACTURA</th>
+              <th>ESTADO PAGO</th>
+              <th>MÉTODO PAGO</th>
+              <th>OBSERVACIONES</th>
+            </tr>
+          </thead>
+          <tbody>
+            {''.join(rows_html)}
+          </tbody>
+        </table>
+      </div>
+    </body>
+    </html>
+    """
+    components.html(html, height=alto_px, scrolling=False)
+
+
 _restaurar_sesion_query_params()
 
 if not st.session_state.presupuestos_guardados_bd.get("ACTIVO"):
@@ -2731,15 +2853,67 @@ elif modulo == "Cerrar presupuestos":
     if not cerrados:
         st.info("No hay presupuestos cerrados aún.")
     else:
-        sel_c = st.selectbox("Semana cerrada", sorted(cerrados.keys()))
+        parsed_cerrados = []
+        for k, paq in cerrados.items():
+            partes_k = str(k).split("|")
+            anio_k = _limpiar_txt_ui(paq.get("anio") or (partes_k[0] if len(partes_k) > 0 else ""), "")
+            op_k = _limpiar_txt_ui(paq.get("op"), "").upper()
+            sem_k = _norm_sem(paq.get("sem"))
+            if (not op_k or sem_k == "") and len(partes_k) > 1:
+                m_os = re.match(r"^(.+?)\s+(\d+)$", partes_k[1].strip())
+                if m_os:
+                    op_k = op_k or m_os.group(1).strip().upper()
+                    sem_k = sem_k if sem_k != "" else _norm_sem(m_os.group(2))
+                else:
+                    op_k = op_k or partes_k[1].strip().upper()
+            parsed_cerrados.append((k, anio_k, op_k, sem_k))
+
+        fc1, fc2, fc3, fc4 = st.columns([1.0, 1.4, 1.0, 2.2])
+        anios_c = ["Todos"] + sorted({x[1] for x in parsed_cerrados if x[1]})
+        sel_anio_c = fc1.selectbox("Año", anios_c, key="flt_cerr_anio")
+
+        base_op_c = [x for x in parsed_cerrados if sel_anio_c == "Todos" or x[1] == sel_anio_c]
+        ops_c = ["Todas"] + sorted({x[2] for x in base_op_c if x[2]})
+        sel_op_c = fc2.selectbox("Operación (OP)", ops_c, key="flt_cerr_op")
+
+        base_sem_c = [x for x in base_op_c if sel_op_c == "Todas" or x[2] == sel_op_c]
+        sems_c = ["Todas"] + sorted(
+            {x[3] for x in base_sem_c if x[3] != ""},
+            key=lambda s: (int(s) if s.isdigit() else 9999, s),
+        )
+        sel_sem_c = fc3.selectbox("Semana (SEM)", sems_c, key="flt_cerr_sem")
+
+        filtrados_c = sorted(
+            [x[0] for x in base_sem_c if sel_sem_c == "Todas" or x[3] == sel_sem_c]
+        ) or sorted(cerrados.keys())
+        sel_c = fc4.selectbox("Semana cerrada", filtrados_c, key="sel_cerrado_erp")
+
         paq = cerrados[sel_c]
         filas_c = paq.get("filas") or []
-        st.dataframe(pd.DataFrame(filas_c), use_container_width=True, hide_index=True)
+        anio_rep = str(paq.get("anio") or "2027")
+        sem_rep = _norm_sem(paq.get("sem") or "0") or "0"
+        op_rep = str(paq.get("op") or "ACP").strip().upper()
+
+        _render_tabla_cerrados_visual(filas_c)
+
+        nombre_archivo = re.sub(r"[^A-Za-z0-9_-]+", "_", f"Reporte_{anio_rep}_{op_rep}_Sem{sem_rep}")
         c1, c2 = st.columns(2)
-        c1.download_button("📥 Descargar Excel (.xlsx)", data=_generar_excel_reporte_presupuesto(filas_c, str(paq.get("anio") or "2027"), str(paq.get("sem") or "0"), str(paq.get("op") or "ACP")), file_name=f"Reporte_{sel_c}.xlsx", use_container_width=True)
-        pdf_b = _generar_pdf_reporte_presupuesto(filas_c, str(paq.get("anio") or "2027"), str(paq.get("sem") or "0"), str(paq.get("op") or "ACP"))
+        c1.download_button(
+            "📥 Descargar Excel (.xlsx)",
+            data=_generar_excel_reporte_presupuesto(filas_c, anio_rep, sem_rep, op_rep),
+            file_name=f"{nombre_archivo}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+        )
+        pdf_b = _generar_pdf_reporte_presupuesto(filas_c, anio_rep, sem_rep, op_rep)
         if pdf_b:
-            c2.download_button("📄 Descargar PDF (.pdf)", data=pdf_b, file_name=f"Reporte_{sel_c}.pdf", use_container_width=True)
+            c2.download_button(
+                "📄 Descargar PDF (.pdf)",
+                data=pdf_b,
+                file_name=f"{nombre_archivo}.pdf",
+                mime="application/pdf",
+                use_container_width=True,
+            )
 
 # 5. CONTROL DE PRECIOS
 elif modulo == "Control de precios":
