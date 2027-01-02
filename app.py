@@ -2986,6 +2986,7 @@ elif modulo == "Control de precios":
 
                 provs_txt = ", ".join(sorted(grp["PROVEEDOR"].unique().tolist()))
                 sems_txt = ", ".join(serie_sem["SEMANA_LBL"].tolist())
+                estado_var = "Base" if len(precios_sem) < 2 else ("Subió" if var_pct > 0.5 else ("Bajó" if var_pct < -0.5 else "Estable"))
                 resumen.append({
                     "INSUMO": ins,
                     "UNIDAD": um,
@@ -2993,6 +2994,7 @@ elif modulo == "Control de precios":
                     "PROVEEDORES": provs_txt,
                     "SEMANAS": sems_txt,
                     "N_SEM": len(serie_sem),
+                    "ESTADO_VAR": estado_var,
                     "P_ANTERIOR": p_ant,
                     "P_ACTUAL": p_act,
                     "VAR_S": var_soles,
@@ -3027,30 +3029,87 @@ elif modulo == "Control de precios":
                 insumo_sel = df_res.loc[sel_rows[0], "INSUMO"]
                 unidad_sel = df_res.loc[sel_rows[0], "UNIDAD"]
 
-            gh1, gh2 = st.columns([5.2, 1.2], vertical_alignment="center")
+            st.markdown(
+                "<div style='background:#ffffff;border:1px solid #d8e2dc;border-left:4px solid #1B6B3A;"
+                "border-radius:8px;padding:12px 14px 4px 14px;margin:6px 0 12px 0;box-shadow:0 1px 2px rgba(15,23,42,0.04);'>",
+                unsafe_allow_html=True,
+            )
+            gh1, gh2 = st.columns([5.0, 1.4], vertical_alignment="center")
             if insumo_sel:
-                gh1.markdown(f"**Comparativa por semana y proveedor — {insumo_sel} ({unidad_sel})**")
+                gh1.markdown(
+                    f"<div style='font-size:15px;font-weight:700;color:#0f172a;'>"
+                    f"Comparativa por semana y proveedor — <span style='color:#1B6B3A;'>{insumo_sel} ({unidad_sel})</span></div>",
+                    unsafe_allow_html=True,
+                )
                 if gh2.button("Limpiar gráfico", key="btn_limpiar_grafico_cp", use_container_width=True):
                     st.session_state.pop(tbl_key, None)
                     st.rerun()
             else:
-                gh1.markdown("**Variación % vs. semana anterior (mismo insumo y unidad)**")
-                gh2.caption("Clic en tabla para detalle")
+                gh1.markdown("<div style='font-size:15px;font-weight:700;color:#0f172a;'>Variación %</div>", unsafe_allow_html=True)
+                gh2.markdown("<div style='text-align:right;font-size:12px;color:#64748b;'>Clic en un insumo para detalle</div>", unsafe_allow_html=True)
+
+            try:
+                import altair as alt
+                _alt_ok = True
+            except Exception:
+                _alt_ok = False
 
             if insumo_sel:
                 df_det = df_f[(df_f["INSUMO"] == insumo_sel) & (df_f["UNIDAD"] == unidad_sel)].copy()
-                piv_prov = df_det.pivot_table(
-                    index="SEMANA_LBL",
-                    columns="PROVEEDOR",
-                    values="PRECIO",
-                    aggfunc="mean",
-                ).sort_index()
-                st.line_chart(piv_prov, use_container_width=True, height=300)
+                df_det_g = df_det.groupby(["SEMANA_LBL", "PROVEEDOR"], as_index=False)["PRECIO"].mean().sort_values("SEMANA_LBL")
+                if _alt_ok:
+                    chart_det = (
+                        alt.Chart(df_det_g)
+                        .mark_line(point=alt.OverlayMarkDef(filled=True, size=70), strokeWidth=2.6)
+                        .encode(
+                            x=alt.X("SEMANA_LBL:N", title="Semana", axis=alt.Axis(labelAngle=0)),
+                            y=alt.Y("PRECIO:Q", title=f"Precio (S/ por {unidad_sel})", scale=alt.Scale(zero=False)),
+                            color=alt.Color("PROVEEDOR:N", title="Proveedor", scale=alt.Scale(scheme="tableau10")),
+                            tooltip=[
+                                alt.Tooltip("SEMANA_LBL:N", title="Semana"),
+                                alt.Tooltip("PROVEEDOR:N", title="Proveedor"),
+                                alt.Tooltip("PRECIO:Q", title="Precio (S/)", format=".2f"),
+                            ],
+                        )
+                        .properties(height=290)
+                        .configure_view(strokeWidth=0)
+                    )
+                    st.altair_chart(chart_det, use_container_width=True)
+                else:
+                    piv_prov = df_det_g.pivot_table(index="SEMANA_LBL", columns="PROVEEDOR", values="PRECIO", aggfunc="mean").sort_index()
+                    st.line_chart(piv_prov, use_container_width=True, height=290)
             else:
-                df_chart = df_res[["INSUMO", "VAR_PCT"]].copy()
-                df_chart["ETIQUETA"] = df_res["INSUMO"] + " (" + df_res["UNIDAD"] + ")"
-                df_chart = df_chart.set_index("ETIQUETA")[["VAR_PCT"]].head(25)
-                st.bar_chart(df_chart, use_container_width=True, height=300)
+                df_chart = df_res.head(18).copy()
+                df_chart["ETIQUETA"] = df_chart["INSUMO"] + " (" + df_chart["UNIDAD"] + ")"
+                if _alt_ok:
+                    color_scale = alt.Scale(
+                        domain=["Subió", "Bajó", "Estable", "Base"],
+                        range=["#dc2626", "#16a34a", "#64748b", "#1B6B3A"],
+                    )
+                    bars = (
+                        alt.Chart(df_chart)
+                        .mark_bar(cornerRadiusEnd=4, height=20)
+                        .encode(
+                            y=alt.Y("ETIQUETA:N", sort=df_chart["ETIQUETA"].tolist(), title=None),
+                            x=alt.X("VAR_PCT:Q", title="Variación vs. semana anterior (%)"),
+                            color=alt.Color("ESTADO_VAR:N", scale=color_scale, legend=alt.Legend(title="Estado", orient="top")),
+                            tooltip=[
+                                alt.Tooltip("INSUMO:N", title="Insumo"),
+                                alt.Tooltip("UNIDAD:N", title="UM"),
+                                alt.Tooltip("PROVEEDORES:N", title="Proveedores"),
+                                alt.Tooltip("P_ANTERIOR:Q", title="P. Anterior", format=".2f"),
+                                alt.Tooltip("P_ACTUAL:Q", title="P. Actual", format=".2f"),
+                                alt.Tooltip("VAR_PCT:Q", title="Var %", format="+.2f"),
+                            ],
+                        )
+                    )
+                    zero_rule = alt.Chart(pd.DataFrame({"x": [0]})).mark_rule(color="#94a3b8", strokeDash=[3, 3]).encode(x="x:Q")
+                    alto_bar = max(230, min(460, 48 + len(df_chart) * 26))
+                    st.altair_chart((bars + zero_rule).properties(height=alto_bar).configure_view(strokeWidth=0), use_container_width=True)
+                else:
+                    st.bar_chart(df_chart.set_index("ETIQUETA")[["VAR_PCT"]], use_container_width=True, height=290)
+
+            st.markdown("</div>", unsafe_allow_html=True)
 
             st.dataframe(
                 df_res,
@@ -3067,5 +3126,6 @@ elif modulo == "Control de precios":
                     "VAR_PCT": st.column_config.NumberColumn("Var (%)", format="%+.2f%%"),
                     "SPREAD_PROV_PCT": st.column_config.NumberColumn("Brecha prov. (%)", format="%.1f%%"),
                     "N_SEM": None,
+                    "ESTADO_VAR": None,
                 },
             )
